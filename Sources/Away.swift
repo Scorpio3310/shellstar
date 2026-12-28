@@ -52,6 +52,8 @@ enum AwayRule: String, CaseIterable {
     case between
     /// Nothing goes once the hour has come, whatever is proved.
     case gate
+    /// A program that is still starting after two minutes ends it.
+    case start
     /// While it is on its own, the stricter of that one and the one from before is kept.
     case stricter
 

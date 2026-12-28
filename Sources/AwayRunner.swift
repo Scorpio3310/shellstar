@@ -121,6 +121,8 @@ final class AwayRunner: Identifiable {
     /// The app stopped the turn for a start in the middle, and its word to go on hasn't gone. And that the person pressed Stop.
     @ObservationIgnored private var between = false
     @ObservationIgnored private var stopped = false
+    /// Since when its program has been starting.
+    @ObservationIgnored private var startsFrom: TimeInterval?
 
     /// `kept`: the chat is to be kept to its folder, by these limits or anyway.
     init(_ record: AwayRecord, chat: any AwayChat, harness: String, engine: String, kept: Bool, port: Port) {
@@ -215,6 +217,35 @@ final class AwayRunner: Identifiable {
         return fault.map { Trouble.end($0).words(record.project) }
     }
 
+    private var slow: String { "\(names.harness) had not started after \(Int(Self.starting / 60)) min" }
+    /// Whether its program has been starting for too long, as at a question behind the lock screen. It is ended then, so that nothing that waits
+    /// for it goes hours later, and so is this.
+    private func hangs() async -> Bool {
+        guard AwayRule.start.holds, chat.starting else { startsFrom = nil; return false }
+        let now = port.moment().awake, from = startsFrom ?? now
+        startsFrom = from
+        guard now - from >= Self.starting else { return false }
+        await finish(.unsent(slow), quits: true)
+        return true
+    }
+    /// Has the app's word go, and looks at the start it waits for meanwhile. Nil: it is over.
+    private func goes(_ word: AwayWord) async -> Bool? {
+        var said: Bool?
+        Task { [chat] in
+            let went = await chat.say(word)
+            said = went
+            if !went, !on { chat.letGo() }
+        }
+        let from = port.moment().awake
+        while said == nil {
+            await port.pause(Self.brisk)
+            if said == nil, await hangs() { return nil }
+            guard on else { return nil }
+            // It started, and takes no message: whether a turn begins is for the looks to say, which see the hour too.
+            if port.moment().awake - from >= 2 * Self.starting { return true }
+        }
+        return said
+    }
     private var late: Bool { AwayRule.gate.holds && watch.past(port.moment()) }
 
     /// Why a message of the app's own did not go: most often the program did not start for it.
@@ -238,6 +269,8 @@ final class AwayRunner: Identifiable {
             if port.moment().awake - waitsFrom >= limit {
                 guard asks else { return names.kept ? .unkept(record.project) : .online }
                 if trouble == nil { trouble = .slow }
+                // Nobody waits for it at the sheet any more: the Mac may sleep.
+                if AwayRule.start.holds, port.moment().awake - waitsFrom >= Self.starting { return .unsent(slow) }
             }
             await port.pause(Self.brisk)
         }
@@ -252,6 +285,7 @@ final class AwayRunner: Identifiable {
             await port.pause(Self.step)
             guard on else { return }
             if let fault { return await finish(fault) }
+            if await hangs() { return }
             let now = port.moment()
             var answers: Bool?
             if watch.waitsForEngine {
@@ -268,7 +302,8 @@ final class AwayRunner: Identifiable {
             case .end(let end): return await finish(end, seen: sight)
             case .resend:
                 before = chat.turns
-                guard await chat.say(.again) else { if late, fault == nil { continue }; return await finish(fault ?? unsent) }
+                guard let went = await goes(.again) else { return }
+                guard went else { if late, fault == nil { continue }; return await finish(fault ?? unsent) }
             case .restart:
                 // Interrupted first, so that the harness writes down where it was; then the start, the proofs, and only then the app's word.
                 between = true
@@ -282,9 +317,10 @@ final class AwayRunner: Identifiable {
                 }
                 if let end { return await finish(end) }
                 before = chat.turns
-                let went = await chat.say(.goOn)
+                let said = await goes(.goOn)
                 between = false
-                guard went else { if late, fault == nil { continue }; return await finish(fault ?? unsent) }
+                guard let said else { return }
+                guard said else { if late, fault == nil { continue }; return await finish(fault ?? unsent) }
             }
         }
     }
@@ -322,8 +358,8 @@ final class AwayRunner: Identifiable {
         (record.end, record.ended, record.seen, record.lasted, record.slept) = (end, now.date, now.date, now.clock - start.clock, watch.slept)
         record.session = chat.session ?? record.session
     }
-    /// `quietly`: it never began, and the sheet says why.
-    private func finish(_ end: AwayEnd, seen: AwaySight? = nil, quietly: Bool = false) async {
+    /// `quietly`: it never began, and the sheet says why. `quits`: its program is ended too, whatever the end.
+    private func finish(_ end: AwayEnd, seen: AwaySight? = nil, quietly: Bool = false, quits: Bool = false) async {
         guard on else { return }
         let sight = seen ?? chat.sight(after: before)
         engineUntil = nil
@@ -333,7 +369,7 @@ final class AwayRunner: Identifiable {
         try? port.save(record)
         if end.keeps { chat.keepQueue() } else if !between, AwayRule.between.holds { chat.letGo() }
         if end.stops { await chat.halt() }
-        if end.quits { await chat.quit() }
+        if end.quits || quits { await chat.quit() }
         _ = port.hold(false)
         if !quietly || record.fenced || record.blocked { port.over(record, sight) }
     }

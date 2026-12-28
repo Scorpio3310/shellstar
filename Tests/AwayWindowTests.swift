@@ -286,6 +286,17 @@ extension Tests {
             }
             await bench.terminals.closeAll()
         }
+        // A start that comes to no end.
+        let hung = try Bench(root.appendingPathComponent("hung")), stands = await hung.open()
+        await hung.turn(stands, "Add the export")
+        guard let away = await hung.go(stands) else { return check(false, "It begins in the middle of a turn") }
+        hung.stuck = true
+        await hung.asks(.execute, "npm test")
+        check(await until(.seconds(40)) { stands.away == nil } && away.record.end == .unsent("Claude Code had not started after 2 min"), "A start that hangs ends it: \(String(describing: away.record.end))")
+        for _ in 0 ..< 25 { try? await Task.sleep(for: .milliseconds(20)) }
+        check(hung.awake.last == false && !hung.log.all.dropFirst().contains { $0.hasPrefix("send") } && stands.conversation?.active == false && stands.conversation?.permission == .ask, "The Mac may sleep, its program is ended, and nothing goes later: \(hung.log.all)")
+        await hung.terminals.closeAll()
+
         let bench = try Bench(root.appendingPathComponent("engine")), chat = await bench.open()
         guard let conversation = chat.conversation else { return }
         conversation.draft = "Add the export"

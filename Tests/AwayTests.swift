@@ -439,6 +439,30 @@ extension Tests {
             await late.until { !late.runner.on }
             check(late.runner.record.end?.sample == (slept ? AwayEnd.slept(Date()) : .hour).sample, "and it ends as it should: \(String(describing: late.runner.record.end))")
         }
+        // A start that comes to no end, in the middle of a turn, after an engine that came back, and for the queue's next message.
+        for part in ["card", "engine", "queue"] {
+            let hung = AwayStage(); hung.runs = true; hung.owed = part == "card"
+            hung.script = switch part {
+            case "card": [(.asking, 1e9, { $0.allowed = true })]
+            case "engine": [(.resting(.init(turn: "t", stop: .error("x"))), 1e9, { $0.lost = true })]
+            default: [(.working, 1e9, { _ in })]
+            }
+            hung.after = hung.script
+            guard await hung.runner.begin() else { check(false, "A turn that runs goes on"); continue }
+            hung.stuck = true
+            if part == "queue" { hung.starting = true }
+            await hung.until { !hung.runner.on || hung.time > 1_000 }
+            await hung.pump()
+            check(hung.runner.record.end == .unsent("Claude Code had not started after 2 min") && hung.time < 160, "\(part): a start that hangs ends it after two minutes: \(String(describing: hung.runner.record.end)), \(hung.time) s")
+            check(hung.log.contains("quit") && hung.awake.last == false, "\(part): its program is ended, so that nothing goes later, and the Mac is let go: \(hung.log)")
+            if hung.runner.on { hung.runner.back(); hung.starting = false; await hung.until { !hung.runner.on } }
+        }
+        let left = AwayStage(); left.owed = true; left.proof = { _ in .nothing }
+        var sheet: Bool?
+        Task { sheet = await left.runner.begin() }
+        await left.until { sheet != nil || left.time > 1_000 }
+        check(sheet == false && left.runner.trouble == .end(.unsent("Claude Code had not started after 2 min")) && left.awake == [true, false], "Nor is the Mac held for a sheet that nobody looks at: \(String(describing: left.runner.trouble)), \(left.awake)")
+        if sheet == nil { left.runner.back() }
         // A program of which macOS says neither that it is kept nor that it isn't: for two minutes, and not past the hour.
         for (left, end, words) in [(3_600.0, AwayEnd.unkept("coffee-store"), "It could not be kept to coffee-store, so nothing was sent."), (60, .hour, nil as String?)] {
             let mute = AwayStage(); mute.runs = true
@@ -521,7 +545,8 @@ extension Tests {
     var turns = 1
     var waiting = 0
     var owes: Bool { owed }
-    let starting = false
+    /// Its program doesn't get past its start, and what waits for that comes back only once it is ended.
+    var starting = false, stuck = false
     func sight(after turns: Int?) -> AwaySight {
         if let dead, !owed {
             var gone = AwaySight(LaterSight(doing: .resting(.init(turn: "none", stop: .error("x"))), proof: .nothing), over: true)
@@ -538,10 +563,19 @@ extension Tests {
     func cut() async { log.append("cut") }
     func limit() async -> AwayEnd? { log.append("limit"); owed = false; return fault }
     func unask() async { log.append("unask") }
-    func say(_ word: AwayWord) async -> Bool { log.append("say \(word)"); (began, spoke) = (time, true); return true }
+    func say(_ word: AwayWord) async -> Bool {
+        log.append("say \(word)")
+        if stuck {
+            starting = true
+            while starting { await Task.yield() }
+            return false
+        }
+        (began, spoke) = (time, true)
+        return true
+    }
     func halt() async { log.append("halt") }
     func keepQueue() { log.append("keep") }
     func letGo() {}
-    func quit() async { log.append("quit") }
+    func quit() async { log.append("quit"); starting = false }
     func backToMode() { log.append("mode") }
 }

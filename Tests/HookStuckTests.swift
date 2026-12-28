@@ -39,6 +39,7 @@ extension Tests {
         try stoppedReplies(root)
         try stuckWiring(root)
         try await stuckChats(root)
+        try await crewCircles(root)
         try await stuckAsk(root)
         try await stuckHelper(root)
     }
@@ -117,6 +118,14 @@ extension Tests {
         check(worked?.step?.failed == false && worked?.step?.call == failed?.step?.call && worked?.step?.error == nil
               && worked?.tool == HookTool(phase: .post, name: "Bash", id: "toolu_02", command: "npm run"),
               "The same command that worked is the same call, whatever the model wrote about it, and still tells the network what ran")
+        for (harness, event, name) in [("claude", "PostToolUse", "agent_id"), ("codex", "PostToolUse", "agent_id"), ("qwen", "PostToolUse", "agent_id"), ("copilot", "postToolUse", "agentId"), ("omp", "tool_result", "agent_id")] {
+            func whose(_ agent: String) -> String? {
+                let called = harness == "copilot" ? #""toolName":"bash","toolArgs":{"command":"ls"},"toolResult":{"resultType":"success","textResultForLlm":"a"}"#
+                    : harness == "omp" ? #""toolName":"bash","input":{"command":"ls"},"isError":false"# : #""tool_name":"Bash","tool_input":{"command":"ls"},"tool_response":"a""#
+                return report(harness, event, "{" + called + agent + "}")?.step?.agent
+            }
+            check(whose("") == nil && whose(#","\#(name)":"a""#) == print("a") && whose(#","\#(name)":"b""#) == print("b"), "\(harness): in its terminal each step says which agent did it")
+        }
         let edit = report("claude", "PostToolUseFailure", Ends.claudeEdit)?.step
         check(edit?.name == "Edit" && edit?.file == print("/Users/person/project/tokens/color.json") && edit?.fileName == "color.json"
               && edit?.command == nil && edit?.failed == true,
@@ -246,6 +255,24 @@ extension Tests {
         for step in 1 ... 6 { circle.record(acts("b", "on \(step)"), at: at(21)) }
         check(circle.shown == nil, "It goes once the others have gone on")
         check(after((1 ... 4).flatMap { _ in [acts("a", "test")] } + [acts(nil, "new edit", changes: true)] + (1 ... 4).map { _ in acts("a", "test") }).shown == nil, "What another agent changed is news for all")
+
+        // Side by side is not again: five at once are one time, and only five times one after the other are a circle.
+        func beside(_ call: String, failed: Bool = false) -> HookStep { var step = acts(nil, call, failed: failed); step.beside = true; return step }
+        let batch = [acts(nil, "task"), beside("task"), beside("task"), beside("task"), beside("task")], broken = [acts(nil, "task", failed: true), beside("task", failed: true), beside("task", failed: true)]
+        check(after(batch).shown == nil && after(broken).shown == nil, "The same five times at once, or failed three times at once, is no circle")
+        check(after(Array(repeating: batch, count: 4).flatMap { $0 }).shown == nil && after(Array(repeating: batch, count: 5).flatMap { $0 }).shown?.count == 5
+              && after(Array(repeating: broken, count: 3).flatMap { $0 }).shown?.count == 3, "But five times five are, and three times three that fail")
+        var order = StepOrder()
+        for id in ["1", "2", "3"] { order.begins(id) }
+        let sides = [order.ends("1", as: "x"), order.ends("2", as: "x"), order.ends("3", as: "y")]
+        order.begins("4")
+        order.begins("4")
+        check(sides == [false, true, false] && !order.ends("4", as: "x") && !order.ends("unheard of", as: "x"), "Two that ran at once are told from two in a row: \(sides)")
+        // Nobody says whose it is.
+        func loose(_ call: String, changes: Bool = false) -> HookStep { var step = acts(nil, call, changes: changes); step.loose = true; return step }
+        check(after((1 ... 9).map { _ in loose("ls") }).shown == nil, "What is nobody's counts for no one")
+        check(after((1 ... 4).map { _ in acts(nil, "test") } + [loose("npm install", changes: true)] + (1 ... 4).map { _ in acts(nil, "test") }).shown == nil
+              && after((1 ... 4).map { _ in acts(nil, "test") } + [loose("ls"), acts(nil, "test")]).shown?.count == 5, "What it changed is news for all, and a look is none")
 
         // A circle of several steps is one.
         for length in 1 ... 8 {

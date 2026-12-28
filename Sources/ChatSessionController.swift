@@ -379,6 +379,8 @@ final class ChatSessionController {
     @ObservationIgnored let found = ChatFinding.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
+    /// Which of the turn's calls ran side by side.
+    @ObservationIgnored private var order = StepOrder()
     /// It is at it: the turns here are not all of them yet.
     private(set) var repeating = false
     /// How many of the engine's events this run has taken in (`ChatEngine.eventCount`).
@@ -1927,26 +1929,46 @@ final class ChatSessionController {
 
     /// The end of a tool call, in fingerprints, for Notice Stuck Chats: as a harness's hook says it after the tool ran.
     /// A call that the person stopped did not fail, and is left out.
-    /// `agent`: the call of the subagent that did it, whose steps are counted by themselves.
+    /// `agent`: the call of the subagent that did it, whose steps are counted by themselves. Of a call that ends without that word
+    /// the conversation knows whose it is, as with the ones that Mistral Vibe's subagents ask about. One that is known by its
+    /// question alone (`AcpEngine.settle`) is nobody's.
     private func step(_ event: ChatEvent, by agent: String? = nil) {
         guard !replaying else { return }
         switch event {
         case .child(let parent, let inner):
             step(inner, by: parent)
+        case .turnStarted:
+            order = StepOrder()
+        case .toolStarted(let id, _, _, _):
+            order.begins(id)
+        case .toolUpdated(let id, let update) where update.status == .done:
+            step(id, nil, failed: false, by: agent, known: false)
         case .toolFinished(let id, let output, let failed):
             if failed, output?.hasPrefix("[Request interrupted by user") == true { return }
-            guard case .tool(let call)? = transcript.item(id)?.content else { return }
-            // Codex names an edit's file alone, and says what changed in it beside: two edits of one file are not the same call.
-            let changed = call.kind == .edit ? call.diffs.map { diff in "\n" + diff.path + diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map { "\n\($0.kind)" + $0.text }.joined() }.joined() : ""
-            guard var step = HookEvents.step(name: call.name, input: call.input, more: changed, failed: failed, error: failed ? output : nil,
-                                             answer: output ?? call.output, exact: !ChatMCPTool.steps(call).isEmpty, key: key)
-            else { return }
-            if call.kind == .edit { step.changes = true }
-            step.agent = agent.map { HookPrint.of($0, key: key) }
-            heard(.report(HookReport(step: step), window: nil))
+            step(id, output, failed: failed, by: agent, known: true)
         default:
             break
         }
+    }
+    private func step(_ id: String, _ output: String?, failed: Bool, by agent: String?, known: Bool) {
+        guard let item = transcript.item(id), case .tool(let call) = item.content else { return }
+        // Copilot CLI counts a command that ended with an error as done, and says its exit code in the text.
+        let failed = failed || harness == "copilot" && (output.flatMap(HookEvents.exitCode) ?? 0) != 0
+        // Copilot CLI and Hermes Agent say no tool's name over ACP, and the call is called by its line: "npm test", "terminal: npm test".
+        let name = HookEvents.token(call.name, limit: 64) ?? call.name.range(of: ": ").flatMap { HookEvents.token(String(call.name[..<$0.lowerBound]), limit: 64) } ?? call.kind.rawValue
+        // Oh My Pi has one call for all the agents it starts at once, which ends again as each of them does.
+        if known, order.again(id), ChatToolWords.delegates.contains(name) { return }
+        // Hermes Agent says no input either, and what a call does in its line alone: "npm test", "echo new + 2 commands".
+        let untold = call.input.isEmpty, line = untold && ChatToolWords.runs(call) && !ChatToolWords.delegates.contains(name) ? ChatShellWords.bare(call.title, tool: name) : nil
+        // Codex names an edit's file alone, and says what changed in it beside: two edits of one file are not the same call.
+        let changed = (untold ? "\n" + call.title : "") + (call.kind == .edit ? call.diffs.map { diff in "\n" + diff.path + diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map { "\n\($0.kind)" + $0.text }.joined() }.joined() : "")
+        guard var step = HookEvents.step(name: name, input: line.map { ["command": $0] as Any } ?? call.input, more: changed, failed: failed, error: failed ? output : nil,
+                                         answer: output ?? call.output, exact: !ChatMCPTool.steps(call).isEmpty, key: key)
+        else { return }
+        if call.kind == .edit || line?.range(of: #" \+ \d+ commands?$"#, options: .regularExpression) != nil { step.changes = true }
+        step.agent = (agent ?? item.parent).map { HookPrint.of($0, key: key) }
+        if !known { step.loose = true } else if order.ends(id, as: (step.agent ?? "") + step.call) { step.beside = true }
+        heard(.report(HookReport(step: step), window: nil))
     }
 
     /// `next` after `before`, a turn whose id is taken renamed, so that each turn of the chat has an id of its own.

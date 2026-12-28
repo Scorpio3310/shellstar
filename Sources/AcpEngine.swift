@@ -1122,8 +1122,12 @@ actor AcpEngine: ChatEngine {
         tools[tool]?.refused = !allowed
         if call.asked {
             tools[tool]?.done = true
-            if allowed { emit(.toolFinished(id: tool, output: nil, failed: false)) }
-            else { emit(.toolUpdated(id: tool, ChatToolUpdate(status: .cancelled))) }
+            if allowed, call.owner == nil {
+                // Whose it is, or what came of it, nobody says: Goose asks for its subagents this way, and Hermes Agent for a call that it
+                // says beside. So it doesn't end as a step of the conversation's own does (`ChatSessionController.step`).
+                emit(.toolInput(id: tool, nil))
+                emit(.toolUpdated(id: tool, ChatToolUpdate(status: .done)))
+            } else if allowed { emit(.toolFinished(id: tool, output: nil, failed: false)) } else { emit(.toolUpdated(id: tool, ChatToolUpdate(status: .cancelled))) }
         } else if allowed {
             emit(.toolUpdated(id: tool, ChatToolUpdate(status: .running)))
         }
@@ -2228,6 +2232,7 @@ actor AcpEngine: ChatEngine {
             }
             tool(said)
             tools[toolID]?.asked = true
+            tools[toolID]?.owner = asker
         } else {
             renew(toolID, call)
         }

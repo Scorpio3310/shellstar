@@ -63,6 +63,10 @@ struct HookStep: Codable, Equatable, Sendable {
     var waits: Bool?
     /// The agent that did it, as a fingerprint. Nil for the chat's own.
     var agent: String?
+    /// It began before the same call had ended: the two ran side by side, and neither is done again.
+    var beside: Bool?
+    /// Nobody says whose it is, nor what came of it. It counts for no one, but what it changed is news for all.
+    var loose: Bool?
     /// For a tool that changes a file: which file, and its name without its folder.
     var file: String?
     var fileName: String?
@@ -221,8 +225,8 @@ enum HookEvents {
         default: nil
         }
         if let key, var step = step(harness: harness, event: event, payload: object, key: key) {
-            // Claude Code names the subagent that a hook ran in.
-            step.agent = (object["agent_id"] as? String).flatMap { $0.isEmpty ? nil : HookPrint.of($0, key: key) }
+            // Claude Code names the subagent that a hook ran in, and so do Codex, Qwen Code and Copilot CLI.
+            step.agent = (object["agent_id"] as? String ?? object["agentId"] as? String).flatMap { $0.isEmpty ? nil : HookPrint.of($0, key: key) }
             var told = report ?? HookReport()
             told.step = step
             report = told

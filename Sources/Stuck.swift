@@ -69,7 +69,8 @@ extension StuckFinding {
 /// - The same with a wait before each, as one looks whether a build is done, 10 times.
 /// - One reply of the chat's model runs for 8 minutes or more, with no tool call of the chat's in that time.
 ///
-/// Each agent is counted by itself, and the chat's own steps too: five that look at the same folder once are no circle.
+/// Each agent is counted by itself, and the chat's own steps too: five that look at the same folder once are no circle. Nor are
+/// calls that ran side by side, as five agents that are set to the same work at once, or those of which nobody says whose they are.
 ///
 /// A later run of the call that works takes back its failures, and its runs count afresh; an edit of the file that
 /// works takes back the failed edits. A call that failed since it last worked does not count as a repeat. Nor does one that
@@ -146,6 +147,8 @@ struct StuckWatch: Sendable {
     }
     /// By the agent: the chat's own steps have none.
     private var tracks: [String: Track] = [:]
+    /// The calls that are nobody's.
+    private var loose: Set<String> = []
     private var reply: StuckFinding?
     private var click: StuckFinding?
     /// The findings of the turn, in the order they came.
@@ -169,6 +172,11 @@ struct StuckWatch: Sendable {
     mutating func record(_ step: HookStep, at time: Date) {
         quiet = time
         reply = nil
+        if step.loose == true {
+            let fresh = loose.insert(step.call).inserted && step.changes == true
+            for other in tracks.keys { tracks[other]?.idle += 1; if fresh { tracks[other]?.renew() } }
+            return update()
+        }
         let who = step.agent ?? ""
         var track = tracks[who] ?? Track()
         for other in tracks.keys where other != who { tracks[other]?.idle += 1 }
@@ -183,15 +191,17 @@ struct StuckWatch: Sendable {
             if let last = track.answers[step.call], last != answer { (track.runs[step.call], track.hasty[step.call]) = (0, 0) }
             track.answers[step.call] = answer
         }
-        let rested = track.rested.remove(step.call) != nil, waited = step.waits == true || rested
+        let rested = track.rested.remove(step.call) != nil, waited = step.waits == true || rested, beside = step.beside == true && known != nil
         // The browser counts its clicks itself, by what was seen of them (`stand`).
-        if step.clicks != true {
+        if step.clicks != true, !beside {
             track.runs[step.call, default: 0] += 1
             if !waited { track.hasty[step.call, default: 0] += 1 }
         }
         if step.waits == true { track.rested.formUnion(track.calls.keys) }
         if let file = step.file, let name = step.fileName { track.names[file] = name }
         switch step.failed {
+        case true? where beside:
+            track.failing.insert(step.call)
         case true?:
             track.failing.insert(step.call)
             if let file = step.file {
@@ -287,6 +297,24 @@ struct StuckWatch: Sendable {
             return
         }
         shown = order.lazy.compactMap { subject in open.first { $0.subject == subject } }.first
+    }
+}
+
+/// Which calls of a turn began before the same one had ended.
+struct StepOrder: Sendable {
+    /// How many calls had ended when each began, and when the same one ended last.
+    private var began: [String: Int] = [:], last: [String: Int] = [:]
+    private var ended = 0, over: Set<String> = []
+
+    /// Whether the call has ended before.
+    mutating func again(_ id: String) -> Bool { !over.insert(id).inserted }
+    mutating func begins(_ id: String) { if began[id] == nil { began[id] = ended } }
+    /// Whether the call ran side by side with the one before it that is the same. `print`: what makes two the same.
+    mutating func ends(_ id: String, as print: String) -> Bool {
+        ended += 1
+        defer { last[print] = ended }
+        guard let began = began.removeValue(forKey: id), let last = last[print] else { return false }
+        return began < last
     }
 }
 

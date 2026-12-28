@@ -5,7 +5,7 @@ import Synchronization
 // The records' lines are cut from sessions of Mistral Vibe 3.2.4 (27 December 2026).
 
 /// A folder of Vibe's sessions, with journals that grow.
-private final class VibeRecords: Sendable {
+final class VibeRecords: Sendable {
     let root = fm.temporaryDirectory.appendingPathComponent("vibe-crew-" + UUID().uuidString, isDirectory: true)
     private let count = Mutex(9)
 

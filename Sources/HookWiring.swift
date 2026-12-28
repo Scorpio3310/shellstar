@@ -418,6 +418,9 @@ enum HookWiring {
     // else of the conversation leaves Oh My Pi, and what does goes to Shellstar on this Mac alone.
     import { spawn } from "node:child_process"
 
+    // The conversation that something happened in: each agent has one of its own.
+    const session = (context) => { try { return context.sessionManager.getSessionId() } catch { return undefined } }
+
     export default function (pi) {
       const helper = process.env.SHELLSTAR_HOOK_HELPER
       if (!helper) return
@@ -464,11 +467,11 @@ enum HookWiring {
       })
       pi.on("tool_approval_resolved", async () => tell("tool_approval_resolved", {}))
       // With Notice Stuck Chats, the end of each tool call the model made, which the helper turns into fingerprints.
-      if (process.env.SHELLSTAR_HOOK_PRINT) pi.on("tool_result", async (event) => {
+      if (process.env.SHELLSTAR_HOOK_PRINT) pi.on("tool_result", async (event, context) => {
         if (!event || event.parentToolCallId) return
         const said = event.isError && Array.isArray(event.content)
           ? event.content.filter((item) => item && item.type === "text").map((item) => item.text).join("\n") : null
-        tell("tool_result", { toolName: event.toolName, input: event.input || {}, isError: !!event.isError, error: said })
+        tell("tool_result", { toolName: event.toolName, input: event.input || {}, isError: !!event.isError, error: said, agent_id: session(context) })
       })
     }
 

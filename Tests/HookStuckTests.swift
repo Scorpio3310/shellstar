@@ -338,6 +338,19 @@ extension Tests {
         check(found((1 ... 8).flatMap { [ran("sed \($0)", "", "sed", changes: true), test, ran("git status", "M a", "git status")] }) == nil,
               "Nor after each command that may have changed something, with the repository asked each time")
         check(found((1 ... 8).flatMap { [ran("read \($0)", "text \($0)"), test] })?.count == 8, "To read another file in between is nothing new done: the same tests eight times are")
+        func reads(_ rounds: Int, _ others: Int) -> Int? {
+            var watch = StuckWatch(at: start), time = 0.0
+            for round in 1 ... rounds {
+                for step in [ran("read README", "text")] + (0 ..< others).map({ ran("read \(round) \($0)", "text \(round) \($0)") }) {
+                    watch.record(step, at: at(time))
+                    time += 1
+                    if let ends = watch.ending { return ends.count }
+                }
+            }
+            return nil
+        }
+        check(reads(20, 9) == nil && reads(20, 4) == nil, "A file that is read again while the others of a project are read, one after the other, is no circle: \(String(describing: reads(20, 4)))")
+        check(reads(5, 0) == 5 && reads(5, 1) == 5 && reads(20, 2) == 5, "With only one or two others in between it is one, if later: \(String(describing: reads(20, 2)))")
         check(found([ran("edit 1", "ok", file: "f")] + Array(repeating: test, count: 5))?.count == 5 && found([ran("edit 1", "ok", file: "f")] + Array(repeating: test, count: 4)) == nil,
               "After the last edit the runs count afresh")
         check(found((1 ... 5).flatMap { _ in [ran("to blue", "ok", file: "f"), ran("to red", "ok", file: "f")] })?.kind == .repeating, "An edit and its opposite by turns are one")

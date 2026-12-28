@@ -76,7 +76,8 @@ extension StuckFinding {
 /// works takes back the failed edits. A call that failed since it last worked does not count as a repeat. Nor does one that
 /// runs again after something new that may have changed what it comes to: an edit or a command that its agent had not done
 /// before in the turn, and that worked. So the tests may run after each edit, and the state of the repository be asked for as often
-/// as one likes, while an edit and its opposite by turns, or the same eight commands, are a circle, and one. Without the call's
+/// as one likes, while an edit and its opposite by turns, or the same eight commands, are a circle, and one. Nor does one that comes
+/// again while its agent reads its way through a project, more than eight things it had not looked at before. Without the call's
 /// answer, as in a harness's terminal that does not say it, the same input alone counts.
 /// What was found stays while it lasts, and goes once its agent has done three steps since that are not of the circle, or the turn
 /// ends. When it comes back the person is not called again. Put away, a finding stays
@@ -87,6 +88,8 @@ struct StuckWatch: Sendable {
     static let tries = 5
     /// So many looks with a wait before each.
     static let looks = 10
+    /// A circle has so many steps at the most. More that its agent had never done before, and it gets on, though none of them changes anything.
+    static let longest = 8
     /// So many other steps, and the chat has moved on.
     static let past = 3
     static let longReply: TimeInterval = 8 * 60
@@ -110,6 +113,8 @@ struct StuckWatch: Sendable {
         var runs: [String: Int] = [:]
         var hasty: [String: Int] = [:]
         var answers: [String: String] = [:]
+        /// How many calls it had never made before came since the runs began to count.
+        var unseen = 0
         /// The calls after whose last run it waited.
         var rested: Set<String> = []
         /// How many times each call ended in each failure since it last worked, by the call and the error. Not one it waited for.
@@ -127,7 +132,7 @@ struct StuckWatch: Sendable {
         var strange = 0, idle = 0
 
         /// Something new was done: what a call comes to may be another thing now.
-        mutating func renew() { (runs, hasty, fresh) = ([:], [:], [:]) }
+        mutating func renew() { (runs, hasty, fresh, unseen) = ([:], [:], [:], 0) }
         /// Whether a step is of a circle, or comes near to it.
         func circles(_ call: String, _ file: String?) -> Bool {
             let count = runs[call] ?? 0
@@ -188,6 +193,9 @@ struct StuckWatch: Sendable {
         if known == nil, step.changes == true, step.failed != true {
             for other in tracks.keys { tracks[other]?.renew() }
             track.renew()
+        } else if known == nil, step.failed != true {
+            track.unseen += 1
+            if track.unseen > Self.longest { (track.runs, track.hasty, track.unseen) = ([:], [:], 0) }
         }
         track.calls[step.call] = Call(name: step.name, command: step.command, file: step.file, waits: step.waits == true, place: known?.place ?? track.calls.count)
         // Another answer than the last time: it got somewhere, as a page further on or a job that comes along.

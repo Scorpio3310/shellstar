@@ -377,7 +377,7 @@ final class ChatTurnMeter {
     // MARK: Why it was slow
 
     /// The model or the effort is another one from now on.
-    func change(_ change: ChatTurnLoss.Change) { losses.change(change) }
+    func change(_ change: ChatTurnLoss.Change, from old: String?, to new: String?) { losses.change(change, from: old, to: new) }
     /// A new run of the harness begins, on a conversation of so many tokens.
     func starts(_ harness: String, with context: Int?) { losses.starts(harness, with: context) }
     /// The harness has said that it runs.

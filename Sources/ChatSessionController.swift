@@ -1246,11 +1246,13 @@ final class ChatSessionController {
     func answer(_ id: String, with answers: [[String]]) async throws { try await live().answer(id, with: answers) }
     /// The model, for the program that runs and for the next one.
     func setModel(_ next: String) async throws {
+        // The harness may say the new one before it answers.
+        let old = model
         if let engine {
             try await engine.setModel(next)
             offered(by: engine)
         }
-        if next != model { meter.change(.model) }
+        meter.change(.model, from: old, to: next)
         model = next
     }
     /// The reasoning effort for the next turns, while the program runs. Nil, or the harness's own level by its name, is the
@@ -1259,7 +1261,7 @@ final class ChatSessionController {
         // A chat that has not begun, on a project's page or after a quit, begins with it.
         if engine == nil, owns.levels(harness, model) != nil {
             let chosen = next == owns.own(harness, model) ? nil : next
-            if chosen != effort { meter.change(.effort) }
+            meter.change(.effort, from: effort, to: chosen)
             effort = chosen
             return
         }
@@ -1268,7 +1270,7 @@ final class ChatSessionController {
         try await engine.setEffort(chosen == nil && said.own == nil && !said.returns ? next : chosen)
         // Back at its own, it says which that is, or that it says none: what was kept may be out of date.
         if chosen == nil, said.own == nil, said.returns { owns.keep(nil, harness, model) }
-        if chosen != effort { meter.change(.effort) }
+        meter.change(.effort, from: effort, to: chosen)
         effort = chosen
         offered(by: engine)
     }
@@ -1438,7 +1440,7 @@ final class ChatSessionController {
     /// the start.
     func restart(model next: String? = nil, keepsQueue: Bool = false, unless gone: @MainActor () -> Bool = { false }) async {
         if let next {
-            if next != model { meter.change(.model) }
+            meter.change(.model, from: model, to: next)
             model = next
         }
         guard engine != nil else { return }

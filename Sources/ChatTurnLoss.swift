@@ -153,6 +153,8 @@ struct ChatTurnLosses: Sendable {
         var took: TimeInterval?
         /// What the conversation took before this request.
         var before: Int?
+        /// The model and the effort that it was sent with, where another was chosen in this chat.
+        var with: [ChatTurnLoss.Change: String?] = [:]
         var changes: [ChatTurnLoss.Change] = []
         /// The seconds of loading that the engine counted.
         var loading: TimeInterval?
@@ -192,8 +194,11 @@ struct ChatTurnLosses: Sendable {
     var agents = false { didSet { if agents { disturb() } } }
     /// What the conversation takes, by the harness's last count. Nil where the next request will not begin with it.
     private(set) var conversation: Int?
-    /// What changed since the last request was sent.
-    private var changes: [ChatTurnLoss.Change] = []
+    /// The model or the effort: what the last request that was answered went with, and what the next one does.
+    private struct Setting: Sendable { var was: String?, now: String? }
+    private var settings: [ChatTurnLoss.Change: Setting] = [:]
+    /// The harness started again since the last request was answered.
+    private var restarted: ChatTurnLoss.Change?
     /// The harness has said that it runs.
     private var runs = true
 
@@ -215,14 +220,14 @@ struct ChatTurnLosses: Sendable {
 
     // MARK: What the person and the app did
 
-    /// The model or the effort is another one from the next request on.
-    mutating func change(_ change: ChatTurnLoss.Change) {
-        if !changes.contains(change) { changes.append(change) }
+    /// The person chose another model or effort, from the next request on.
+    mutating func change(_ change: ChatTurnLoss.Change, from old: String?, to new: String?) {
+        settings[change, default: Setting(was: old)].now = new
     }
     /// A new run of the harness begins, and goes on with a conversation of this size where there is one.
     mutating func starts(_ harness: String, with context: Int?) {
         if let context, context > 0 { conversation = context }
-        if conversation != nil { change(.started(harness)) }
+        if conversation != nil { restarted = .started(harness) }
         runs = false
     }
     /// The harness has said that it runs.
@@ -277,7 +282,9 @@ struct ChatTurnLosses: Sendable {
         guard began != nil else { return }
         number += 1
         compacting = nil
-        wait = Wait(number: number, began: now, sight: sight, from: runs ? now : nil, before: conversation, changes: changes, disturbed: agents)
+        // One that was changed and put back is no change.
+        let changes = settings.filter { $0.value.was != $0.value.now }.map(\.key) + [restarted].compactMap(\.self)
+        wait = Wait(number: number, began: now, sight: sight, from: runs ? now : nil, before: conversation, with: settings.mapValues(\.now), changes: changes, disturbed: agents)
     }
     /// The model answers.
     mutating func answers(at now: Date, with sign: Sign) {
@@ -288,7 +295,8 @@ struct ChatTurnLosses: Sendable {
         wait.sign = sign
         // What was counted meanwhile is of the request before, or already of this one: the smaller of the two is what both had.
         if let known = wait.before { wait.before = min(known, conversation ?? known) }
-        changes.removeAll { wait.changes.contains($0) }
+        for (change, sent) in wait.with { settings[change]?.was = sent }
+        if let restarted, wait.changes.contains(restarted) { self.restarted = nil }
         (answered, self.wait) = (wait, nil)
     }
     /// The newest count of the conversation.

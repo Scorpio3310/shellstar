@@ -85,6 +85,34 @@ extension Tests {
         lossCounted()
         try await lossWatched()
         try await lossHolds()
+        try await lossChosen()
+    }
+
+    /// The chat itself says what was chosen, also where the harness has said the new model before it answers.
+    @MainActor private static func lossChosen() async throws {
+        let engine = FakeChatEngine(efforts: ["low", "medium"]), chat = ChatSessionController(harness: "claude", folder: "/p", model: "a", session: nil) { _ in engine }
+        chat.begin()
+        try await lossUntil { chat.phase == .running }
+        chat.meter.take(.turnStarted(id: "t"), turn: "t")
+        /// What the next request has another of than the last one, once that is answered.
+        func next() -> Set<ChatTurnLoss.Change> {
+            chat.meter.take(.textDelta(id: "w", "Yes"), turn: "t")
+            chat.meter.take(.turnEnded(.endTurn, usage: nil), turn: nil)
+            chat.meter.take(.turnStarted(id: "t"), turn: "t")
+            return Set(chat.meter.losses.wait?.changes ?? [])
+        }
+        try await chat.setModel("b")
+        try await chat.setEffort("low")
+        let other = next()
+        try await chat.setModel("a")
+        try await chat.setEffort("medium")
+        try await chat.setModel("b")
+        try await chat.setEffort("low")
+        let back = next()
+        try await chat.setEffort(nil)
+        let own = next()
+        check(other == [.model, .effort] && back.isEmpty && own == [.effort] && next().isEmpty, "What the chat's menus choose is compared with what the last request went with: \(other), \(back), \(own)")
+        await chat.end()
     }
 
     // MARK: The words
@@ -151,7 +179,7 @@ extension Tests {
             return chat.end(after: rest)
         }
         let again: [(id: String, prompt: Int, cached: Int?, elapsed: Double)] = [("a", 43_800, 2_100, 110)]
-        let said = turn({ $0.meter.change(.effort) }, look: { $0.look(again, waiting: ["a"]) })
+        let said = turn({ $0.meter.change(.effort, from: "low", to: "medium") }, look: { $0.look(again, waiting: ["a"]) })
         check(said?.long == "1 min 48 s went to reading the chat again, after the effort changed" && said?.tokens == 40_800 && said?.about == false && said?.requests == 1,
               "oMLX read 41,700 tokens of a chat of 42,900 for 110 seconds: 40,800 of them a second time, for 1 min 48 s: \(said?.long ?? "nothing")")
         check(turn(look: { $0.look(again) })?.long == "1 min 48 s went to reading the chat again", "Where nothing was changed, no reason is said")
@@ -207,7 +235,7 @@ extension Tests {
               "59 seconds are not said, 61 of five minutes are, 61 of forty minutes explain nothing, and five minutes always do")
         // Every step read all of it again.
         let steps = SlowChat(.measured)
-        steps.meter.change(.model)
+        steps.meter.change(.model, from: "n", to: "m")
         steps.begin()
         for index in 0 ..< 6 {
             if index > 0 { steps.tool() }
@@ -217,15 +245,34 @@ extension Tests {
         check(many?.requests == 6 && many?.long == "2 min went to reading the chat again" && many?.detail?.hasSuffix("a second time, in 6 requests.") == true,
               "Six requests that each read the chat again are one cause, and what changed before the first is no reason of all: \(many?.long ?? "nothing")")
         // The reason.
-        func after(_ changes: [ChatTurnLoss.Change]) -> ChatTurnLoss.Change? { turn({ chat in changes.forEach { chat.meter.change($0) } }, look: { $0.look(again) })?.change }
+        func after(_ changes: [ChatTurnLoss.Change]) -> ChatTurnLoss.Change? {
+            turn({ chat in for change in changes { if case .started(let name) = change { chat.meter.starts(name, with: 42_900) } else { chat.meter.change(change, from: "a", to: "b") } } }, look: { $0.look(again) })?.change
+        }
         check(after([.effort, .model]) == .model && after([.started("Pi"), .effort]) == .effort && after([.started("Pi")]) == .started("Pi") && after([]) == nil, "Of several reasons one is said: the model, else the effort, else the new start")
+        // There and back before the next message: it goes with what the last one went with.
+        func chosen(_ steps: [(ChatTurnLoss.Change, String?, String?)]) -> ChatTurnLoss.Change? { turn({ chat in steps.forEach { chat.meter.change($0, from: $1, to: $2) } }, look: { $0.look(again) })?.change }
+        check(chosen([(.effort, "low", "medium"), (.effort, "medium", "low")]) == nil && chosen([(.model, "a", "b"), (.model, "b", "a")]) == nil && chosen([(.effort, nil, "low"), (.effort, "low", nil)]) == nil,
+              "What was changed and put back before the message is no reason")
+        check(chosen([(.effort, "low", "medium"), (.effort, "medium", "high")]) == .effort && chosen([(.model, "a", "b"), (.effort, "low", "high"), (.model, "b", "a")]) == .effort, "What is another one after two changes is")
+        for back in [true, false] {
+            let twice = SlowChat(.measured)
+            twice.meter.change(.effort, from: "low", to: "medium")
+            twice.begin(); twice.pass(1)
+            // While the model is waited for: this request went with the medium one.
+            twice.meter.change(.effort, from: "medium", to: "low")
+            if !back { twice.meter.change(.effort, from: "low", to: "medium") }
+            twice.word(after: 1); twice.told(input: 900, cached: 42_000, context: 43_000); twice.end(after: 5)
+            twice.begin(); twice.pass(111); twice.look(again); twice.word(after: 1)
+            let loss = twice.end(after: 5)
+            check(loss?.cause == .read && loss?.change == (back ? .effort : nil), "Each message is told by the one before it: \(loss?.long ?? "nothing")")
+        }
         let used = SlowChat(.measured)
-        used.meter.change(.effort)
+        used.meter.change(.effort, from: "low", to: "medium")
         used.begin(); used.word(after: 3); used.told(input: 900, cached: 42_000, context: 43_000)
         used.tool(); used.pass(111); used.look(again); used.word(after: 1)
         check(used.end(after: 5).map { $0.cause == .read && $0.change == nil } == true, "A change is a reason for the first request after it alone")
         let during = SlowChat(.measured)
-        during.begin(); during.pass(100); during.meter.change(.effort); during.pass(11); during.look(again); during.word(after: 1)
+        during.begin(); during.pass(100); during.meter.change(.effort, from: "low", to: "medium"); during.pass(11); during.look(again); during.word(after: 1)
         check(during.end(after: 5).map { $0.cause == .read && $0.change == nil } == true, "And not for one that had gone before it")
         let started = SlowChat(.measured)
         started.meter.starts("Claude Code", with: 42_900)
@@ -326,7 +373,7 @@ extension Tests {
         let words = ChatCacheWord()
         check(turn(words, input: 43_000, cached: 0) == nil, "A count of 0 from an engine that never said more may be no count at all")
         check(turn(words, input: 1_000, cached: 42_000) == nil, "A chat that came from the cache was not read again")
-        let said = turn(words, input: 43_000, cached: 0) { $0.meter.change(.model) }
+        let said = turn(words, input: 43_000, cached: 0) { $0.meter.change(.model, from: "n", to: "m") }
         check(said?.long == "about 2 min went to reading the chat again, after the model changed" && said?.tokens == 42_900
               && said?.detail == "The model read 42,900 tokens a second time. Timed by the wait for its first word, as Ollama doesn't say what it does.",
               "Once it has said more, 0 is 0: \(said?.long ?? "nothing")")

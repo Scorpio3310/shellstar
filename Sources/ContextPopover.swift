@@ -117,7 +117,7 @@ extension ContextPanel {
             tokens = all
             exact = before.allSatisfy { $0.exact == true }
             time = said
-            help = "What \(harness), your instructions and Shellstar send before your first message. The engine reads it once and keeps it in its cache."
+            help = "What \(harness), your instructions and Shellstar send before your first message. An engine with a cache reads it once, for as long as it keeps it."
                 + (said.map { " \($0) at \(ContextPanel.number(Speed.whole(speed))) tokens a second, as measured on this Mac." } ?? "")
         }
         /// "19 s", "1 min 20 s", "2 min".

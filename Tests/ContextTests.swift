@@ -1082,6 +1082,8 @@ extension Tests {
         let own = contextOwnReport(at), panel = ContextPanel.make(own, contextFacts())
         check(panel.start?.tokens == panel.rows.filter { $0.kind != .messages }.reduce(0) { $0 + $1.tokens } && panel.start?.exact == panel.rows.filter { $0.kind != .messages }.allSatisfy { $0.exact == true }
               && panel.start?.time == nil && panel.start?.help.contains("tokens a second") == false, "Claude Code's own parts, and no time where no speed was measured: \(panel.start?.words ?? "none")")
+        check(panel.start?.help == "What Claude Code, your instructions and Shellstar send before your first message. An engine with a cache reads it once, for as long as it keeps it.",
+              "Its help promises no cache that the engine may not have: \(panel.start?.help ?? "")")
         // Not while only the total is known, nor beside a guess or a figure of another chat's.
         let total = ContextReport.total(30_000, window: 131_072, at: at)
         check(ContextPanel.make(total, contextFacts("pi", chatMode: true)).start == nil && ContextPanel.make(nil, contextFacts("pi", chatMode: true)).start == nil, "A total alone says nothing of it")

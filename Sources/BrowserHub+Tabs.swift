@@ -195,7 +195,15 @@ extension BrowserHub {
         var restless: Bool { inner.restless }
         var idle: Bool { inner.idle }
         var unusedKey: Bool { inner.unusedKey }
-        func viewed(_ look: PageLook) async throws -> PageViewed { try await inner.viewed(look) }
+        func viewed(_ look: PageLook) async throws -> PageViewed {
+            var viewed = try await inner.viewed(look)
+            viewed.boxes = viewed.boxes?.map { box in
+                var box = box
+                box.ref = prefix + box.ref
+                return box
+            }
+            return viewed
+        }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }

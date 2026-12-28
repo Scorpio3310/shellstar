@@ -2015,6 +2015,11 @@ struct BrowserDoing: Sendable, Equatable {
         var scroller: PageScroller?
         if let ref, given != nil || goal != nil, let part = tab.part, part == (page.generation, ref), let same = try? await page.scrolled(), same.own { scroller = same }
         if scroller == nil, ref == nil || given != nil || goal != nil { scroller = try? await page.scroller(ref, way: way) }
+        // To the end of a part that is out of view: into view with it, and on, in one call.
+        if scroller == nil, let ref, goal != nil, try await aim(ref, tab).visible {
+            await page.settle(timeout: Self.short)
+            scroller = try? await page.scroller(ref, way: way)
+        }
         tab.part = ref.flatMap { ref in scroller?.own == true ? (page.generation, ref) : nil }
         if let ref, scroller == nil {
             let target = try await aim(ref, tab)
@@ -2046,11 +2051,11 @@ struct BrowserDoing: Sendable, Equatable {
             do {
                 if let goal {
                     let went = try await goOn(to: goal, from: before, way: way, by: delta, known: told, tab)
-                    (done, read) = (went.words(goal, before, way, direction, ref, say), went.lines)
+                    (done, read) = (went.words(goal, before, way, direction, ref, say) + Self.apart(went.boxes), went.lines)
                 } else {
                     let first = try await page.viewed(PageLook(across: !vertical, known: told))
                     if first.more {
-                        (done, read) = ("There is more in view than one reply takes, so it did not scroll yet: scroll again to go on.", first.lines)
+                        (done, read) = ("There is more in view than one reply takes, so it did not scroll yet: scroll again to go on." + Self.apart(first.boxes), first.lines)
                     } else {
                         if !before.wheel { await page.point(at: CGPoint(x: before.x, y: before.y)) }
                         let after = try await shift(before, by: delta, page)
@@ -2070,6 +2075,7 @@ struct BrowserDoing: Sendable, Equatable {
                         }
                         if came.far == true { done += Self.passed(say) }
                         if came.more { done += " There is more in view than one reply takes: scroll again to go on." }
+                        done += Self.apart((first.boxes ?? []) + (came.boxes ?? []))
                         read = first.lines + came.lines
                     }
                 }
@@ -2117,6 +2123,8 @@ struct BrowserDoing: Sendable, Equatable {
         var lines: [String]
         /// The page would not stay where it was read last, and some of it was not read.
         var passed = false
+        /// What on the way scrolls by itself and has more.
+        var boxes: [PageViewed.Box] = []
         func words(_ goal: String, _ before: PageScroller, _ way: CGVector, _ direction: String, _ ref: String?, _ say: Speech) -> String {
             told(goal, before, way, direction, ref, say) + (passed ? BrowserHub.passed(say) : "")
         }
@@ -2147,6 +2155,13 @@ struct BrowserDoing: Sendable, Equatable {
         came.far = true
         return came
     }
+    /// What scrolls by itself on the page, with the way to the rest of it: the end of the page is not the end of that.
+    nonisolated static func apart(_ boxes: [PageViewed.Box]?) -> String {
+        (boxes ?? []).map { box in
+            let more = box.below ? box.above ? "above and below" : "below" : "above"
+            return " \(box.frame ? "A frame" : "A part") of the page, \(box.ref), scrolls by itself and has more \(more): scroll with ref: \(box.ref) and to: \(box.below ? "end" : "top") for that."
+        }.joined()
+    }
     nonisolated static func passed(_ say: Speech) -> String {
         " The page moved on by itself: some of its text was passed by and is not here. Read it with \(say.tool(.text)) and find."
     }
@@ -2160,10 +2175,13 @@ struct BrowserDoing: Sendable, Equatable {
         /// All in view, to find the text in it, also what was given before.
         let search = PageLook(limit: 1_000_000, across: across, peek: true)
         let first = try await page.viewed(wanted == nil ? PageLook(across: across, known: known) : search)
-        var went = Went(halt: .end, place: before, screens: 0, lines: wanted == nil ? first.lines : []), at = first.at
+        var went = Went(halt: .end, place: before, screens: 0, lines: wanted == nil ? first.lines : [], boxes: first.boxes ?? []), at = first.at
         func over(_ halt: Went.Halt) async throws -> Went {
             went.halt = halt
-            if wanted != nil { went.lines = try await page.viewed(PageLook(across: across, known: known, glimpse: true)).lines }
+            if wanted != nil {
+                let last = try await page.viewed(PageLook(across: across, known: known, glimpse: true))
+                (went.lines, went.boxes) = (last.lines, last.boxes ?? [])
+            }
             return went
         }
         func room() -> Int { Self.readBudget - went.lines.reduce(0) { $0 + $1.count + 1 } }
@@ -2187,6 +2205,7 @@ struct BrowserDoing: Sendable, Equatable {
             let moved = abs(went.place.top - was.top) >= 1 || abs(went.place.left - was.left) >= 1
             if moved { went.screens += 1 }
             if wanted == nil { went.lines += came.lines }
+            went.boxes += came.boxes ?? []
             if has(came.lines) { return try await over(.found) }
             if wanted == nil, came.more || room() <= 0 { return try await over(.full) }
             // What the end began to load may still make it longer.

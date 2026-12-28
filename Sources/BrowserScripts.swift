@@ -249,6 +249,15 @@ struct PageViewed: Codable, Sendable, Equatable {
     var at: Double?
     /// The page had gone further than a screen since it was read last, and has gone back: nothing was read yet.
     var far: Bool?
+    /// The parts in view that scroll by themselves and have more, each said once a page: what is in view of them is all that is here.
+    var boxes: [Box]?
+    struct Box: Codable, Sendable, Equatable {
+        var ref: String
+        /// A frame, whose own page scrolls in it.
+        var frame: Bool
+        var above: Bool
+        var below: Bool
+    }
 }
 
 /// How wide the page is against the screen it is laid out for.

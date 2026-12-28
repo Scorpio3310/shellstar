@@ -256,6 +256,7 @@ extension Tests {
         let place = (try? await bench.hub.tabs[bench.chat.id]?.evaluate("return (scrollY + innerHeight) / document.documentElement.scrollHeight", in: .page)) as? Double ?? 1
         check(!stopped.ok && stopped.error == .userControl && took < .seconds(1) && place < 0.9, "Take Over stops it on the way, at \(place): \(stopped.text)")
         try await scrollPieces(temp)
+        try await scrollFrames(temp)
     }
 
     /// A select's list is a menu of the system's: no click at a point and no key opens it, and the reply says what does it.

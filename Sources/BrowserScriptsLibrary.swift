@@ -1314,17 +1314,27 @@ extension PageScripts {
       // `begun` has what of it was given so far, by its first piece of text. What is added to such a text later is given alone.
       let given = new WeakMap(), begun = new WeakMap();
       const BREAK = '\ufdd2';
+      // The parts of the page that a reply has said scroll by themselves.
+      let offered = new WeakSet();
       function viewed(a) {
-        if (a.forget) { given = new WeakMap(); begun = new WeakMap(); return { lines: [], more: false }; }
+        if (a.forget) { given = new WeakMap(); begun = new WeakMap(); offered = new WeakSet(); return { lines: [], more: false }; }
         const had = new Set(a.known || []);
-        const mover = scrolling && scrolling.isConnected ? scrolling : document.scrollingElement || document.documentElement, now = held(false);
+        const mover = scrolling && live(scrolling) ? scrolling : document.scrollingElement || document.documentElement, now = held(false);
         const at = a.across ? now.left : now.top, screen = a.across ? now.width : now.height;
         if (typeof a.from === 'number' && Math.abs(at - a.from) > screen) {
           mover.scrollTo({ [a.across ? 'left' : 'top']: a.from + Math.sign(at - a.from) * screen * 0.85, behavior: 'instant' });
           return { lines: [], more: false, at: a.from, far: true };
         }
-        const limit = Math.max(1, (a.limit | 0) || 6000), out = [];
+        const limit = Math.max(1, (a.limit | 0) || 6000), out = [], boxes = [];
         let size = 0, more = false, run = '', nodes = [];
+        // A part in view that scrolls by itself, and has more than is in view of it.
+        const offer = (el, inner, clip) => {
+          if (a.peek || boxes.length > 2 || offered.has(el) || inner.clientHeight < 60 || inner.scrollHeight - inner.clientHeight < 40) return;
+          const r = el.getBoundingClientRect(), above = inner.scrollTop > 2, below = inner.scrollTop + inner.clientHeight < inner.scrollHeight - 2;
+          if (Math.min(r.bottom + clip.dy, clip.bottom) - Math.max(r.top + clip.dy, clip.top) < 20 || r.width < 40 || !shows(el)) return;
+          offered.add(el);
+          boxes.push({ ref: refFor(el), frame: inner !== el, above, below });
+        };
         const across = (part, from, to) => {
           const range = part.node.ownerDocument.createRange();
           if (to === undefined) range.selectNodeContents(part.node); else { range.setStart(part.node, from); range.setEnd(part.node, to); }
@@ -1410,12 +1420,15 @@ extension PageScripts {
             // A block out of view that nothing sticks out of has nothing to give, and most of a long page is that.
             const r = el.getBoundingClientRect();
             if (r.height > 0 && el.scrollHeight <= r.height + 1 && (r.bottom + clip.dy < clip.top || r.top + clip.dy > clip.bottom)) return;
+            if (el !== mover && scrolls(style.overflowY)) offer(el, el, clip);
             if (style.overflowY !== 'visible') clip = { dy: clip.dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) };
           }
           if (tag === 'iframe' || tag === 'frame') {
             const doc = shows(el, style) && frameDoc(el);
             flush();
             if (doc) {
+              const inner = framed(el);
+              if (inner) offer(el, inner, clip);
               const r = el.getBoundingClientRect(), dy = clip.dy + frameInset(el)[1];
               visit(doc.body || doc.documentElement, false, { dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) }, false);
             }
@@ -1428,10 +1441,12 @@ extension PageScripts {
           if (block) flush();
         };
         // A part that scrolls by itself is read in all its height, also where the window's edge cuts it: it moves by that height.
-        const box = now.own ? mover.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+        const box = now.own && !isPage(mover) ? mover.getBoundingClientRect() : { top: 0, bottom: viewOf(mover).innerHeight };
+        // It is read by scrolling in it, and needs no word.
+        if (now.own && !a.peek) offered.add(isPage(mover) ? hostFrame(mover.ownerDocument) : mover);
         visit(now.own ? mover : topModal() || document.body || document.documentElement, false, { dy: 0, top: box.top, bottom: box.bottom }, false);
         flush();
-        return { lines: out, more, at, far: false };
+        return { lines: out, more, at, far: false, boxes };
       }
       // The parts of the text with some words: a line that has them under its heading, or all that stands under a heading
       // that has them. The words as they are, else lines that have each of them.
@@ -1594,7 +1609,21 @@ extension PageScripts {
       // The part of the page that a scroll moves, kept until the next one is asked for. With a ref, the nearest part around
       // that element that scrolls the way that is asked for. Without, what a wheel over the middle of the page moves; and
       // where that and the page itself have no more that way, the largest part in view that has.
+      // A frame is a part of the page too: its own page scrolls in it.
       let scrolling = null;
+      const rootOf = doc => doc.scrollingElement || doc.documentElement;
+      // The parent on the page as drawn, out of a frame too.
+      const over = n => up(n) || (n.ownerDocument !== document ? hostFrame(n.ownerDocument) : null);
+      // The page of a frame that scrolls by itself. Nil for one that doesn't, and for one that can't be read.
+      function framed(frame) {
+        const doc = frame.localName === 'iframe' || frame.localName === 'frame' ? frameDoc(frame) : null, root = doc && rootOf(doc);
+        return !root || frame.scrolling === 'no' || fast(doc) ? null : root;
+      }
+      // A page that nobody scrolls, as an application's whose parts do. A script still can.
+      function fast(doc) {
+        const shut = el => { const s = el && styleOf(el); return !!s && (s.overflowY === 'hidden' || s.overflowY === 'clip'); };
+        return shut(doc.documentElement) || shut(doc.body) && styleOf(doc.documentElement).overflowY === 'visible';
+      }
       function room(el, dx, dy) {
         const down = dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0;
         const right = dx > 0 ? el.scrollLeft + el.clientWidth < el.scrollWidth - 1 : el.scrollLeft > 0;
@@ -1603,6 +1632,10 @@ extension PageScripts {
       function sways(el, dy) {
         const style = styleOf(el);
         if (!style || el.localName === 'textarea' || el.localName === 'select') return false;
+        if (isPage(el)) {
+          const frame = hostFrame(el.ownerDocument);
+          return !!frame && framed(frame) === el && (dy !== 0 ? el.scrollHeight > el.clientHeight + 1 : el.scrollWidth > el.clientWidth + 1);
+        }
         return dy !== 0 ? scrolls(style.overflowY) && el.scrollHeight > el.clientHeight + 1 : scrolls(style.overflowX) && el.scrollWidth > el.clientWidth + 1;
       }
       function scroller(a) {
@@ -1613,28 +1646,33 @@ extension PageScripts {
           // One that is out of view is brought into view first, which is what a direction beside its ref asks for then.
           const r = boxOf(el), [ox, oy] = offsetOf(el), x = r ? r.left + r.width / 2 + ox : -1, y = r ? r.top + r.height / 2 + oy : -1;
           const hit = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight ? deepHit(x, y) : null;
-          if (!hit || !within(hit, el) && !within(el, hit)) return null;
-          for (; el; el = up(el) || (el.ownerDocument !== document ? hostFrame(el.ownerDocument) : null)) {
-            if (el === page || !isPage(el) && sways(el, dy)) { scrolling = el; break; }
-          }
+          const inside = (n, of) => { for (; n; n = over(n)) if (n === of) return true; return false; };
+          if (!hit || !inside(hit, el) && !inside(el, hit)) return null;
+          for (el = framed(el) || el; el; el = over(el)) if (el === page || sways(el, dy)) { scrolling = el; break; }
           return held(false);
         }
         let under = null;
-        for (let el = deepHit(innerWidth / 2, innerHeight / 2); el && !under; el = up(el)) if (!isPage(el) && sways(el, dy) && room(el, dx, dy)) under = el;
-        if (under || room(page, dx, dy)) { scrolling = under || page; return held(true); }
+        const middle = deepHit(innerWidth / 2, innerHeight / 2);
+        for (let el = middle; el && !under; el = up(el)) if (!isPage(el) && sways(el, dy) && room(el, dx, dy)) under = el;
+        // A wheel over a frame would move what is in the frame, and the page goes on by script then.
+        const wheel = !middle || middle.ownerDocument === document && middle.localName !== 'iframe' && middle.localName !== 'frame';
+        // A page that is held fast may be a little higher than the window all the same: what scrolls in it goes first then.
+        if (under || room(page, dx, dy) && !fast(document)) { scrolling = under || page; return held(wheel); }
         let most = 0;
         for (const el of document.querySelectorAll('*')) {
-          if (isPage(el) || !sways(el, dy) || !room(el, dx, dy)) continue;
+          const part = framed(el) || el;
+          if (part === page || !sways(part, dy) || !room(part, dx, dy)) continue;
           const r = el.getBoundingClientRect(), w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
-          if (w > 40 && h > 40 && w * h > most && shows(el) && !blocked(el, true)) { most = w * h; scrolling = el; }
+          if (w > 40 && h > 40 && w * h > most && shows(el) && !blocked(el, true)) { most = w * h; scrolling = part; }
         }
         if (!scrolling) scrolling = page;
         return held(scrolling === page);
       }
       // Where it is scrolled to. `wheel`: a wheel over the middle of the page moves it.
       function held(wheel) {
-        const el = scrolling && scrolling.isConnected ? scrolling : document.scrollingElement || document.documentElement;
-        const own = el !== (document.scrollingElement || document.documentElement), r = own ? el.getBoundingClientRect() : { left: 0, top: 0, width: innerWidth, height: innerHeight };
+        const el = scrolling && live(scrolling) ? scrolling : document.scrollingElement || document.documentElement;
+        const own = el !== (document.scrollingElement || document.documentElement), view = viewOf(el);
+        const r = own && !isPage(el) ? el.getBoundingClientRect() : { left: 0, top: 0, width: view.innerWidth, height: view.innerHeight };
         const [dx, dy] = own ? offsetOf(el) : [0, 0];
         return {
           own, wheel: !!wheel, x: round(r.left + dx + r.width / 2), y: round(r.top + dy + r.height / 2), left: el.scrollLeft, top: el.scrollTop,
@@ -1642,7 +1680,7 @@ extension PageScripts {
         };
       }
       function shift(a) {
-        const el = scrolling && scrolling.isConnected ? scrolling : document.scrollingElement || document.documentElement;
+        const el = scrolling && live(scrolling) ? scrolling : document.scrollingElement || document.documentElement;
         el.scrollBy({ left: a.x || 0, top: a.y || 0, behavior: 'instant' });
         return held(false);
       }

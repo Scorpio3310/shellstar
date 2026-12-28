@@ -48,6 +48,19 @@ extension Tests {
                                         (stopped(.command("curl"), nil, host: "example.com", port: 80), NetworkWords.onlySecure), (stopped(.command("ssh"), nil, host: "github.com", port: 22), NetworkWords.onlySecure),
                                         (stopped(.command("curl"), nil, host: "127.1"), NetworkWords.onlySecure), (stopped(.command("curl"), nil, host: "example.com"), NetworkWords.ownProxy)]
         for (flow, words) in why { check(hub.offer(flow) == nil && hub.unoffered(flow) == words, "Where it can't be, the row says why: \(flow.host ?? "") → \(hub.unoffered(flow) ?? "nothing")") }
+        // What went out and has no Block says why.
+        let free = UUID()
+        hub.set(free, NetSwitches())
+        func went(_ host: String?, _ address: String = "20.250.119.72:443") -> NetFlow { NetFlow(id: 1, chat: free, started: .now, host: host, address: address, port: 443, seenBy: .proxy, chain: ["claude", "node"], cause: .command("curl"), sent: 10) }
+        for (flow, words) in [(went(nil), NetworkWords.nameless), (went("20.250.119.72"), NetworkWords.nameless), (went("192.168.1.50", "192.168.1.50:443"), NetworkWords.nearby), (went("nas.local"), NetworkWords.nearby),
+                              (went("github.io"), NetworkWords.many("github.io")), (went("example.com"), nil), (went("localhost", "127.0.0.1:443"), nil)] as [(NetFlow, String?)] {
+            check(hub.unblockable(flow) == words && (words == nil || hub.canBlock(flow) == nil), "\(flow.host ?? flow.address): \(hub.unblockable(flow) ?? "it can be blocked, or never left")")
+        }
+        hub.block(free, site: "example.com")
+        check(hub.unblockable(went("www.example.com")) == nil, "One that is blocked has its own button")
+        hub.set(free, NetSwitches(blocked: true))
+        check(hub.unblockable(went(nil)) == nil, "With the internet blocked there is nothing more to block")
+        hub.forget(free)
         // A device that Local Network keeps out: what is said leads to its switch, and not to a name or a secure connection.
         for (host, port) in [("192.168.1.50", 8080), ("nas.local", 443), ("nas.local", 80)] {
             var device = stopped(.command("curl"), nil, host: host, port: port)

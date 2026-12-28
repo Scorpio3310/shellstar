@@ -96,6 +96,9 @@ extension NetAllowance {
 extension NetworkWords {
     static let onlySecure = "Only a secure connection to a site can be allowed."
     static let onlyNamed = "Only a site with a name can be allowed, not a number."
+    static let nameless = "Only a site with a name can be blocked, not a number."
+    static let nearby = "It is a device on your network. With Block Internet on, Local Network decides about it."
+    static func many(_ name: String) -> String { "Many people’s sites are at \(NetName.cut(name)), so it can’t be blocked as one." }
     static let lanOff = "It is a device on your network, and Local Network is off. Its switch is above."
     static let cloud = "A cloud model runs there. Choose it for the chat with Block Internet off."
     static func under(_ above: String) -> String { "You blocked \(NetName.cut(above)), with everything under it." }
@@ -129,6 +132,15 @@ extension NetworkHub {
         if refuses?(host) == true { return NetworkWords.cloud }
         if case .harness(let what) = flow.cause, what.map(NetCauses.aside.contains) == true { return NetworkWords.statistics }
         return flow.allowance == nil ? NetworkWords.ownProxy : nil
+    }
+    /// Why Block isn't offered for a connection that went out, in a sentence. Nil when it is, and where the page has said why already.
+    func unblockable(_ flow: NetFlow) -> String? {
+        guard flow.outcome != .blocked, flow.service == nil, flow.online, !flow.modelElsewhere, !blocked.contains(flow.chat), ruleable(flow.chat), canBlock(flow) == nil else { return nil }
+        if flow.near { return NetworkWords.nearby }
+        guard let host = flow.host, case .name(let name) = NetSite.host(host) else { return NetworkWords.nameless }
+        // One that is blocked by now has Unblock.
+        if (rules[flow.chat] ?? NetRules()).covering(name) != nil { return nil }
+        return NetSite.shared(name) == nil ? nil : NetworkWords.many(name)
     }
     /// Whether the person lets it through, by the site's own name or with "www." before it.
     func lets(_ chat: UUID, _ asked: NetAllowance) -> Bool { list(chat).passes[asked.site]?.covers(asked) == true }

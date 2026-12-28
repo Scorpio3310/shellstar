@@ -495,6 +495,7 @@ struct NetworkPage: View {
         let stand = said.flatMap { said in stands.first { $0.name == said } }
         var notes: [String] = []
         if step == nil, place.part == .stopped, place.latest.first?.service == nil, let why = place.latest.lazy.compactMap(hub.unoffered).first { notes.append(why) }
+        if step == nil, place.part == .out, let why = place.latest.first.flatMap(hub.unblockable) { notes.append(why) }
         if stand?.shares == true, stand?.allowed == true { notes.append("Other sites at its provider can be reached through it too.") }
         if case .block(let site, _) = step { notes.append(NetworkWords.limits(site)) }
         let word: NetPlaceRow.Word? = if case .allowed = rule { .allowed(in: stand?.always == true ? project : nil) }

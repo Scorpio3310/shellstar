@@ -2030,8 +2030,10 @@ final class ChatSessionController {
         // Hermes Agent says no input either, and what a call does in its line alone: "npm test", "echo new + 2 commands".
         let untold = call.input.isEmpty, line = untold && ChatToolWords.runs(call) && !ChatToolWords.delegates.contains(name) ? ChatShellWords.bare(call.title, tool: name) : nil
         // Codex names an edit's file alone, and says what changed in it beside: two edits of one file are not the same call.
-        let changed = (untold ? "\n" + call.title : "") + (call.kind == .edit ? call.diffs.map { diff in "\n" + diff.path + diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map { "\n\($0.kind)" + $0.text }.joined() }.joined() : "")
-        guard var step = HookEvents.step(name: name, input: line.map { ["command": $0] as Any } ?? call.input, more: changed, failed: failed, error: failed ? output : nil,
+        // Of an edit made without asking it says only the file, and the same words at each end: each is another one, and what fails is counted by the file.
+        let blind = untold && call.kind == .edit && call.diffs.isEmpty, file = blind ? ChatShellWords.bare(call.title, tool: name) : nil
+        let changed = (untold ? "\n" + call.title : "") + (blind ? "\n" + id : "") + (call.kind == .edit ? call.diffs.map { diff in "\n" + diff.path + diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map { "\n\($0.kind)" + $0.text }.joined() }.joined() : "")
+        guard var step = HookEvents.step(name: name, input: line.map { ["command": $0] as Any } ?? file.map { ["path": $0] as Any } ?? call.input, more: changed, failed: failed, error: failed ? output : nil,
                                          answer: output ?? call.output, exact: !ChatMCPTool.steps(call).isEmpty, key: key)
         else { return }
         if call.kind == .edit || line?.range(of: #" \+ \d+ commands?$"#, options: .regularExpression) != nil { step.changes = true }

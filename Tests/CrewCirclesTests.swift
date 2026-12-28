@@ -141,6 +141,23 @@ extension Tests {
                 for t in 1 ... 3 { for line in [acpLook("test-\(t)", as: "npm test")[0], acpEnd("test-\(t)", #"1 failed\n<shellId: 3 completed with exit code 1>"#)] { program.say(line) } }
                 check(await until(.seconds(2)) { chat.circles?.kind == .failing } && chat.circles?.count == 3, "copilot: three tests that fail the same are told as failures: \(String(describing: chat.circles))")
             }
+            if crew.harness == "hermes" {
+                // Of an edit that it makes without asking it says only the file, and the same words each time.
+                await clear()
+                func patches() -> [ChatToolCall] { calls().filter { $0.title.contains("notes.txt") && [.done, .failed].contains($0.status) } }
+                func patch(_ t: Int, _ works: Bool) async -> Bool {
+                    program.say(acpUpdate(#"{"sessionUpdate":"tool_call","toolCallId":"patch-\#(t)","title":"patch: /p/notes.txt","kind":"edit","locations":[{"path":"/p/notes.txt"}],"content":[{"type":"content","content":{"type":"text","text":"Preparing replace edit for /p/notes.txt. Approval prompt shows the diff."}}]}"#))
+                    program.say(works ? acpEnd("patch-\(t)", #"\u2705 patch completed for `/p/notes.txt`\nFiles: `/p/notes.txt`"#, #","kind":"edit""#) : acpFailed("patch-\(t)", "patch failed for /p/notes.txt: no match for old_string"))
+                    return await until { patches().count == t }
+                }
+                var went = true
+                for t in 1 ... 6 { went = await patch(t, true) && went }
+                check(went && chat.circles == nil && chat.stuck == nil, "hermes: six edits of one file are six edits: \(patches().count), \(String(describing: chat.circles))")
+                for (t, works) in [(7, false), (8, false), (9, true), (10, false), (11, false)] { went = await patch(t, works) && went }
+                check(went && chat.circles == nil, "hermes: one that works takes back those that failed before: \(String(describing: chat.circles))")
+                went = await patch(12, false) && went
+                check(went && chat.circles?.kind == .editing && chat.circles?.count == 3 && chat.circles?.file == "notes.txt", "hermes: three that fail in a row are told by the file: \(String(describing: chat.circles))")
+            }
             if crew.harness == "qwen" {
                 // Three edits of one file in one message, that are all refused, are one try. Three such messages are a circle.
                 await clear()

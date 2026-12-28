@@ -482,7 +482,7 @@ enum HookEvents {
         return parts.isEmpty || command.contains { "<>`$".contains($0) } || !parts.allSatisfy { words($0).map(looking.contains) ?? false }
     }
     /// The tools that change a file, in any harness's words, by their names in small letters.
-    static let editing: Set<String> = ["edit", "multiedit", "write", "notebookedit", "replace", "write_file", "create",
+    static let editing: Set<String> = ["edit", "multiedit", "write", "notebookedit", "replace", "write_file", "create", "patch",
                                        "str_replace_editor", "str_replace_based_edit_tool"]
     /// `more`: what belongs to the call and is not in its input. `answer`: what it gave back. `exact`: nothing of that is left
     /// out (see `HookPrint.answer`).

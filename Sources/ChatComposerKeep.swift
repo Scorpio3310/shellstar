@@ -191,17 +191,18 @@ struct KeptComposer: Codable, Equatable, Sendable {
         let held = conversation.unsent, text = ([held.text] + conversation.answerWords).filter { !$0.isEmpty }.joined(separator: "\n\n")
         var draft = Message(Self.prefix(text, bytes: Self.budget), held.files), room = Self.budget - draft.text.utf8.count, queued: [Message] = []
         draft.fit(&room)
-        // A failure that the project's check was to send back goes with the check, which a quit ends.
-        var waiting = conversation.queued.filter { !$0.returned }
+        // A failure that the project's check was to send back goes with the check, which a quit ends, and with it whatever else was the
+        // app's own: nobody is told to go on after a quit.
+        var waiting = conversation.queued.filter { !$0.own }
         // What the model has read in the turn that runs is in the records, unless its harness never wrote it down.
-        waiting.insert(contentsOf: conversation.readNow.values.sorted { $0.at < $1.at }.map { read in
+        waiting.insert(contentsOf: conversation.readNow.values.filter { !$0.own }.sorted { $0.at < $1.at }.map { read in
             var read = read
             read.left = Message.Left(written: read.at, step: true, given: true, said: max(0, ChatMidway.times(read.asked, in: conversation.transcript.turns.suffix(1)) - 1))
             return read
         }, at: 0)
         // One that is on its way as the next message is neither in the queue nor in the records yet.
-        if let next = conversation.jumping { waiting.insert(next, at: 0) }
-        if let sent = conversation.underway {
+        if let next = conversation.jumping, !next.own { waiting.insert(next, at: 0) }
+        if let sent = conversation.underway, !AwayWords.isOne(sent.text) {
             // Its notes are in its words by now, or still beside them.
             let own = ChatLineNote.parted(sent.text)
             var sent = ChatQueuedMessage(text: own.text, attachments: sent.attachments + own.notes.map { ChatAttachment($0) })

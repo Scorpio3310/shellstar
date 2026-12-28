@@ -206,6 +206,18 @@ final class ChatSessionController {
     var sends = 0
     /// How many of those were a message that waited already, sent on with Send Anyway: no words of the person's own.
     @ObservationIgnored var passes = 0
+    /// The chat is on its own (AwayRunner.swift). What has to be before its next message, and why it must not go, asked once its
+    /// program is there; whether the queue stays after a turn that failed; and that the next message of the person's says that nobody
+    /// can answer.
+    @ObservationIgnored var mayStart: (@MainActor () async -> String?)?
+    @ObservationIgnored var staysAfterFailure: (@MainActor () -> Bool)?
+    @ObservationIgnored var tellsAlone = false
+    /// The app stops the turn that runs to start it again: nothing of the queue goes, and nothing comes back to the composer.
+    @ObservationIgnored private(set) var cutting = false
+    /// The queue was kept at the last turn's end, and waits for the app to have the chat go on.
+    @ObservationIgnored var holdsBack = false
+    /// The line of a time away before there is a turn to put it under (`note(away:)`).
+    private(set) var awayLine: ChatNote?
     /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
     /// for it in the queue (see `submit`).
     @ObservationIgnored var opening = false
@@ -619,7 +631,7 @@ final class ChatSessionController {
     /// Shows the turns read from the harness's records, before any run. A run that has begun meanwhile keeps its own
     /// turns, and the ones from before it come in before them.
     func load(_ history: ChatHistory?) {
-        defer { loaded = true; kept = []; undo.open(turns) }
+        defer { loaded = true; kept = []; undo.open(turns); placeAwayLine() }
         unread = history == nil
         guard runs == 0 else { return late(history) }
         guard let history else {
@@ -747,7 +759,7 @@ final class ChatSessionController {
             carryCalls(from: old, into: &turn, others: others)
             // The lines that a commit or a merge left are the app's own: no record has them.
             let taken = others.union(turn.items.map(\.id))
-            turn.items += old.items.filter { if case .notice(let note) = $0.content { note.git != nil && !taken.contains($0.id) } else { false } }
+            turn.items += old.items.filter { if case .notice(let note) = $0.content { note.lasts && !taken.contains($0.id) } else { false } }
             if turn.began == nil { turn.began = old.began; turn.ended = old.ended }
             if let before = asking(old)?.id, let now = asking(turn)?.id { places[before] = now }
             turns[index] = turn
@@ -812,6 +824,7 @@ final class ChatSessionController {
         defer {
             undo.arrange(self.turns)
             repeating = false
+            placeAwayLine()
         }
         let (shown, shownLeft) = matched ?? (shown, shownLeft)
         if matched == nil { (self.shown, self.shownLeft) = ([], []) } else if transcript.openTurn != nil { return }
@@ -845,6 +858,20 @@ final class ChatSessionController {
         let id = "git-" + UUID().uuidString
         gitLine = id
         transcript.apply(.notice(id: id, ChatNote(level: .info, text: line.text, git: line)))
+    }
+    /// How long the chat was on its own, and why it stopped: a quiet line after its last turn. Where the turns are not here yet, as in a chat
+    /// from the last time the app ran, it waits for them.
+    func note(away record: AwayRecord, _ words: String) {
+        let note = ChatNote(level: .info, text: words, away: record)
+        guard !transcript.turns.isEmpty || loaded && !earlier.isEmpty else { return awayLine = note }
+        awayLine = nil
+        let id = "away-" + record.id.uuidString
+        if !transcript.turns.isEmpty { transcript.apply(.notice(id: id, note)) } else if !earlier[earlier.count - 1].items.contains(where: { $0.id == id }) {
+            earlier[earlier.count - 1].items.append(ChatItem(id: id, content: .notice(note)))
+        }
+    }
+    private func placeAwayLine() {
+        if let note = awayLine, let record = note.away { self.note(away: record, note.text) }
     }
     /// The app's own answer to a command: a quiet line in the conversation, and the column goes there.
     func tell(_ words: String) {
@@ -923,6 +950,7 @@ final class ChatSessionController {
         heardAt = ContinuousClock.now
         key = SymmetricKey(size: .bits256)
         phase = .starting
+        cutting = false
         setup = nil
         unfollowed = nil
         following = ChatFollowing()
@@ -997,6 +1025,8 @@ final class ChatSessionController {
                 let undone = undo.untold
                 var words = ChatUndo.told(ChatRevert.told(one.text, files: files), undone: undone.undone, redone: undone.redone)
                 if let servers { words = EndedServers.told(words, servers.ports, for: servers.what) }
+                // Once, with the first message that goes while nobody is there.
+                if tellsAlone, !CheckMessage.isOne(text), !AwayWords.isOne(text), words.contains(LaterTask.alone) == false { words = AwayWords.told(words) }
                 try await engine.send(ChatUserMessage(text: words, attachments: given))
                 undo.told(undone.ids)
             }
@@ -1005,6 +1035,8 @@ final class ChatSessionController {
             meter.gaveUp()
             throw error
         }
+        if !CheckMessage.isOne(text) { tellsAlone = false }
+        holdsBack = false
         untold.removeAll { files.contains($0) }
         if servers != nil { endedServers = nil }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
@@ -1022,7 +1054,7 @@ final class ChatSessionController {
     /// What goes to the harness is the person's, and what they say ends the check that runs and begins the count of its tries
     /// afresh. Not for a failure that the check sends back, also when it stood in the queue before.
     func wrote(_ text: String) {
-        guard !CheckMessage.isOne(text) else { return }
+        guard !CheckMessage.isOne(text), !AwayWords.isOne(text) else { return }
         checker?.personSent()
         checkSettled(nil)
     }
@@ -1098,6 +1130,9 @@ final class ChatSessionController {
         guard let engine, let starting else { throw ChatEngineError.notRunning }
         guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
         try unshared()
+        // While nobody is there: not before macOS has said that what was switched on holds for this very program.
+        if transcript.openTurn == nil, let mayStart, let why = await mayStart() { throw ChatEngineError.refused(why) }
+        guard self.engine === engine else { throw ChatEngineError.notRunning }
         // Codex says the past turns all at once as it starts. They are heard out before the message goes, and what it
         // says from then on is this run's own.
         if replaying {
@@ -1179,6 +1214,24 @@ final class ChatSessionController {
         }
     }
 
+    /// Stops the turn where it stands, to start its program again: what waits stays in the queue, and nothing is told as stopped by the
+    /// person. Returns once it has ended, or after `limit`.
+    func cut(within limit: Duration = .seconds(20)) async {
+        guard let engine, transcript.openTurn != nil else { return }
+        cutting = true
+        transcript.stop()
+        await engine.interrupt()
+        let clock = ContinuousClock(), end = clock.now + limit
+        while transcript.openTurn != nil, self.engine === engine, clock.now < end { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+    /// What waits stays in the queue until the person sends it, also what the engine's line would have sent.
+    func keepQueue() {
+        for index in queued.indices { queued[index].kept = true }
+        holdsBack = false
+        guard held != nil else { return }
+        held = nil
+        line?.giveUp()
+    }
     /// Stops the turn that runs. The program stays, for the next message. What waits for the engine goes back into the
     /// composer.
     func stop() async {
@@ -1339,6 +1392,9 @@ final class ChatSessionController {
             return event
         }
     }
+    /// Don't Ask in This Folder from the next start on, which is told to ask first (`ChatPermission.told`). Only for a start that is to be
+    /// kept: until macOS says that it is, every card asks the person all the same (`allows`).
+    func unaskFromNextStart() { permission = .inFolder }
     /// Keep to This Folder was switched off: the chat asks again, and does not stop asking by itself when it is on again.
     func asksAgain() { if permission == .inFolder { permission = .ask } }
     private func allow(_ id: String, _ approval: ChatApproval, run: Int) {

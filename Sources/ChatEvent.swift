@@ -376,12 +376,17 @@ struct ChatNote: Equatable, Sendable {
     var retry: Retry?
     /// A commit or a merge that the person made of the chat's work, with the next step.
     var git: GitLine?
+    /// How long the chat was on its own, and why it stopped (`AwayWords.line`).
+    var away: AwayRecord?
     /// The call of a command that still runs though its turn was stopped: the note has a Stop for it.
     var running: String?
 
+    /// The app's own line of what was done with the chat. No record of a harness has it, so it is carried along.
+    var lasts: Bool { git != nil || away != nil }
+
     /// It only tells, and needs nothing of the person: a mode that counts from the next message, a request that was tried again. In
     /// the middle of the work it goes with the steps. What is wrong, or asks for something, has a row of its own.
-    var tells: Bool { running == nil && git == nil && (retry != nil && level != .error || level == .info && !text.contains("\n")) }
+    var tells: Bool { running == nil && !lasts && (retry != nil && level != .error || level == .info && !text.contains("\n")) }
 }
 
 /// The program made the conversation shorter to fit the model's context window.

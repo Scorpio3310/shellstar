@@ -444,7 +444,8 @@ extension ChatSessionController: ChatInLine {
                 line?.leave()
                 meter.gaveUp()
                 queued = waiting + queued
-                unqueue()
+                // Nobody is there to take them out of the composer: they stay where they are.
+                if mayStart != nil { keepQueue() } else { unqueue() }
                 // Why they did not go, where the composer has them back: another program has the conversation open.
                 if case ChatEngineError.refused(let why) = error { note(why) }
             }

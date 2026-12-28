@@ -932,7 +932,8 @@ final class ChatUndo {
             }
             let note: String
             if ChatMidway.tells(line) {
-                midway = String(line)
+                // The app's own message has two of them.
+                midway = [String(line), midway].compactMap { $0 }.joined(separator: "\n\n")
                 rest = String(rest.dropLast(line.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                 continue
             }

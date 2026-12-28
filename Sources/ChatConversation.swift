@@ -234,7 +234,7 @@ enum ChatBlock: Identifiable, Equatable {
                 // A plan that changes is shown once, where it is now: after the steps it was changed among, which stay one group.
                 blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
                 if group.isEmpty { blocks.append(.plan(item, todos)) } else { plan = .plan(item, todos) }
-            case .notice(let note) where note.git != nil: steps.append(.notice(item, note))
+            case .notice(let note) where note.lasts: steps.append(.notice(item, note))
             // What the harness only tells in the middle of the work goes with the steps. A warning has its row under them, and the steps
             // stay one group.
             case .notice(let note) where !group.isEmpty: if note.tells { group.append(item) } else { warns.append(.notice(item, note)) }
@@ -1327,6 +1327,8 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     var returned: Bool { CheckMessage.isOne(text) }
     /// What the person wrote, on lines in Review too: by that it is found in the records.
     var asked: String { ChatLineNote.asked(text, attachments) }
+    /// No words of the person's: that, or what has the harness go on while nobody is there (`AwayWords.goOn`).
+    var own: Bool { returned || AwayWords.isOne(text) }
 }
 
 /// The key that answers a card's button, if any (see `ChatApprovalWords.key`).
@@ -1892,6 +1894,8 @@ extension ChatSessionController {
         opening = false
         line?.leave()
         givenBack(stop)
+        // The app stopped it to start it again (`cut`), or it failed while nobody is there: the queue stays as it is.
+        if cutting || stop != .endTurn && stop != .cancelled && jumping == nil && staysAfterFailure?() == true { holdsBack = true; return }
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
         // What was kept from before waits for the person's word, also after a turn.
@@ -1919,7 +1923,7 @@ extension ChatSessionController {
         guard !queued.isEmpty else { return }
         // A failure that the check was to send back is not the person's to go on with.
         if queued.contains(where: \.returned) { checker?.withdrawn() }
-        let words = queued.filter { !$0.returned }.map { ChatMidway.plain($0.text) } + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
+        let words = queued.filter { !$0.own }.map { ChatMidway.plain($0.text) } + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
         draft = words.filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = queued.flatMap(\.attachments) + attachments.filter { file in !queued.contains { $0.attachments.contains(file) } }
         queued = []

@@ -204,7 +204,9 @@ enum TurnError {
         // went while the Mac slept.
         // One that goes in the middle of a reply: llama-server says so as it ends, and Node.js says "terminated" for it.
         if line.lowercased().hasPrefix("connection error") || ["terminated", "socket hang up", "server is shutting down"].contains(line.lowercased())
-            || ["econnrefused", "econnreset", "other side closed", "connection refused", "model's server did not answer"].contains(where: all.contains) {
+            || ["econnrefused", "econnreset", "other side closed", "connection refused", "model's server did not answer",
+                // The app's own way to the engine, for a chat with Block Internet, while that is away.
+                "does not answer at ", "closed the connection without an answer"].contains(where: all.contains) {
             return connection
         }
         if line.lowercased().hasPrefix("request timed out") { return timedOut }

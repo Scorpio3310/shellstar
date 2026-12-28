@@ -49,7 +49,7 @@ extension OwnDesk {
     static func words(_ turn: ChatTurn) -> String? {
         for item in turn.items where item.parent == nil {
             guard case .user(let message) = item.content else { continue }
-            if CheckMessage.isOne(message.text) { return nil }
+            if CheckMessage.isOne(message.text) || AwayWords.isOne(message.text) { return nil }
             let words = ChatUndo.parted(message.text).whole.trimmingCharacters(in: .whitespacesAndNewlines)
             return words.isEmpty ? nil : words
         }

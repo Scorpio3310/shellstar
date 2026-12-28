@@ -55,7 +55,7 @@ enum ChatMidway {
     }
     /// A message for the turn, with the line that a step was stopped for it in place of the other.
     static func stopping(_ text: String) -> String { text.hasSuffix(line) ? text.dropLast(line.count) + stopped : text }
-    static func tells(_ line: Substring) -> Bool { known.contains { $0 == line } }
+    static func tells(_ line: Substring) -> Bool { known.contains { $0 == line } || AwayWords.tells(line) }
     /// Whether a message was read within a turn: it ends with the line, but for its files. `orStopped`: one that a step was stopped for is
     /// too, where only the step was.
     static func isOne(_ text: String, orStopped: Bool = false) -> Bool {
@@ -74,7 +74,7 @@ enum ChatMidway {
         var all: [(text: String, line: Substring)] = [], from = 0, at = 0
         while at < lines.count {
             defer { at += 1 }
-            guard tells(lines[at][...]), at == from || lines[at - 1].isEmpty else { continue }
+            guard known.contains(lines[at]), at == from || lines[at - 1].isEmpty else { continue }
             let line = lines[at][...]
             // Its pictures and files, which went behind its words (`ChatUserMessage.parts`).
             while at + 1 < lines.count, lines[at + 1].hasPrefix("[Image: /"), lines[at + 1].hasSuffix("]") { at += 1 }
@@ -106,7 +106,7 @@ enum ChatMidway {
         turns.reduce(0) { all, turn in all + turn.items.reduce(0) { if $1.parent == nil, case .user(let message) = $1.content { $0 + times(words, in: message.text) } else { $0 } } }
     }
     /// What the bubble says of it.
-    static func caption(_ line: Substring) -> String { line == stopped ? "Its step was stopped for this" : "Read while it worked" }
+    static func caption(_ line: Substring) -> String { AwayWords.caption(line) ?? (line == stopped ? "Its step was stopped for this" : "Read while it worked") }
 }
 
 /// What Stop This Step and Send ends, and since when that has run: "Ends npm test, which has run for 4 min".

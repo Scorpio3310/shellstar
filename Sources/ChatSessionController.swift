@@ -1516,12 +1516,22 @@ final class ChatSessionController {
         return !calls.isEmpty && turn.items.contains { calls.contains($0.id) }
     }
 
-    /// A step has ended, a subagent's too, that may have changed files without saying which: Undo looks at the folder.
+    /// A step has ended, a subagent's too, that may have changed files without saying which: Undo looks at the folder. So it does while
+    /// one runs that takes long.
     private func glance(after event: ChatEvent) {
         var event = event
         while case .child(_, let inner) = event { event = inner }
         let id: String
         switch event {
+        case .toolStarted(let call, _, let kind, _):
+            // One that goes on for minutes is looked at meanwhile.
+            if [.execute, .other].contains(kind) {
+                undo.watch(while: { [weak self] in
+                    guard case .tool(let step)? = self?.transcript.item(call)?.content else { return false }
+                    return [.pending, .running, .runsOn].contains(step.status)
+                }) { [weak self] in self?.turns.last }
+            }
+            return
         case .toolFinished(let call, _, _): id = call
         case .toolUpdated(let call, let update) where update.status.map { [.done, .failed, .runsOn].contains($0) } == true: id = call
         default: return

@@ -179,6 +179,7 @@ extension Tests {
         try await undoReviewOutside(root)
         try await undoReviewGlance(root)
         try await undoReviewOverdue(root)
+        try await undoReviewLong(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
     }
@@ -437,6 +438,33 @@ extension Tests {
               && ChatReviewSheet.others(["A", "B"])?.hasSuffix("may be theirs.") == true && ChatReviewSheet.others([]) == nil, "strip: in Undo's words")
     }
 
+    /// A step that runs for minutes, as an install does: what it has changed so far comes into the lists while it runs.
+    @MainActor private static func undoReviewLong(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review long step"), bench = it.bench, chat = it.chat, engine = it.engine
+        try bench.write("a.txt", "1\n")
+        await it.keeper.store(bench.project).warm()
+        chat.undo.rest = { _ in .milliseconds(20) }
+        chat.undo.paces = (.milliseconds(50), .milliseconds(50))
+        try await chat.send("Install it")
+        try await it.until { chat.openTurn != nil }
+        await engine.say(.toolStarted(id: "long", name: "Bash", kind: .execute, title: "make all"))
+        try bench.write("one.txt", "x\n")
+        let first = await it.comes { it.strip == ["one.txt"] }
+        try bench.write("two.txt", "x\n")
+        let second = await it.comes { it.strip == ["one.txt", "two.txt"] }
+        check(first && second, "long: a step that goes on is looked at meanwhile, more than once: \(it.strip)")
+        await engine.say(.toolFinished(id: "long", output: "", failed: false))
+        // Once it is over, and for one that reads, there is no reason to.
+        try await it.until { !chat.undo.overdue }
+        try? await Task.sleep(for: .milliseconds(300))
+        let looks = chat.undo.looks
+        await engine.say(.toolStarted(id: "reads", name: "Read", kind: .read, title: "a.txt"))
+        try? await Task.sleep(for: .milliseconds(300))
+        check(chat.undo.looks == looks, "long: nor after its end, nor while one runs that only reads: \(chat.undo.looks - looks)")
+        await engine.say(.toolFinished(id: "reads", output: "", failed: false), .turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+    }
+
     /// On a Mac that is kept busy the look at what a step changed comes late. Until it is there the line says "At least", in the middle
     /// of a turn and at its end.
     @MainActor private static func undoReviewOverdue(_ root: URL) async throws {
@@ -469,6 +497,17 @@ extension Tests {
         let there = await it.comes { it.strip == ["a.txt", "b.txt"] && !chat.undo.overdue }
         check(there && chat.least.isEmpty, "overdue: and no longer once it has come: \(it.strip) \(chat.least)")
 
+        // Files made one after another, with a long pause between two looks as they get one on a busy Mac: the later ones are late.
+        chat.undo.rest = { _ in .milliseconds(1_500) }
+        try await step { try bench.write("d.txt", "1\n") }
+        try await it.until { it.strip.count == 3 && !chat.undo.overdue }
+        try await step { try bench.write("e.txt", "1\n") }
+        let lags = await it.comes { chat.undo.overdue || it.strip.count == 4 }
+        check(lags && it.strip.count < 4 && chat.least == [ChatChangesStrip.overdue], "overdue: of files made one after another the last one is said to be missing: \(it.strip) \(chat.least)")
+        let caught = await it.comes { it.strip.count == 4 && !chat.undo.overdue }
+        check(caught && chat.least.isEmpty, "overdue: until they are there: \(it.strip)")
+
+        chat.undo.rest = { _ in .milliseconds(20) }
         try await step { try bench.write("c.txt", "2\n") }
         hold()
         await engine.say(.turnEnded(.endTurn, usage: nil))
@@ -477,7 +516,28 @@ extension Tests {
         check(late && chat.least.contains(ChatChangesStrip.overdue), "overdue: nor is a turn's end silent while its last look is due: \(chat.least)")
         done.signal()
         _ = await chat.undo.result(of: last)
-        check(it.names == ["a.txt", "b.txt", "c.txt"] && !chat.undo.overdue && chat.least.isEmpty, "overdue: and with that one all of it is there: \(it.names) \(chat.least)")
+        check(it.names == ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] && !chat.undo.overdue && chat.least.isEmpty, "overdue: and with that one all of it is there: \(it.names) \(chat.least)")
+        // The first file of a chat: nothing is known yet, and the line says that it looks.
+        let new = try ReviewBench(root, "review overdue first"), other = new.keeper.store(new.bench.project)
+        try new.bench.write("a.txt", "1\n")
+        await other.warm()
+        new.chat.undo.rest = { _ in .milliseconds(20) }
+        new.chat.undo.lag = .milliseconds(150)
+        try await new.chat.send("Go")
+        try await new.until { new.chat.openTurn != nil }
+        check(ChatChangesStrip.word(of: new.chat) == nil, "overdue: before anything ran there is no line")
+        other.schedule { _ in done.wait() }
+        await new.engine.say(.toolStarted(id: "s", name: "Step", kind: .execute, title: "make"))
+        try new.bench.write("a.txt", "2\n")
+        await new.engine.say(.toolFinished(id: "s", output: "", failed: false))
+        let looks = await new.comes { new.chat.undo.overdue }
+        check(looks && new.strip.isEmpty && ChatChangesStrip.word(of: new.chat) == "Looking for changed files…", "overdue: with no file known yet the line says that it looks: \(ChatChangesStrip.word(of: new.chat) ?? "nothing")")
+        done.signal()
+        let found = await new.comes { new.strip == ["a.txt"] && !new.chat.undo.overdue }
+        check(found && ChatChangesStrip.word(of: new.chat) == nil, "overdue: and then what it found: \(new.strip)")
+        await new.engine.say(.turnEnded(.endTurn, usage: nil))
+        try await new.until { !new.chat.busy }
+
         // Without copies there is no look, and none is waited for.
         it.keeper.keeps = false
         try await it.turn { try bench.write("a.txt", "3\n") }
@@ -988,6 +1048,10 @@ extension Tests {
         // Another turn on the same file, taken back through both.
         try await it.turn { try bench.write("web/index.txt", "shorter\n") }
         check(await chat.takeBack([it.file("web/index.txt")!]).isEmpty && bench.read("web/index.txt") == (1 ... 30).map { "\($0)\n" }.joined(), "inner: a file goes back through every turn that changed it")
+        // What Review has taken back is none of the files that Undo leaves.
+        let more = try await it.turn { for name in ["notes.txt", "web/index.txt", "api/index.txt"] { try bench.write(name, "more\n") } }
+        check(it.card(more).foot?.hasSuffix("Undo leaves the 2 files in api and web as they are. Review can take them back.") == true, "inner: the card says what Undo leaves: \(it.card(more).foot ?? "nothing")")
+        check(await chat.takeBack([it.file("web/index.txt")!]).isEmpty && it.card(more).foot?.hasSuffix("Undo leaves the file in api as it is. Review can take it back.") == true, "inner: and not what Review has taken back: \(it.card(more).foot ?? "nothing")")
     }
 
     /// What is never copied counts as any file: one whose name says it holds a secret, and one that is too large. Nothing of what they
@@ -1031,7 +1095,7 @@ extension Tests {
         let runs = Mutex<[String]>([])
         chat.undo.leaves = { _ in runs.withLock { $0 } }
         chat.undo.patrol = { _ in .milliseconds(10) }
-        func maybe(_ chat: ChatSessionController) -> [String] { chat.allChanges.maybe.map { ChatRevert.relative($0.path, folder: bench.project) } }
+        func maybe(_ chat: ChatSessionController) -> [String] { chat.allChanges.maybe.map { ChatRevert.relative($0.path, folder: chat.folder) } }
 
         // Nothing was left: what changes then is the person's.
         try await it.turn { try bench.write("a.txt", "2\n") }
@@ -1056,6 +1120,21 @@ extension Tests {
         await chat.undo.undo(left, edits: [])
         if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
         check(bench.read("a.txt") == "2\n" && bench.there("out/late.txt") && !bench.there("mine.txt"), "after: an undo of the turn leaves it")
+
+        // A turn that changes nothing itself and only leaves something at work: there is a line for that alone, and then for its file.
+        let only = try ReviewBench(root, "review after only")
+        try only.bench.write("a.txt", "1\n")
+        await only.keeper.store(only.bench.project).warm()
+        let one = Mutex<[String]>(["watch.py"])
+        only.chat.undo.leaves = { _ in one.withLock { $0 } }
+        only.chat.undo.patrol = { _ in .milliseconds(10) }
+        try await only.turn()
+        guard await only.comes({ only.chat.undo.writing != nil }) else { return check(false, "after: what a turn left at work is followed, also when it changed nothing") }
+        check(only.strip.isEmpty && ChatChangesStrip.word(of: only.chat) == "watch.py is still running", "after: with no file yet the line has its name: \(ChatChangesStrip.word(of: only.chat) ?? "nothing")")
+        try only.bench.write("late.txt", "x\n")
+        one.withLock { $0 = [] }
+        let listed = await only.comes { maybe(only.chat).count == 1 }
+        check(listed && only.strip.isEmpty && ChatChangesStrip.word(of: only.chat) == "1 file may have been changed by this chat" && only.chat.places.map(\.kind) == [.maybe], "after: and then that a file may be the chat's, which Review shows: \(ChatChangesStrip.word(of: only.chat) ?? "nothing")")
 
         // The next message comes while it runs: what it wrote before is none of the new turn's.
         runs.withLock { $0 = ["make"] }

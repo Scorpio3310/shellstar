@@ -71,20 +71,20 @@ struct ChatDock: View {
     var body: some View {
         let todos = conversation.pinnedPlan?.todos
         // What the whole chat has changed, where the newest turn's card doesn't say it.
-        let changed = ChatChangesStrip.files(of: conversation)
+        let changed = ChatChangesStrip.files(of: conversation), changes = !changed.isEmpty || ChatChangesStrip.word(of: conversation) != nil
         let notice = Self.notice(state, chat, conversation, putAway: conversation.contextPutAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
             if opens { ChatOpening.Title(folder: chat.folder).padding(.bottom, 8) }
-            if todos != nil || !changed.isEmpty || notice != nil {
+            if todos != nil || changes || notice != nil {
                 VStack(spacing: 0) {
                     if let todos { ChatPlanStrip(conversation: conversation, todos: todos) }
-                    if !changed.isEmpty {
+                    if changes {
                         if todos != nil { hairline }
                         ChatChangesStrip(state: state, conversation: conversation, files: changed)
                     }
                     if let notice {
-                        if todos != nil || !changed.isEmpty { hairline }
+                        if todos != nil || changes { hairline }
                         strip(notice)
                     }
                 }

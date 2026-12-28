@@ -324,6 +324,21 @@ final class ChatUndo {
             if let self, let wanted, under != nil { glance(wanted) }
         }
     }
+    /// How long a step runs before the folder is looked at for what it changed so far, and how long until the next look.
+    @ObservationIgnored var paces: (first: Duration, then: Duration) = (.seconds(20), .seconds(60))
+    /// A step has begun that may run for minutes, as an install or a scaffold does: the lists get what it has changed meanwhile.
+    func watch(while runs: @escaping @MainActor () -> Bool, _ turn: @escaping @MainActor () -> ChatTurn?) {
+        guard keeper.keeps, off == nil, let ticket = under else { return }
+        Task { [weak self, paces] in
+            var pause = paces.first
+            while true {
+                try? await Task.sleep(for: pause)
+                guard let self, under === ticket, runs() else { return }
+                glance(turn)
+                pause = paces.then
+            }
+        }
+    }
     private var under: UndoTicket? { going?.ticket ?? unasked?.ticket }
     /// Ten times as long as the look took, so that looking is never more than a tenth of the time, and no less than two seconds.
     nonisolated static func rest(after look: Duration, saving: Bool) -> Duration { max(.seconds(saving ? 15 : 2), look * 10) }
@@ -1041,7 +1056,7 @@ struct ChatTurnChanges: Equatable {
         let whose = turn.cut == true ? "By a command it ran, or by you until \(appName) was opened again."
             : turn.others.isEmpty ? "By a command it ran, or by you meanwhile." : "By a command it ran, or by others meanwhile."
         foot = [turn.missing.map(Self.cant), files.isEmpty && !rows.isEmpty ? whose : nil,
-                turn.missing == nil ? Self.leaves(turn, outside: rows.count { $0.badge == ChatFileBadge.outsideWords }) : nil].compactMap { $0 }.joined(separator: " ")
+                turn.missing == nil ? Self.leaves(turn, outside: rows.count { $0.badge == ChatFileBadge.outsideWords }, taken: { gone.contains(key($0.shown)) }) : nil].compactMap { $0 }.joined(separator: " ")
         if foot == "" { foot = nil }
 
         if let undone = turn.undone {
@@ -1057,7 +1072,7 @@ struct ChatTurnChanges: Equatable {
                 undo = .partly
                 rows = left.map { row in var row = row; row.badge = row.badge ?? "Stayed"; return row }
                 hidden = 0
-                foot = Self.leaves(turn, outside: 0, undone: true)
+                foot = Self.leaves(turn, outside: 0, undone: true, taken: { gone.contains(key($0.shown)) })
             }
         } else if turn.count == 0 || turn.missing != nil || !gone.isEmpty && gone.count >= turn.files.count && hidden == 0 { undo = .none } else {
             undo = .can
@@ -1081,8 +1096,14 @@ struct ChatTurnChanges: Equatable {
 
     /// What an undo of the turn leaves as it is, and where that can be put back instead. `undone`: it was made, and what stayed is
     /// listed over these words.
-    static func leaves(_ turn: UndoTurn, outside: Int, undone: Bool = false) -> String? {
-        let inner = turn.inner ?? [], count = inner.reduce(0) { $0 + $1.count }, unknown = turn.unlisted
+    static func leaves(_ turn: UndoTurn, outside: Int, undone: Bool = false, taken: (UndoFile) -> Bool = { _ in false }) -> String? {
+        // Less what Review has taken back already.
+        let inner = (turn.inner ?? []).compactMap { one in
+            var one = one
+            one.count -= one.files.count(where: taken)
+            return one.count > 0 ? one : nil
+        }
+        let count = inner.reduce(0) { $0 + $1.count }, unknown = turn.unlisted
         let words = aside(turn.aside.filter { $0.file || unknown.contains($0.shown) })
         guard count > 0 else {
             // A badge says that it is outside; that an undo doesn't reach it is said where there is one.

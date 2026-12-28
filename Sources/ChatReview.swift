@@ -305,7 +305,7 @@ struct ChatChangesStrip: View {
         let least = conversation.least, outside = files.filter { list.outside.contains($0.path) }
         // The project's own names first: they are what the person looks for.
         let named = outside.isEmpty ? files : files.filter { !list.outside.contains($0.path) } + outside
-        ChatChangesLine(count: files.count, least: !least.isEmpty, added: list.added, removed: list.removed, names: Self.names(named, folder: conversation.folder),
+        ChatChangesLine(count: files.count, word: files.isEmpty ? Self.word(of: conversation) : nil, reviews: !files.isEmpty || !list.maybe.isEmpty, least: !least.isEmpty, added: list.added, removed: list.removed, names: Self.names(named, folder: conversation.folder),
                         outside: ChatFileBadge.outside(outside.count, of: files.count),
                         help: Self.help(commands: conversation.blind == nil, least, ran: conversation.ranCommands)) { reviewing = true }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
@@ -353,6 +353,15 @@ struct ChatChangesStrip: View {
         return list.standing
     }
 
+    /// What it says where no file is known to be the chat's: what may be, what the last turn left at work, or that a look at the folder
+    /// is late. Nil where there is nothing to say of that.
+    @MainActor static func word(of conversation: ChatSessionController) -> String? {
+        guard conversation.editing == nil, let list = conversation.steadyChanges, list.standing.isEmpty else { return nil }
+        if !list.maybe.isEmpty { return (list.maybe.count == 1 ? "1 file" : ChatCounts.words(list.maybe.count) + " files") + " may have been changed by this chat" }
+        if let left = conversation.undo.writing { return some(left.names) + (left.names.count == 1 ? " is" : " are") + " still running" }
+        return conversation.undo.overdue ? "Looking for changed files…" : nil
+    }
+
     /// The files' names, the first few.
     static func names(_ files: [DiffModel], folder: String) -> String {
         let names = files.prefix(3).map { ($0.path as NSString).lastPathComponent }
@@ -363,6 +372,9 @@ struct ChatChangesStrip: View {
 /// What the strip says, on one line.
 struct ChatChangesLine: View {
     let count: Int
+    /// In place of all that, where no file is known to be the chat's. `reviews`: there is something for Review to show.
+    var word: String?
+    var reviews = true
     /// Something is known to be missing: `help` says what.
     var least = false
     let added: Int
@@ -374,13 +386,17 @@ struct ChatChangesLine: View {
     @Environment(\.chatType) private var type
 
     var body: some View {
-        // Where the chat is narrow the files' names go first, then "in this chat", and never the button.
-        ViewThatFits(in: .horizontal) {
-            line(ChatChangesStrip.words(count, least: least), names: true)
-            line(ChatChangesStrip.words(count, least: least))
-            line(ChatChangesStrip.short(count, least: least))
-            line(ChatChangesStrip.short(count, least: least), brief: true)
-            line(ChatChangesStrip.short(count, least: least), notes: false)
+        Group {
+            if let word { line(word, notes: false) } else {
+                // Where the chat is narrow the files' names go first, then "in this chat", and never the button.
+                ViewThatFits(in: .horizontal) {
+                    line(ChatChangesStrip.words(count, least: least), names: true)
+                    line(ChatChangesStrip.words(count, least: least))
+                    line(ChatChangesStrip.short(count, least: least))
+                    line(ChatChangesStrip.short(count, least: least), brief: true)
+                    line(ChatChangesStrip.short(count, least: least), notes: false)
+                }
+            }
         }
         .font(.system(size: type.step))
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
@@ -392,7 +408,7 @@ struct ChatChangesLine: View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: 18).padding(.trailing, 2).accessibilityHidden(true)
-                Text(words).fontWeight(.medium).fixedSize()
+                Text(words).fontWeight(.medium).lineLimit(1).truncationMode(.middle).fixedSize(horizontal: word == nil, vertical: true)
                 if added + removed > 0 { ChatCounts(added: added, removed: removed).fixedSize() }
                 if shown {
                     Text(names).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail).frame(minWidth: 60, idealWidth: 60, maxWidth: .infinity, alignment: .leading)
@@ -404,10 +420,14 @@ struct ChatChangesLine: View {
             .contentShape(Rectangle())
             .help(help)
             if !shown { Spacer(minLength: 0) }
-            Button("Review", action: review)
-                .controlSize(.small).fixedSize()
-                .help("Read what the chat changed, and take back what you don’t want")
+            if reviews {
+                Button("Review", action: review)
+                    .controlSize(.small).fixedSize()
+                    .help("Read what the chat changed, and take back what you don’t want")
+            }
         }
+        // As high as with the button.
+        .frame(minHeight: 20)
     }
 }
 
@@ -715,7 +735,7 @@ struct ChatReviewSheet: View {
             if let moved, file.hunks.isEmpty { return moved }
             if file.deleted { return "The chat deleted this file. It comes back as it was." }
             if file.words != nil || !file.parts { return "It goes back as it was before the chat changed it." }
-            return (moved.map { $0 + " " } ?? "") + "Its \(file.hunks.count == 1 ? "change goes" : "\(file.hunks.count) changes go") back as they were before the chat made them."
+            return (moved.map { $0 + " " } ?? "") + (file.hunks.count == 1 ? "Its change goes back as it was before the chat made it." : "Its \(file.hunks.count) changes go back as they were before the chat made them.")
         }
     }
 

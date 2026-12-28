@@ -127,6 +127,7 @@ extension Tests {
         func preparing(_ files: [DiffModel]) -> ChatTurnChanges { ChatTurnChanges(files, nil, folder: folder, preparing: true) }
         // The line over the composer of what the whole chat changed.
         let names = ChatChangesStrip.names(three + lots.files.map { DiffModel(path: folder + "/" + $0.shown) }, folder: folder)
+        func word(_ text: String, reviews: Bool = false) -> AnyView { AnyView(ChatChangesLine(count: 0, word: text, reviews: reviews, added: 0, removed: 0, names: "") {}) }
         func strip(_ count: Int = 9, _ names: String = names, outside: String? = nil, least: Bool = false) -> AnyView {
             AnyView(ChatChangesLine(count: count, least: least, added: 214, removed: 31, names: names, outside: outside) {}
                 .environment(\.chatDocked, true).background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)))
@@ -134,6 +135,7 @@ extension Tests {
         states += [
             ("strip", 680, page { strip(); strip(1, "validate.ts"); strip(1_204, least: true); strip(outside: "2 outside the project"); strip(outside: "2 outside the project", least: true) }),
             ("strip-narrow", 398, page { strip(); strip(1, "validate.ts"); strip(1_204, least: true); strip(outside: "2 outside the project"); strip(outside: "2 outside the project", least: true) }),
+            ("strip-words", 398, page { word("Looking for changed files…"); word("watch.py is still running"); word("1 file may have been changed by this chat", reviews: true) }),
         ]
         // A turn that changed files in two repositories inside, and one outside.
         var inner = undoTurn([undoFile("README.md", 9, 1), undoFile("deploy.sh", 3, 2)])

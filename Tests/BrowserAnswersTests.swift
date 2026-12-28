@@ -85,6 +85,17 @@ extension Tests {
             let heard = await number("window.keys.length")
             check(reply.ok && heard == 1, "\(key) in \(id) is pressed as ever: \(reply.text)")
         }
+        // A shortcut of a browser's own window that the page has no use for: the reply says so, in the first tab and in another.
+        for tab in ["t1", "t2"] {
+            if tab == "t2" { _ = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/pick").absoluteString, action: "new")) }
+            reply = await bench.send(.press, BrowserArguments(key: "Meta+w"))
+            check(reply.ok && reply.text.contains("The page has no use for Meta+w, and your keys do nothing outside it: close a tab with browser_tabs and close."),
+                  "In \(tab) the reply to an unused shortcut names the tool for it: \(reply.text)")
+            reply = await bench.send(.press, BrowserArguments(key: "Tab"))
+            check(reply.ok && !reply.text.contains("no use for"), "In \(tab) the reply to a key of the page's says nothing of it: \(reply.text)")
+        }
+        check((bench.hub.groups[bench.chat.id]?.order.count ?? 0) == 2, "And no tab was closed by it")
+        _ = await bench.send(.tabs, BrowserArguments(tab: "t2", action: "close"))
         reply = await bench.send(.fill, BrowserArguments(ref: "Town", text: "Kranj"))
         let town = (try? await tab.evaluate("return document.getElementById('town').value", in: .page)) as? String
         check(reply.ok && town == "Kranj", "The way the reply names works: \(reply.text)")

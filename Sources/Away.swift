@@ -345,11 +345,13 @@ enum AwayWords {
     /// Under the pointer in the bar, while it is on. `counts`: what was switched on holds already.
     static func bar(_ record: AwayRecord, counts: Bool, folder: String, _ clock: LaterClock = LaterClock()) -> String {
         let until = "Works without you until \(clock.time(record.until)). "
-        // One that didn't ask before won't ask again either.
-        let asks = record.limits.unasked && ![ChatPermission.inFolder, .bypass].contains(ChatPermission(rawValue: record.before))
-        guard !counts else { return until + "Click when you’re back: " + (asks ? "it asks again, and the Mac may sleep." : "the Mac may sleep then.") }
+        // One that didn't ask before, or asks as its harness decides, does so again: by the mode's own meaning, as each harness has its name for it.
+        let before = ChatPermission(rawValue: record.before), modes = record.harness == "pi" ? PiChat.modes : AcpHarness.modes(record.harness)
+        let asks = AcpHarness.reach(before, in: modes, harness: record.harness).map { AcpHarness.reaches[$0] }.map { [.ask, .acceptEdits, .plan].contains($0) } ?? false
+        let back = !record.limits.unasked || before == .inFolder ? nil : asks ? "it asks again" : "it’s in \(AcpHarness.modeName(before, in: modes, harness: record.harness)) again"
+        guard !counts else { return until + "Click when you’re back: " + (back.map { $0 + ", and the Mac may sleep." } ?? "the Mac may sleep then.") }
         let limits = [record.fenced ? "kept to \(folder)" : nil, record.blocked ? "without the internet" : nil].compactMap { $0 }.joined(separator: " and ")
-        return until + (asks ? "This turn still asks; after it" : "This turn goes on as it is; after it") + " the chat starts again, \(limits). Click to call it off."
+        return until + (back != nil && asks ? "This turn still asks; after it" : "This turn goes on as it is; after it") + " the chat starts again, \(limits). Click to call it off."
     }
 
     // MARK: To the model

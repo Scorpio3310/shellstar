@@ -170,7 +170,11 @@ extension Tests {
         let bar = AwayWords.bar(awayRecord(nil), counts: true, folder: "coffee-store", laterClock), early = AwayWords.bar(awayRecord(nil) { $0.fenced = true; $0.blocked = true }, counts: false, folder: "coffee-store", laterClock)
         check(bar == "Works without you until 06:41. Click when you’re back: it asks again, and the Mac may sleep.", "The bar's help: \(bar)")
         check(early == "Works without you until 06:41. This turn still asks; after it the chat starts again, kept to coffee-store and without the internet. Click to call it off.", "and before the limits count: \(early)")
-        check(!AwayWords.bar(awayRecord(nil) { $0.before = "bypass" }, counts: true, folder: "x", laterClock).contains("asks again"), "One that never asked won't ask again")
+        for (tool, before, says) in [("claude", "bypass", "it’s in Never Ask again"), ("claude", "auto", "it’s in Auto again"), ("claude", "acceptEdits", "it asks again"), ("claude", "in-folder", "the Mac may sleep then."), ("pi", "bypass", "it’s in Never Ask again"),
+                                     ("qwen", "yolo", "it’s in Never Ask again"), ("goose", "auto", "it’s in Never Ask again"), ("vibe", "auto-approve", "it’s in Never Ask again"), ("qwen", "default", "it asks again")] {
+            let words = AwayWords.bar(awayRecord(nil) { $0.harness = tool; $0.before = before }, counts: true, folder: "x", laterClock)
+            check(words.contains("Click when you’re back: " + says) && words.contains("asks again") == (says == "it asks again"), "\(tool), \(before): \(words)")
+        }
     }
 
     // MARK: When it is over

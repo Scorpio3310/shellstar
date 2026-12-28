@@ -66,13 +66,15 @@ extension Tests {
     }
 
     /// A row of Your Sites.
-    static func stand(_ name: String, _ word: SiteStand.Word, shares: Bool = false, here: Bool = false, own: Bool = false) -> SiteStand {
+    static func stand(_ name: String, _ word: SiteStand.Word, shares: Bool = false) -> SiteStand {
         var made = SiteStand(OwnSite(name: name), always: false, keeping: .kept)
-        (made.word, made.shares, made.here, made.own) = (word, shares, here, here || own)
+        (made.word, made.shares) = (word, shares)
         return made
     }
 
     private static func networkSitesWords() {
+        LocalNames.standIn(hosts: "127.0.0.1 shop.test api.shop.test")
+        defer { LocalNames.stand.withLock { $0 = nil } }
         let hub = NetworkHub(), chat = UUID()
         hub.set(chat, NetSwitches())
         var noted = 0
@@ -106,16 +108,16 @@ extension Tests {
               && says(said, above: "github.com", blocked: false) == "Blocked with github.com" && says(SiteStand(OwnSite(name: "gist.github.com"), always: false, keeping: .kept), above: "github.com", blocked: false) == "Blocked with github.com" && says(said, blocked: true) == "Blocked, as everything else is"
               && says(passed, blocked: true, from: "this chat") == "Allowed · this chat" && says(passed, blocked: false) == "Not blocked now", "Each row says what is so now")
         check(says(stand(passed.name, .allowed(npm.filter(\.commands))), blocked: true) == "Allowed for commands" && says(stand(passed.name, .allowed(npm.filter { !$0.commands })), blocked: true) == "Allowed for Claude Code"
-              && says(stand(passed.name, .allowed(npm), shares: true), blocked: true) == "Allowed, with others at its provider" && says(stand("shop.test", .unsaid, here: true), blocked: true, from: "this chat") == "On this Mac, not blocked"
-              && NetworkWords.site(stand("shop.test", .unsaid, here: true), blocked: true, harness: "Codex", blocks: false) == "On this Mac, always reached" && says(stand("shop.test", .blocked, own: true), blocked: true, from: "this chat") == "Blocked by its name · this chat"
-              && says(stand("api.shop.test", .unsaid, here: true), above: "shop.test", blocked: true) == "Blocked with shop.test",
+              && says(stand(passed.name, .allowed(npm), shares: true), blocked: true) == "Allowed, with others at its provider" && says(stand("shop.test", .unsaid), blocked: true, from: "this chat") == "On this Mac, not blocked"
+              && NetworkWords.site(stand("shop.test", .unsaid), blocked: true, harness: "Codex", blocks: false) == "On this Mac, always reached" && says(stand("shop.test", .blocked), blocked: true, from: "this chat") == "Blocked by its name · this chat"
+              && says(stand("api.shop.test", .unsaid), above: "shop.test", blocked: true) == "Blocked with shop.test",
               "and for whom, and what else comes with it; a name of this Mac is reached unless it is blocked, and always where it can't be")
         check(NetworkWords.from(nil, .waiting, passes: true) == "this chat, stored once your Keychain is open" && NetworkWords.from(nil, .waiting) == "this chat" && NetworkWords.from(nil, .kept, passes: true) == "this chat"
               && NetworkWords.untold(.reading, locked: true) == "Your Keychain is locked. This chat stays blocked until it is open." && NetworkWords.untold(.reading, new: true, locked: true) == NetworkWords.untold(.reading, locked: true)
               && NetworkWords.untold(.read, locked: true) == NetworkWords.untold(.read) && NetworkWords.untold(.refused, locked: true) == NetworkWords.untold(.refused), "While the Keychain is locked the page says so, of what waits for it alone")
         check(NetworkWords.from(nil, .unkept, passes: true) == "this chat, only until Shellstar quits" && NetworkWords.from(nil, .unkept) == "this chat" && NetworkWords.from("coffee-store", .unkept, passes: true) == "coffee-store, only until Shellstar quits", "What the Keychain didn't take says so")
         let reach = { (stand: SiteStand, blocked: Bool) in stand.reached(blocked: blocked, above: nil) }
-        check([(shut, false, false), (shut, true, false), (said, false, true), (said, true, false), (passed, true, true), (passed, false, true), (stand("shop.test", .unsaid, here: true), true, true)].allSatisfy { reach($0.0, $0.1) == $0.2 }
+        check([(shut, false, false), (shut, true, false), (said, false, true), (said, true, false), (passed, true, true), (passed, false, true), (stand("shop.test", .unsaid), true, true)].allSatisfy { reach($0.0, $0.1) == $0.2 }
               && !said.reached(blocked: false, above: "github.com") && !passed.reached(blocked: true, above: "npmjs.org"),
               "A switch is on for what can be reached: one that was only not blocked is not let through once the internet is blocked")
         let one = ChatSites(off: ["youtube.com"])

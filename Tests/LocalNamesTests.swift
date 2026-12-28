@@ -12,7 +12,7 @@ extension Tests {
         localNamesAnswers()
         try await localNamesServer()
         try await localNamesProxy(root)
-        localNamesPage()
+        await localNamesPage()
     }
 
     private static func localNamesFiles() {
@@ -179,7 +179,7 @@ extension Tests {
         }
     }
 
-    private static func localNamesPage() {
+    private static func localNamesPage() async {
         LocalNames.standIn(hosts: "192.168.1.20 nas.test", resolvers: ["test": "nameserver 127.0.0.1"])
         func flow(_ host: String, _ address: String) -> NetFlow {
             NetFlow(id: 1, chat: UUID(), started: .now, host: host, address: address, port: 443, seenBy: .proxy, chain: ["curl"], cause: .command("curl"), outcome: .open)
@@ -187,5 +187,17 @@ extension Tests {
         let shop = flow("shop.test", "127.0.0.1:443"), nas = flow("nas.test", "192.168.1.20:443"), far = flow("shop.example", "93.184.215.14:443")
         check(!shop.online && nas.online && nas.near && far.online && !far.near, "The page has it under this Mac, and a device's name under the network")
         check(SiteStand(OwnSite(name: "shop.test", on: true), always: false, keeping: .kept).here && !SiteStand(OwnSite(name: "shop.test"), always: false, keeping: .kept).here, "One the person blocked stays theirs")
+        // A name server on this Mac that hands questions on: a name of its domain is this Mac's only where it leads here.
+        LocalNames.standIn(resolvers: ["corp": "nameserver 127.0.0.1"]) { $0 == "here.corp" ? ["127.0.0.1"] : $0 == "away.corp" ? ["93.184.215.14"] : [] }
+        check(flow("away.corp", "93.184.215.14:443").online && flow("away.corp", "away.corp:443").online && !flow("here.corp", "127.0.0.1:443").online && flow("away.corp", "127.0.0.1:8888").online,
+              "A connection is on this Mac where it was made to this Mac, and one through a proxy of the person's own isn't taken for that")
+        let hub = NetworkHub(), chat = UUID()
+        if let page = URL(string: "https://away.corp/") { hub.visited(chat, BrowserVisit(url: page)) }
+        let answer = NetworkAnswer(hub.summary(chat), blocked: false)
+        check(answer.title == "1 site was reached", "Nor does a page there pass for one of this Mac's: \(answer.title)")
+        let mine = SiteStand(OwnSite(name: "here.corp", on: true), always: false, keeping: .kept), other = SiteStand(OwnSite(name: "away.corp", on: true), always: false, keeping: .kept)
+        for name in [mine.name, other.name] { await LocalNames.look(name) }
+        check(mine.here && !other.here && NetworkWords.site(other, blocked: true, harness: "Codex") == "Blocked, as everything else is" && NetworkWords.site(mine, blocked: true, harness: "Codex") == "On this Mac, not blocked",
+              "Your Sites says which leads here: \(NetworkWords.site(other, blocked: true, harness: "Codex")), \(NetworkWords.site(mine, blocked: true, harness: "Codex"))")
     }
 }

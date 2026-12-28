@@ -46,7 +46,12 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// The host, or the address when there is none.
     var name: String { host ?? address }
     /// Left the Mac: anything but this Mac's own addresses. The chat's model counts too when its server is elsewhere.
-    var online: Bool { !NetFlow.local(host ?? address) }
+    /// A name that this Mac answers for leads where it was connected to. With a proxy of the person's own in between the port is another, and
+    /// what its name server said last counts.
+    var online: Bool {
+        if let host, LocalNames.known(host), case let there = NetworkHistory.hostOnly(address), ChatNetwork.numeric(there), address == ChatNetwork.joined(there, port) { return !NetFlow.local(there) }
+        return !NetFlow.local(host ?? address)
+    }
     /// To the chat's model, on another computer.
     var modelElsewhere: Bool { cause == .model && online }
     /// To a device on this Mac's own network, by its number or its `.local` name. A site whose name leads there is not told
@@ -85,7 +90,7 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// its own name. Not a name that only starts like one: `127.example.com` is somewhere else.
     static func local(_ host: String) -> Bool {
         let name = NetEngine.bare(NetworkHistory.hostOnly(host))
-        return ChatNetwork.here(name) || !name.isEmpty && (name == NetSockets.ownName || LocalNames.here(name))
+        return ChatNetwork.here(name) || !name.isEmpty && (name == NetSockets.ownName || LocalNames.leads(name))
     }
 }
 

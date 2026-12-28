@@ -187,10 +187,10 @@ struct SiteStand: Equatable, Identifiable, Sendable {
     /// The project's word, and not only this chat's.
     var always = false
     var keeping = NetworkBook.Keeping.kept
-    /// A name of this Mac that nothing keeps the chat from.
-    var here = false
+    /// A name of this Mac that nothing keeps the chat from. One that the person blocked is blocked, wherever it leads.
+    var here: Bool { word != .blocked && own }
     /// A name of this Mac, blocked or not. A block holds for the name alone: its server is reached by number (`NetworkWords.limitsHere`).
-    var own = false
+    var own: Bool { LocalNames.leads(name) }
     /// The provider would open other sites through it too, or nobody could tell.
     var shares = false
     var id: String { name }
@@ -198,8 +198,6 @@ struct SiteStand: Equatable, Identifiable, Sendable {
     init(_ site: OwnSite, always: Bool, keeping: NetworkBook.Keeping) {
         (name, self.always, self.keeping) = (site.name, always, keeping)
         word = site.pass.map { .allowed($0.passes(site.name)) } ?? (site.on ? .unsaid : .blocked)
-        own = LocalNames.here(site.name)
-        // One that the person blocked is blocked, wherever it leads.
-        (here, shares) = (word != .blocked && own, site.pass?.shares == true)
+        shares = site.pass?.shares == true
     }
 }

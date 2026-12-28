@@ -49,7 +49,7 @@ extension NetworkWords {
     }
     /// What blocking a site does not do, said wherever one is blocked: some providers answer for one site in a connection to
     /// another, and what is in it nobody here sees.
-    static func limits(_ site: String?) -> String { site.map(LocalNames.here) == true ? limitsHere : limits }
+    static func limits(_ site: String?) -> String { site.map(LocalNames.leads) == true ? limitsHere : limits }
     static let limits = "A program that sets out to can find a way round. Only Block Internet stops everything."
     /// The same for a name of this Mac: its server is on this Mac, which neither shuts, and `/etc/hosts` is read by every program.
     static let limitsHere = "Only by its name: a program that asks for 127.0.0.1 still gets there, with Block Internet too."
@@ -111,7 +111,7 @@ extension SiteStand {
     /// What lets another address in its place through: for the same ones as this one, and no one else. Nil where this one isn't let
     /// through, and for a name of this Mac, which needs no word.
     func pass(for name: String, shares: Bool) -> SitePass? {
-        guard case .allowed(let whom) = word, !LocalNames.here(name) else { return nil }
+        guard case .allowed(let whom) = word, !LocalNames.leads(name) else { return nil }
         return SitePass(commands: whom.contains(where: \.commands), harness: whom.contains { !$0.commands }, browser: whom.isEmpty, shares: shares)
     }
     var allowed: Bool { if case .allowed = word { true } else { false } }
@@ -160,8 +160,11 @@ struct YourSites: View {
     struct Asked: Equatable { var id: String; var always = false }
     @State private var changing: String?
     @State private var over: String?
+    /// How often a name server on this Mac has said where one of these leads.
+    @State private var looked = 0
 
     var body: some View {
+        let _ = looked
         // By name, so that none moves as it is switched, and this Mac's last.
         let rows = stands.filter { !$0.own } + stands.filter(\.own)
         VStack(alignment: .leading, spacing: 6) {
@@ -184,13 +187,14 @@ struct YourSites: View {
                 .networkGroup()
             }
         }
+        .task(id: stands.map(\.name)) { for name in stands.map(\.name) where LocalNames.asks(name) { await LocalNames.look(name); looked += 1 } }
     }
     private func above(_ stand: SiteStand) -> String? { off.filter { stand.name.hasSuffix("." + $0) }.max { $0.count < $1.count } }
     private func row(_ stand: SiteStand) -> some View {
         let above = above(stand), on = stand.reached(blocked: blocked, above: above), choices = choices(stand)
         let line = NetworkWords.site(stand, above: above, blocked: blocked, from: stand.here || !whose && stand.keeping == .kept ? nil : NetworkWords.from(stand.always ? project : nil, stand.keeping, passes: stand.allowed), harness: harness, blocks: blocks)
         // A name of this Mac that the person blocked needs no more than to be unblocked: nothing of it goes out.
-        let asks = blocked && !LocalNames.here(stand.name)
+        let asks = blocked && !LocalNames.leads(stand.name)
         // Switched on it would stay blocked with the site above it, or can't be let through at all.
         let switches = on ? blocks || stand.allowed && blocked : above == nil && (!asks || !NetAllowance.both(stand.name).isEmpty)
         let turn = { (on: Bool) in if on, asks { asked = Asked(id: stand.id) } else { set(stand, on) } }
@@ -249,7 +253,7 @@ struct YourSites: View {
 
     var whom: Set<NetAllowance>? { if case .allowed(let whom) = stand.word { whom } else { nil } }
     /// The new address is let through, so it is asked about and tried like any other.
-    func asks(_ name: String) -> Bool { whom != nil && !LocalNames.here(name) }
+    func asks(_ name: String) -> Bool { whom != nil && !LocalNames.leads(name) }
     private func above(_ name: String) -> String? { stands.filter { $0.word == .blocked && $0.name != stand.name && name.hasSuffix("." + $0.name) }.map(\.name).max { $0.count < $1.count } }
     /// The sites that the old address kept shut with it, although they are let through.
     private func freed(_ name: String) -> [String] {
@@ -265,7 +269,7 @@ struct YourSites: View {
     }
     /// Under the field: what becomes of the new address, and of the old one, which the person's word no longer holds for.
     func words(_ name: String, harness: String) -> String {
-        let old = NetName.cut(stand.name), new = NetName.cut(name), own = LocalNames.here(name)
+        let old = NetName.cut(stand.name), new = NetName.cut(name), own = LocalNames.leads(name)
         switch stand.word {
         case .blocked:
             let freed = freed(name), again = freed.isEmpty ? nil : freed.count == 1 ? "\(NetName.cut(freed[0])) is allowed again." : "\(freed.count) sites under it are allowed again."
@@ -309,6 +313,7 @@ struct AddSite: View {
     @State private var letting: Bool
     /// The person pressed Allow: the question goes on from there.
     @State private var trying = false
+    @State private var looked = 0
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -327,13 +332,13 @@ struct AddSite: View {
     }
 
     private var typed: NetSite.Typed { NetSite.typed(text) }
-    private var site: String? { if case .site(let name) = typed { name } else { nil } }
+    private var site: String? { _ = looked; return if case .site(let name) = typed { name } else { nil } }
     private var wrong: Bool { if case .no = typed { true } else { false } }
     /// Whether the button can be pressed: there is a site, and something changes.
     private var ready: Bool {
         guard let site else { return false }
         if let change { return change.problem(site, refuses: refuses) == nil }
-        return letting ? !LocalNames.here(site) && allows?.allowed.contains(site) == false && Self.refused(site, above: above(site), refuses: refuses) == nil : !blocked.contains(site)
+        return letting ? !LocalNames.leads(site) && allows?.allowed.contains(site) == false && Self.refused(site, above: above(site), refuses: refuses) == nil : !blocked.contains(site)
     }
     private var refuses: (String) -> Bool { allows?.refuses ?? { _ in false } }
     private func above(_ name: String) -> String? { blocked.filter { name.hasSuffix("." + $0) }.max { $0.count < $1.count } }
@@ -352,7 +357,7 @@ struct AddSite: View {
         let above = { (name: String) in blocked.filter { name.hasSuffix("." + $0) }.max { $0.count < $1.count } }
         return switch typed {
         case .empty: letting ? "Such as github.com" : "Such as youtube.com"
-        case .site(let name) where letting && LocalNames.here(name): "\(name) is on this Mac" + (blocked.contains(name) || above(name) != nil ? ", and you blocked it. Its switch in the list lets it go." : ", so it is reached without being allowed.")
+        case .site(let name) where letting && LocalNames.leads(name): "\(name) is on this Mac" + (blocked.contains(name) || above(name) != nil ? ", and you blocked it. Its switch in the list lets it go." : ", so it is reached without being allowed.")
         case .site(let name) where letting && allowed.contains(name): "\(name) is allowed already."
         case .site(let name) where letting: refused(name, above: above(name), refuses: refuses) ?? "Allows \(name), with or without www. before it, and no other name under it."
         case .site(let name) where blocked.contains(name): "\(name) is blocked already."
@@ -402,13 +407,14 @@ struct AddSite: View {
         }
         .padding(16).frame(width: 332)
         .onAppear { typing = true }
+        .task(id: site) { if let site, LocalNames.asks(site) { await LocalNames.look(site); looked += 1 } }
     }
     /// The button lets something out: the question goes on from there.
     private var sends: Bool { change.map { change in site.map(change.asks) ?? (change.whom != nil) } ?? letting }
     /// What it costs. A block that only moves costs nothing new.
     private var foot: String? {
         if sends { return "Anything the chat can read could be sent there. It counts " + (allows?.keeps == false ? "only until \(appName) quits." : "until you take it back.") }
-        if let change { return change.stand.word == .blocked && site.map(LocalNames.here) == true ? NetworkWords.limitsHere : nil }
+        if let change { return change.stand.word == .blocked && site.map(LocalNames.leads) == true ? NetworkWords.limitsHere : nil }
         return [NetworkWords.limits(site), costs].compactMap { $0 }.joined(separator: " ")
     }
     private func act() {

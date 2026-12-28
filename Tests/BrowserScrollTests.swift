@@ -97,4 +97,71 @@ extension Tests {
         reply = await bench.send(.scroll, BrowserArguments(ref: part, to: "end"))
         check(reply.text.contains("inner30.") && reply.text.contains("That is its end."), "And its ref leads to its end: \(reply.text.prefix(300))")
     }
+
+    /// What no person sees on the page: a scroll leaves it out and says so once, the page's text and list have it marked.
+    static func scrollUnseen(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        let hidden = [
+            ("opacity", "opacity:0"), ("left", "position:absolute;left:-9999px"), ("above", "position:absolute;top:-9999px"), ("inset", "clip-path:inset(100%)"), ("circle", "clip-path:circle(0)"),
+            ("polygon", "clip-path:polygon(0 0, 0 0, 0 0)"), ("clip", "position:absolute;clip:rect(0,0,0,0)"), ("indent", "text-indent:-9999px;overflow:hidden"), ("replaced", "text-indent:100%;white-space:nowrap;overflow:hidden"),
+            ("size", "font-size:0"), ("clear", "color:transparent"), ("drawer", "position:fixed;right:0;top:0;width:300px;transform:translateX(100%)"), ("scale", "transform:scale(0)"), ("margin", "margin-left:-9999px;width:300px"),
+            ("spinning", "opacity:0;animation:turn 1s infinite"),
+        ]
+        let shown = [
+            ("plain", "color:black"), ("half", "opacity:.5"), ("moved", "position:relative;left:12px;top:2px"), ("whole", "clip-path:inset(0 round 4px)"), ("indented", "text-indent:2em"),
+            ("gradient", "background:linear-gradient(red,blue);-webkit-background-clip:text;color:transparent"), ("shift", "transform:translateY(4px)"), ("round", "clip-path:circle(90%)"),
+        ]
+        func block(_ some: [(String, String)], _ word: String) -> String { some.map { "<div style=\"\($0.1)\">The \(word) \($0.0) words</div>" }.joined() }
+        bench.server.put("/unseen", title: "Unseen", """
+            <style>body{margin:0;font:18px/1.6 -apple-system;width:600px;overflow-x:hidden} #deck{overflow:hidden;width:600px} #track{display:flex;transform:translateX(-100%)} #track div{flex:0 0 100%}
+            @keyframes turn { to { transform: rotate(1turn) } } @keyframes in { from { opacity: 0 } to { opacity: 1 } } #fade{animation:in 60s linear} .none{font-size:0} .none b{font-size:16px}</style>
+            <h1>Unseen</h1><div style="height:1500px">Room</div>\(block(hidden, "hidden"))\(block(shown, "shown"))
+            <div id=deck><div id=track><div>The hidden slide words</div><div>The shown slide words</div></div></div>
+            <div id=fade>The shown fading words</div><div class=none><b>The shown inner words</b></div>
+            <p>Price <span style="opacity:0">for you only</span> 10 €</p><h2 id=split>\("Hello".map { "<span style=\"opacity:0\">\($0)</span>" }.joined())</h2><div style="height:600px">More room</div>
+            <button onclick="late.style.opacity = 1">Show</button><p id=late style="opacity:0">Saved at last</p>
+            """)
+        func names(_ text: String, _ word: String) -> [String] {
+            text.components(separatedBy: "\n").filter { $0.contains("The \(word) ") }.map { $0.components(separatedBy: "The \(word) ")[1].components(separatedBy: " ")[0] }
+        }
+        let all = shown.map(\.0) + ["slide", "fading", "inner"], none = hidden.map(\.0) + ["slide"]
+        let opened = await bench.open("/unseen")
+        var reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        check(names(reply.text, "hidden").isEmpty && !reply.text.contains("for you only") && !reply.text.contains("Hello") && !reply.text.contains("Saved at last"), "A scroll leaves out what no person sees: \(names(reply.text, "hidden"))")
+        check(Set(names(reply.text, "shown")) == Set(all), "And nothing that they see: missing \(Set(all).subtracting(names(reply.text, "shown")).sorted())")
+        check(reply.text.contains("Text that can't be seen on the page is left out here: browser_text has it, marked as not visible."), "It says so: \(reply.text.prefix(400))")
+        reply = await bench.send(.scroll, BrowserArguments(to: "top"))
+        check(!reply.text.contains("can't be seen"), "Once: \(reply.text.prefix(300))")
+        reply = await bench.send(.text)
+        for (what, text) in [("the page's text", reply.text), ("the page's list", opened)] {
+            let lines = text.components(separatedBy: "\n"), marked = lines.filter { $0.hasPrefix("[not visible] ") }.joined(separator: "\n")
+            check(Set(names(marked, "hidden")) == Set(none) && names(text, "hidden").count == none.count, "In \(what) it is marked: not \(Set(none).subtracting(names(marked, "hidden")).sorted())")
+            check(names(marked, "shown").isEmpty && Set(names(text, "shown")) == Set(all), "And there what they see is not: \(names(marked, "shown")), missing \(Set(all).subtracting(names(text, "shown")).sorted())")
+            check(lines.contains("Price [not visible: for you only] 10 €"), "A part of a line in its place, in \(what): \(lines.filter { $0.contains("Price") })")
+            check(lines.contains { $0.hasSuffix("[not visible] Hello") }, "Letters that wait to fade in are one word, in \(what): \(lines.filter { $0.contains("[not visible") }.suffix(3))")
+        }
+        // What fades in is new then, and what nobody saw did not go.
+        reply = await bench.send(.click, BrowserArguments(ref: "Show"))
+        check(reply.text.contains("New text: Saved at last") && !reply.text.contains("[not visible"), "What a click makes visible is new: \(reply.text.prefix(300))")
+        // An application whose main part is laid over the window and scrolls in it: what is further down there can be scrolled to.
+        bench.server.put("/laid", title: "Laid", "<style>body{margin:0}main{position:fixed;inset:0;overflow:auto;font:18px/1.6 -apple-system}</style><main><h1>Laid</h1><div style=\"height:3000px\">Room</div>\(block(shown, "shown"))</main>")
+        await bench.open("/laid")
+        reply = await bench.send(.text)
+        check(!reply.text.contains("[not visible") && names(reply.text, "shown").count == shown.count, "What a part over the window has further down is there to be seen: \(reply.text.prefix(300))")
+        await bench.open("/unseen")
+        // Slides that fade by themselves make no other page of it: a button that does nothing is counted all the same.
+        check(BrowserHub.unmarked("## [not visible] Hello") == "## Hello" && BrowserHub.unmarked("Price [not visible: for you] 10 [not visible: only] €") == "Price for you 10 only €", "A line without its marks")
+        bench.server.put("/slides", title: "Slides", "<p id=a>First slide</p><p id=b style=\"opacity:0\">Second slide</p><button>Dead</button>")
+        await bench.open("/slides")
+        for round in 0 ..< 3 {
+            reply = await bench.send(.click, BrowserArguments(ref: "Dead"))
+            _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("a.style.opacity = \(round % 2); b.style.opacity = \(1 - round % 2)", in: .page)
+        }
+        check(reply.text.contains("This same click changed nothing 3 times in a row."), "A dead button beside slides that fade is counted: \(reply.text.prefix(500))")
+        await bench.open("/unseen")
+        // Waiting for a text goes by the page, as before.
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
+    }
 }

@@ -2051,11 +2051,11 @@ struct BrowserDoing: Sendable, Equatable {
             do {
                 if let goal {
                     let went = try await goOn(to: goal, from: before, way: way, by: delta, known: told, tab)
-                    (done, read) = (went.words(goal, before, way, direction, ref, say) + Self.apart(went.boxes), went.lines)
+                    (done, read) = (went.words(goal, before, way, direction, ref, say) + Self.apart(went.boxes) + (went.hid ? Self.unseen(say) : ""), went.lines)
                 } else {
                     let first = try await page.viewed(PageLook(across: !vertical, known: told))
                     if first.more {
-                        (done, read) = ("There is more in view than one reply takes, so it did not scroll yet: scroll again to go on." + Self.apart(first.boxes), first.lines)
+                        (done, read) = ("There is more in view than one reply takes, so it did not scroll yet: scroll again to go on." + Self.apart(first.boxes) + (first.hid == true ? Self.unseen(say) : ""), first.lines)
                     } else {
                         if !before.wheel { await page.point(at: CGPoint(x: before.x, y: before.y)) }
                         let after = try await shift(before, by: delta, page)
@@ -2076,6 +2076,7 @@ struct BrowserDoing: Sendable, Equatable {
                         if came.far == true { done += Self.passed(say) }
                         if came.more { done += " There is more in view than one reply takes: scroll again to go on." }
                         done += Self.apart((first.boxes ?? []) + (came.boxes ?? []))
+                        if first.hid == true || came.hid == true { done += Self.unseen(say) }
                         read = first.lines + came.lines
                     }
                 }
@@ -2125,6 +2126,8 @@ struct BrowserDoing: Sendable, Equatable {
         var passed = false
         /// What on the way scrolls by itself and has more.
         var boxes: [PageViewed.Box] = []
+        /// Text that can't be seen was left out.
+        var hid = false
         func words(_ goal: String, _ before: PageScroller, _ way: CGVector, _ direction: String, _ ref: String?, _ say: Speech) -> String {
             told(goal, before, way, direction, ref, say) + (passed ? BrowserHub.passed(say) : "")
         }
@@ -2162,6 +2165,7 @@ struct BrowserDoing: Sendable, Equatable {
             return " \(box.frame ? "A frame" : "A part") of the page, \(box.ref), scrolls by itself and has more \(more): scroll with ref: \(box.ref) and to: \(box.below ? "end" : "top") for that."
         }.joined()
     }
+    nonisolated static func unseen(_ say: Speech) -> String { " Text that can't be seen on the page is left out here: \(say.tool(.text)) has it, marked as not visible." }
     nonisolated static func passed(_ say: Speech) -> String {
         " The page moved on by itself: some of its text was passed by and is not here. Read it with \(say.tool(.text)) and find."
     }
@@ -2175,12 +2179,12 @@ struct BrowserDoing: Sendable, Equatable {
         /// All in view, to find the text in it, also what was given before.
         let search = PageLook(limit: 1_000_000, across: across, peek: true)
         let first = try await page.viewed(wanted == nil ? PageLook(across: across, known: known) : search)
-        var went = Went(halt: .end, place: before, screens: 0, lines: wanted == nil ? first.lines : [], boxes: first.boxes ?? []), at = first.at
+        var went = Went(halt: .end, place: before, screens: 0, lines: wanted == nil ? first.lines : [], boxes: first.boxes ?? [], hid: first.hid == true), at = first.at
         func over(_ halt: Went.Halt) async throws -> Went {
             went.halt = halt
             if wanted != nil {
                 let last = try await page.viewed(PageLook(across: across, known: known, glimpse: true))
-                (went.lines, went.boxes) = (last.lines, last.boxes ?? [])
+                (went.lines, went.boxes, went.hid) = (last.lines, last.boxes ?? [], last.hid == true)
             }
             return went
         }
@@ -2206,6 +2210,7 @@ struct BrowserDoing: Sendable, Equatable {
             if moved { went.screens += 1 }
             if wanted == nil { went.lines += came.lines }
             went.boxes += came.boxes ?? []
+            if came.hid == true { went.hid = true }
             if has(came.lines) { return try await over(.found) }
             if wanted == nil, came.more || room() <= 0 { return try await over(.full) }
             // What the end began to load may still make it longer.
@@ -2906,6 +2911,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// The lines of text that are new, and those that went, between two looks at a page. What a live region says comes
     /// as a message, not twice. `aged`: places in `now` of lines that were there before, past what was read then. `left`:
     /// more text than is read, so that a line that is missing may only have moved down.
+    /// A line of the list without the marks for what can't be seen.
+    nonisolated static func unmarked(_ line: String) -> String {
+        guard line.contains("[not visible") else { return line }
+        return line.replacingOccurrences(of: "[not visible] ", with: "").replacing(/\[not visible: (.*?)\]/) { String($0.1) }
+    }
     nonisolated static func fresh(_ now: [String], before: [String], aged: Set<Int> = [], left: Bool = false, said: [String] = []) -> (new: [String], gone: [String]) {
         func missing(_ lines: [String], from other: [String]) -> [String] {
             let known = Set(other)
@@ -2917,8 +2927,10 @@ struct BrowserDoing: Sendable, Equatable {
             if words.hasSuffix("…") { words.removeLast() }
             return said.contains { $0.contains(words) }
         }
-        let seen = now.enumerated().filter { !aged.contains($0.offset) }.map(\.element)
-        return (missing(seen, from: before).filter { !told($0) }, left ? [] : missing(before, from: now))
+        // What nobody sees is no news, neither when it comes nor when it goes. When it can be seen it is new.
+        func hidden(_ line: String) -> Bool { line.drop { $0 == "\\" || $0 == "#" || $0 == " " }.hasPrefix("[not visible]") }
+        let seen = now.enumerated().filter { !aged.contains($0.offset) && !hidden($0.element) }.map(\.element)
+        return (missing(seen, from: before).filter { !told($0) }, left ? [] : missing(before.filter { !hidden($0) }, from: now))
     }
     /// The whole page within `sightBudget`: as `snapshot --all` lists it, else with its headings alone, else the
     /// controls, cut, with the headings in one line. What is left out is said, with the way to it.
@@ -3697,9 +3709,10 @@ extension BrowserHub {
         /// Whether the page is as it was, but for what changes on it by itself.
         func same(as old: View, but movers: [PageMover]) -> Bool {
             guard generation == old.generation, order == old.order else { return false }
-            let known = Set(old.texts), now = Set(texts)
+            // Slides that fade in and out by themselves are the same page, whichever is seen just now.
+            let texts = texts.map(BrowserHub.unmarked), before = old.texts.map(BrowserHub.unmarked), known = Set(before), now = Set(texts)
             return News(controls: order.compactMap { lines[$0] == old.lines[$0] ? nil : News.Line(ref: $0, line: lines[$0] ?? "", was: old.lines[$0] ?? "") },
-                        texts: texts.filter { !known.contains($0) }, left: old.texts.filter { !now.contains($0) },
+                        texts: texts.filter { !known.contains($0) }, left: before.filter { !now.contains($0) },
                         said: words.filter { !old.said.contains($0) }, silent: old.words.filter { !said.contains($0) }).but(movers).isEmpty
         }
         init(_ snapshot: PageSnapshot, generation: Int, said words: [String]) {

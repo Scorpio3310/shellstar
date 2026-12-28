@@ -257,6 +257,7 @@ extension Tests {
         check(!stopped.ok && stopped.error == .userControl && took < .seconds(1) && place < 0.9, "Take Over stops it on the way, at \(place): \(stopped.text)")
         try await scrollPieces(temp)
         try await scrollFrames(temp)
+        try await scrollUnseen(temp)
     }
 
     /// A select's list is a menu of the system's: no click at a point and no key opens it, and the reply says what does it.

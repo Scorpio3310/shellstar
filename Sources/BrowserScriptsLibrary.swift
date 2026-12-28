@@ -638,7 +638,7 @@ extension PageScripts {
         const flush = upcoming => {
           if (!run) return;
           // Empty cells at the end of a row say nothing.
-          const text = clean(run).replace(/(\s*\|)+$/, '');
+          const text = marked(clean(run).replace(/(\s*\|)+$/, ''));
           run = '';
           if (text && !(upcoming && fold(upcoming) === fold(text))) line(guard(cut(text, LINE)));
         };
@@ -657,7 +657,10 @@ extension PageScripts {
         };
         const visit = (node, c) => {
           const type = node.nodeType;
-          if (type === 3) { if (o.all && !c.mute && !c.invisible) run += node.data; return; }
+          if (type === 3) {
+            if (o.all && !c.mute && !c.invisible) run += !left && node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.drawn, c.shifted)) ? mark(node.data) : node.data;
+            return;
+          }
           if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, c); return; }
           if (type !== 1) return;
           const el = node, tag = el.localName;
@@ -673,7 +676,8 @@ extension PageScripts {
           const part = o.page && boxes.length < 5 && tag !== 'textarea' && tag !== 'select' ? boxed(el, style) : null, began = out.length;
           const long = o.page && !hidden ? folded(el, tag) : null;
           if (long) { hidden = long.out; plain = long.text; beyond.push(...heldIn(long.out), ...heldIn(long.text)); }
-          const next = { dx: c.dx, dy: c.dy, mute: c.mute, control: c.control, invisible: style.visibility !== 'visible', style };
+          const next = { dx: c.dx, dy: c.dy, mute: c.mute, control: c.control, invisible: style.visibility !== 'visible', style,
+            el, drawn: style, dark: c.dark || o.all && !left && veils(el, style), shifted: c.shifted || o.all && !left && shifts(style) };
           const kind = classify(el, tag, style, c);
           if (kind === 'group') next.style = null;
           else if (kind) {
@@ -692,7 +696,7 @@ extension PageScripts {
           const level = o.all && !next.mute ? heading(el) : 0;
           if (level && shows(el, style)) {
             flush();
-            const text = textFor(el);
+            const words = textFor(el), text = words && (next.dark || hushed(el, next.shifted)) ? '[not visible] ' + words : words;
             if (text) line('#'.repeat(Math.min(level, 6)) + ' ' + cut(text, LINE), true);
             next.mute = true;
           }
@@ -1256,23 +1260,117 @@ extension PageScripts {
         return picked.map(label).join(', ');
       }
 
+      // Text that no person sees, though the page has it: see-through, cut away, moved off the page, or without a size. There a page can
+      // speak to a model behind the person's back; a menu that waits off the screen and a part that fades in later are there too. So
+      // it isn't left out, but marked. What is fading or moving just now is seen.
+      const HID = '\ufdd0', HAD = '\ufdd1';
+      // `changes`: whether a keyframe changes what hides it. Any other animation on it shows nothing.
+      const going = (el, changes) => typeof el.getAnimations === 'function' &&
+        el.getAnimations().some(a => a.playState === 'running' && a.effect && a.effect.getKeyframes().some(changes));
+      const MOVES = ['transform', 'translate', 'scale', 'left', 'right', 'top', 'bottom', 'marginLeft', 'marginTop', 'textIndent', 'fontSize', 'color', 'webkitTextFillColor'];
+      // The marks as words: all of a line, or a part of it.
+      function marked(text) {
+        if (!text.includes(HID)) return text;
+        const s = text.replace(/\ufdd1(\s*)\ufdd0/g, '$1'), all = /^\ufdd0([^\ufdd0\ufdd1]*)\ufdd1$/.exec(s);
+        if (all) return clean(all[1]) && '[not visible] ' + clean(all[1]);
+        return clean(s.replace(/\ufdd0([^\ufdd0\ufdd1]*)\ufdd1/g, (_, part) => clean(part) ? '[not visible: ' + clean(part) + ']' : ' '));
+      }
+      const mark = text => text.trim() ? HID + text.replace(/[\ufdd0\ufdd1]/g, '') + HAD : text;
+      // An element that hides all that is in it, whatever that is.
+      function veils(el, style) {
+        if (style.display !== 'contents' && parseFloat(style.opacity) < 0.05) return !going(el, k => parseFloat(k.opacity) >= 0.05);
+        return cutAway(el, style) && !going(el, k => k.clipPath !== undefined);
+      }
+      function cutAway(el, style) {
+        const path = style.clipPath, old = style.clip;
+        if (old && old !== 'auto' && (style.position === 'absolute' || style.position === 'fixed')) {
+          const [t, r, b, l] = old.replace(/^rect\(|\)$/g, '').split(/[\s,]+/).map(parseFloat);
+          if (b - t <= 1 || r - l <= 1) return true;
+        }
+        if (!path || path === 'none') return false;
+        const [, shape, inner] = /^([\w-]+)\((.*)\)/.exec(path) || [];
+        if (shape === 'inset') {
+          const n = inner.split(' round ')[0].trim().split(/\s+/), box = el.getBoundingClientRect();
+          const part = (v, size) => parseFloat(v) / (v.endsWith('%') ? 100 : size || 1), [t, r = t, b = t, l = r] = n;
+          return part(t, box.height) + part(b, box.height) >= 0.99 || part(l, box.width) + part(r, box.width) >= 0.99;
+        }
+        if (shape === 'circle' || shape === 'ellipse') return /^0(px|%)?(\s|$)/.test(inner.trim());
+        if (shape !== 'polygon') return false;
+        const points = inner.split(',').map(p => p.trim().split(/\s+/)).filter(p => p.length === 2);
+        return points.length > 0 && [0, 1].some(i => points.every(p => parseFloat(p[i]) === parseFloat(points[0][i])));
+      }
+      // Whether it may have put what is in it somewhere else: then each text in it is asked where it is.
+      function shifts(style) {
+        const far = v => Math.abs(parseFloat(v)) > (String(v).endsWith('%') ? 90 : 200), place = style.position;
+        return place === 'absolute' || place === 'fixed' || style.transform !== 'none' || (style.translate || 'none') !== 'none' || (style.scale || 'none') !== 'none' ||
+          style.textIndent !== '0px' && far(style.textIndent) || parseFloat(style.marginLeft) < -200 || parseFloat(style.marginTop) < -200 ||
+          place === 'relative' && (far(style.left) || far(style.top));
+      }
+      // `el`: what the text stands in. `shifted`: one around it, or itself, shifts.
+      function unseen(node, el, style, shifted) {
+        let hid = parseFloat(style.fontSize) < 2;
+        if (!hid && /^rgba\(.*, 0\)$|\/ 0\)$/.test(style.webkitTextFillColor || style.color) && style.textShadow === 'none' && !(parseFloat(style.webkitTextStrokeWidth) > 0)) {
+          // A gradient cut out by the letters is painted by the ground of one around them.
+          hid = true;
+          for (let n = el; n && hid; n = up(n)) { const s = styleOf(n); if ((s.webkitBackgroundClip || s.backgroundClip || '').includes('text')) hid = false; }
+        }
+        if (!hid && shifted) {
+          const range = node.ownerDocument.createRange();
+          range.selectNodeContents(node);
+          hid = away(el, style, range.getBoundingClientRect());
+        }
+        if (hid) for (let n = el; n; n = up(n)) if (going(n, k => MOVES.some(name => k[name] !== undefined))) return false;
+        return hid;
+      }
+      // A heading none of whose words is seen.
+      function hushed(el, shifted) {
+        const words = el.ownerDocument.createTreeWalker(el, 4);
+        let any = false;
+        for (let node, i = 0; i < 20 && (node = words.nextNode());) {
+          if (!node.data.trim()) continue;
+          i++; any = true;
+          let hid = false, moved = shifted;
+          for (let n = node.parentElement; n && n !== el && !hid; n = up(n)) { const s = styleOf(n); hid = shut(n, s) || veils(n, s); moved = moved || shifts(s); }
+          if (!hid && !unseen(node, node.parentElement, styleOf(node.parentElement), moved)) return false;
+        }
+        return any;
+      }
+      // Where no scrolling brings it, or drawn without a size.
+      function away(el, style, r) {
+        // It has a size, and is drawn without one.
+        if (r.width < 1 || r.height < 1) return el.offsetWidth > 1 && el.offsetHeight > 1;
+        const view = viewOf(el), doc = el.ownerDocument;
+        if (!reached(el, r.right + view.scrollX, r.bottom + view.scrollY)) return true;
+        // Pushed out of the box it stands in, as the words under a picture that takes their place.
+        if (style.textIndent !== '0px' && /hidden|clip/.test(style.overflowX)) { const box = el.getBoundingClientRect(); if (r.left >= box.right || r.right <= box.left) return true; }
+        if (r.left < view.innerWidth && r.top < view.innerHeight) return false;
+        for (let n = el, s; n && n !== doc.body && n !== doc.documentElement; n = up(n)) {
+          s = styleOf(n);
+          if (r.left >= view.innerWidth ? scrolls(s.overflowX) && n.scrollWidth > n.clientWidth : scrolls(s.overflowY) && n.scrollHeight > n.clientHeight) return false;
+          if (s.position === 'fixed') return true;
+        }
+        if (r.left < view.innerWidth) return false;
+        return [doc.documentElement, doc.body].some(n => n && /hidden|clip/.test(styleOf(n).overflowX)) || r.left + view.scrollX >= rootOf(doc).scrollWidth;
+      }
       // Whether the line breaks of its text are lines on the page.
       const keeps = style => /^(pre|break-spaces)/.test(style.whiteSpace || '') || /^(preserve$|preserve-breaks|break-spaces)/.test(style.whiteSpaceCollapse || '');
       // The page's text in lines, as drawn: shadow roots, readable frames, no hidden parts, no form values.
-      function lines(root, heads) {
+      // `all`: what no person sees is in it too, unmarked, as to wait for a text.
+      function lines(root, heads, all) {
         const out = [];
         let run = '';
-        const flush = () => { if (!run) return; const t = clean(run); run = ''; if (t) out.push(t); };
+        const flush = () => { if (!run) return; const t = marked(clean(run)); run = ''; if (t) out.push(t); };
         // Preformatted text, such as a stack trace in a dev server's error overlay, keeps its lines.
-        const visit = (node, invisible, pre) => {
+        const visit = (node, c) => {
           const type = node.nodeType;
           if (type === 3) {
-            if (invisible) return;
-            if (!pre) { run += node.data; return; }
-            node.data.split('\n').forEach((part, i) => { if (i) flush(); run += part; });
+            if (c.invisible) return;
+            const hid = !all && node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.style, c.shifted)), put = text => { run += hid ? mark(text) : text; };
+            if (!c.pre) { put(node.data); return; }
+            node.data.split('\n').forEach((part, i) => { if (i) flush(); put(part); });
             return;
           }
-          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, invisible, pre); return; }
+          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, c); return; }
           if (type !== 1) return;
           const el = node, tag = el.localName;
           if (SKIP.has(tag) || tag === 'svg' || tag === 'select' || tag === 'textarea') return;
@@ -1282,24 +1380,25 @@ extension PageScripts {
           if (tag === 'br') { flush(); return; }
           const block = isBlock(style), box = isBox(style);
           if (block) flush();
+          const dark = c.dark || !all && veils(el, style);
           if (tag === 'iframe' || tag === 'frame') {
             if (!shows(el, style)) return;
             const doc = frameDoc(el);
             flush();
-            if (doc) visit(doc.body || doc.documentElement, false, false);
+            if (doc) visit(doc.body || doc.documentElement, { dark });
             else out.push('[frame ' + cut(el.src || attr(el, 'src') || 'about:blank', LINE) + ': not readable]');
             flush();
             return;
           }
           // Where each heading's line is, for a part of the text.
           if (heads && heading(el)) heads.add(out.length);
-          const keep = keeps(style);
           if (box) run += ' ';
-          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', keep);
+          const inner = { invisible: style.visibility !== 'visible', pre: keeps(style), dark, shifted: c.shifted || !all && shifts(style), el, style };
+          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, inner);
           if (box) run += ' ';
           if (block) flush();
         };
-        visit(root, false, false);
+        visit(root, {});
         flush();
         return out;
       }
@@ -1316,8 +1415,10 @@ extension PageScripts {
       const BREAK = '\ufdd2';
       // The parts of the page that a reply has said scroll by themselves.
       let offered = new WeakSet();
+      // Whether one has said that it leaves out what can't be seen.
+      let hinted = false;
       function viewed(a) {
-        if (a.forget) { given = new WeakMap(); begun = new WeakMap(); offered = new WeakSet(); return { lines: [], more: false }; }
+        if (a.forget) { given = new WeakMap(); begun = new WeakMap(); offered = new WeakSet(); hinted = false; return { lines: [], more: false }; }
         const had = new Set(a.known || []);
         const mover = scrolling && live(scrolling) ? scrolling : document.scrollingElement || document.documentElement, now = held(false);
         const at = a.across ? now.left : now.top, screen = a.across ? now.width : now.height;
@@ -1326,7 +1427,7 @@ extension PageScripts {
           return { lines: [], more: false, at: a.from, far: true };
         }
         const limit = Math.max(1, (a.limit | 0) || 6000), out = [], boxes = [];
-        let size = 0, more = false, run = '', nodes = [];
+        let size = 0, more = false, hid = false, run = '', nodes = [];
         // A part in view that scrolls by itself, and has more than is in view of it.
         const offer = (el, inner, clip) => {
           if (a.peek || boxes.length > 2 || offered.has(el) || inner.clientHeight < 60 || inner.scrollHeight - inner.clientHeight < 40) return;
@@ -1398,15 +1499,18 @@ extension PageScripts {
           for (const p of mine) if (!p.blank) given.set(p.node, p.node.data);
         };
         // `clip`: the part of the viewport that is left inside the boxes that cut off what they hold. `dy`: where a frame starts.
-        const visit = (node, invisible, clip, pre) => {
+        const visit = (node, clip, c) => {
           const type = node.nodeType;
           if (type === 3) {
-            if (invisible) return;
+            if (c.invisible) return;
+            const { pre } = c;
+            // What can't be seen did not come into view.
+            if (node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.style, c.shifted))) { hid = true; return; }
             run += pre ? node.data.replace(/\r\n?|\n/g, BREAK) : node.data;
             nodes.push({ node, clip, pre, blank: !node.data.trim() });
             return;
           }
-          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, invisible, clip, pre); return; }
+          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, clip, c); return; }
           if (type !== 1) return;
           const el = node, tag = el.localName;
           if (SKIP.has(tag) || tag === 'svg' || tag === 'select' || tag === 'textarea') return;
@@ -1416,11 +1520,12 @@ extension PageScripts {
           if (tag === 'br') { flush(); return; }
           const block = isBlock(style), box = isBox(style);
           if (block) flush();
+          const dark = c.dark || veils(el, style);
           if (block && tag !== 'body' && tag !== 'html') {
             // A block out of view that nothing sticks out of has nothing to give, and most of a long page is that.
             const r = el.getBoundingClientRect();
             if (r.height > 0 && el.scrollHeight <= r.height + 1 && (r.bottom + clip.dy < clip.top || r.top + clip.dy > clip.bottom)) return;
-            if (el !== mover && scrolls(style.overflowY)) offer(el, el, clip);
+            if (el !== mover && !dark && scrolls(style.overflowY)) offer(el, el, clip);
             if (style.overflowY !== 'visible') clip = { dy: clip.dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) };
           }
           if (tag === 'iframe' || tag === 'frame') {
@@ -1428,15 +1533,16 @@ extension PageScripts {
             flush();
             if (doc) {
               const inner = framed(el);
-              if (inner) offer(el, inner, clip);
+              if (inner && !dark) offer(el, inner, clip);
               const r = el.getBoundingClientRect(), dy = clip.dy + frameInset(el)[1];
-              visit(doc.body || doc.documentElement, false, { dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) }, false);
+              visit(doc.body || doc.documentElement, { dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) }, { dark });
             }
             flush();
             return;
           }
           if (box) run += ' ';
-          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', clip, keeps(style));
+          const inner = { invisible: style.visibility !== 'visible', pre: keeps(style), dark, shifted: c.shifted || shifts(style), el, style };
+          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, clip, inner);
           if (box) run += ' ';
           if (block) flush();
         };
@@ -1444,9 +1550,11 @@ extension PageScripts {
         const box = now.own && !isPage(mover) ? mover.getBoundingClientRect() : { top: 0, bottom: viewOf(mover).innerHeight };
         // It is read by scrolling in it, and needs no word.
         if (now.own && !a.peek) offered.add(isPage(mover) ? hostFrame(mover.ownerDocument) : mover);
-        visit(now.own ? mover : topModal() || document.body || document.documentElement, false, { dy: 0, top: box.top, bottom: box.bottom }, false);
+        visit(now.own ? mover : topModal() || document.body || document.documentElement, { dy: 0, top: box.top, bottom: box.bottom }, {});
         flush();
-        return { lines: out, more, at, far: false, boxes };
+        const first = hid && !a.peek && !hinted;
+        if (first) hinted = true;
+        return { lines: out, more, at, far: false, boxes, hid: first };
       }
       // The parts of the text with some words: a line that has them under its heading, or all that stands under a heading
       // that has them. The words as they are, else lines that have each of them.
@@ -1492,7 +1600,7 @@ extension PageScripts {
       }
       function contains(a) {
         const wanted = fold(a.text || '');
-        return !wanted || fold(lines(document.body || document.documentElement).join(' ')).includes(wanted);
+        return !wanted || fold(lines(document.body || document.documentElement, null, true).join(' ')).includes(wanted);
       }
       function itemFor(el) {
         const style = styleOf(el), parent = up(el);
@@ -1932,14 +2040,14 @@ extension PageScripts {
           for (const el of root.querySelectorAll('*')) {
             if (said.length >= SAID && busy.length >= BUSY) return;
             const role = roleAttr(el), tag = el.localName;
-            if (live(el) && !inLive(el) && shows(el) && !blocked(el, true)) add(said, lines(el).join(' '), SAID);
+            if (live(el) && !inLive(el) && shows(el) && !blocked(el, true)) add(said, lines(el, null, true).join(' '), SAID);
             const invalid = el.getAttribute('aria-invalid');
             if (invalid && invalid !== 'false') {
               const ids = ((el.getAttribute('aria-describedby') || '') + ' ' + (el.getAttribute('aria-errormessage') || '')).split(/\s+/);
               const home = el.getRootNode();
               for (const id of ids) {
                 const message = id && home.getElementById ? home.getElementById(id) : null;
-                if (message && shows(message)) add(said, lines(message).join(' '), SAID);
+                if (message && shows(message)) add(said, lines(message, null, true).join(' '), SAID);
               }
             }
             if ((tag === 'dialog' && el.open) || role === 'dialog' || role === 'alertdialog') {

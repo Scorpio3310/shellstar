@@ -251,6 +251,8 @@ struct PageViewed: Codable, Sendable, Equatable {
     var far: Bool?
     /// The parts in view that scroll by themselves and have more, each said once a page: what is in view of them is all that is here.
     var boxes: [Box]?
+    /// Text that can't be seen was left out, for the first time on this page.
+    var hid: Bool?
     struct Box: Codable, Sendable, Equatable {
         var ref: String
         /// A frame, whose own page scrolls in it.

@@ -178,7 +178,20 @@ extension PageScripts {
         if (style.display !== 'contents' && el.checkVisibility && !el.checkVisibility()) return false;
         const r = boxOf(el), view = viewOf(el);
         // Placed above or left of the page, where no scrolling reaches: hidden the old way.
-        return !!r && !!view && r.right + view.scrollX > 0 && r.bottom + view.scrollY > 0;
+        return !!r && !!view && reached(el, r.right + view.scrollX, r.bottom + view.scrollY);
+      }
+      // Whether scrolling back brings it into view: the page's scroll is counted already, and here that of the boxes around
+      // it. What a list or a page's main part has scrolled past stands above the page's top, and is there all the same.
+      function reached(el, right, bottom) {
+        if (right > 0 && bottom > 0) return true;
+        const doc = el.ownerDocument, page = doc.scrollingElement || doc.documentElement;
+        for (let n = el, above; (above = up(n)) && above !== page; n = above) {
+          // One that keeps its place on the screen does not move with what is around it.
+          if (styleOf(n).position === 'fixed') return false;
+          right += Math.max(0, above.scrollLeft); bottom += Math.max(0, above.scrollTop);
+          if (right > 0 && bottom > 0) return true;
+        }
+        return false;
       }
       function visibleControl(el) {
         const s = styleOf(el);
@@ -558,10 +571,36 @@ extension PageScripts {
         return refs;
       }
 
+      // A part of the page that scrolls by itself: how far it can, and what it has above and below.
+      const scrolls = value => /(auto|scroll|overlay)/.test(value);
+      const isPage = el => { const doc = el.ownerDocument; return el === (doc.scrollingElement || doc.documentElement) || el === doc.documentElement; };
+      function boxed(el, style) {
+        if (!scrolls(style.overflowY) || isPage(el) || el.clientHeight < 60 || el.scrollHeight - el.clientHeight < 40) return null;
+        const above = el.scrollTop > 2, below = el.scrollTop + el.clientHeight < el.scrollHeight - 2;
+        return above || below ? { above, below } : null;
+      }
+      // Whether the box has drawn only what is in view, as a long list does to be quick: from the first or the last thing in
+      // it to its end is more than it shows at once. An empty element that only keeps the room is nothing in it.
+      const SHOWN_THINGS = new Set(['img', 'svg', 'canvas', 'video', 'iframe', 'input', 'button', 'select', 'textarea']);
+      function partly(el) {
+        const top = el.getBoundingClientRect().top - el.scrollTop;
+        let first = Infinity, last = 0, seen = 0, count = 0;
+        for (const thing of el.querySelectorAll('*')) {
+          // So much is all of it.
+          if (++count > 3000) return false;
+          if (!thing.shadowRoot && !SHOWN_THINGS.has(thing.localName) &&
+              !Array.prototype.some.call(thing.childNodes, n => n.nodeType === 3 && n.data.trim())) continue;
+          const r = thing.getBoundingClientRect();
+          if (r.height < 1) continue;
+          seen++; first = Math.min(first, r.top - top); last = Math.max(last, r.bottom - top);
+        }
+        return seen > 2 && (first > el.clientHeight || el.scrollHeight - last > el.clientHeight);
+      }
+
       // One walk over the page as drawn, in page order: the elements to act on and, with `all`, the headings and
       // short text between them.
       function scan(root, o) {
-        const out = [], context = [], anchors = [], folds = [], beyond = [];
+        const out = [], context = [], anchors = [], folds = [], beyond = [], boxes = [];
         let hidden = null, plain = null;
         // With `els` the elements themselves are wanted, and only those the caller keeps get a ref.
         const keep = (item, el) => { if (o.els) o.els.push(el); else item.ref = refFor(el); out.push(item); };
@@ -615,6 +654,7 @@ extension PageScripts {
           const block = isBlock(style), box = isBox(style);
           if (block || tag === 'br') flush();
           if (tag === 'iframe' || tag === 'frame') { frame(el, style, c); return; }
+          const part = o.page && boxes.length < 5 && tag !== 'textarea' && tag !== 'select' ? boxed(el, style) : null, began = out.length;
           const long = o.page && !hidden ? folded(el, tag) : null;
           if (long) { hidden = long.out; plain = long.text; beyond.push(...heldIn(long.out), ...heldIn(long.text)); }
           const next = { dx: c.dx, dy: c.dy, mute: c.mute, control: c.control, invisible: style.visibility !== 'visible', style };
@@ -646,10 +686,14 @@ extension PageScripts {
           if (box && o.all) run += ' ';
           if (block) flush();
           if (long) { flush(); folds.push({ at: out.length, text: context.length, rows: long.out.size, acts: long.acts }); hidden = plain = null; }
+          if (part && out.length > began) {
+            flush();
+            boxes.push({ at: out.length, text: context.length, above: part.above, below: part.below, partly: partly(el) });
+          }
         };
         visit(root, { dx: o.dx, dy: o.dy, mute: false, control: false, invisible: false, style: null });
         flush();
-        return { out, context, anchors, total, left, folds, beyond };
+        return { out, context, anchors, total, left, folds, beyond, boxes };
       }
 
       function snapshot(a) {
@@ -667,7 +711,7 @@ extension PageScripts {
         apart(s.out, els, 30);
         return {
           url: location.href, title: clean(document.title || ''), elements: s.out, context: s.context, anchors: s.anchors,
-          truncated: s.total > s.out.length, omitted: Math.max(0, s.total - s.out.length), left: s.left, folds: s.folds,
+          truncated: s.total > s.out.length, omitted: Math.max(0, s.total - s.out.length), left: s.left, folds: s.folds, boxes: s.boxes,
           beyond: s.beyond, aged: s.context.map((line, i) => unsaid.has(line) ? i : -1).filter(i => i >= 0)
         };
       }

@@ -1177,6 +1177,7 @@ struct BrowserDoing: Sendable, Equatable {
         if arguments.all != true { (snapshot.context, snapshot.anchors) = ([], []) }
         var text = BrowserPolicy.untrusted(snapshot.render(), source: Self.display(page.url))
         if !snapshot.folds.isEmpty { text += "\n" + Left.rows(snapshot.folds.reduce(0) { $0 + $1.rows }).words(say) }
+        if snapshot.boxes.contains(where: \.partly) { text += "\n" + Left.part.words(say) }
         if wordy, !snapshot.elements.isEmpty { text += "\n" + Left.text.words(say) }
         if snapshot.elements.isEmpty {
             text += "\nNo controls were found\(scope == nil ? "" : " in \(scope!)"). Read the page with \(say.tool(.text)), or wait for it to load with \(say.tool(.wait))."
@@ -2203,7 +2204,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// controls, cut, with the headings in one line. What is left out is said, with the way to it.
     nonisolated static func drawn(_ snapshot: PageSnapshot, budget: Int = sightBudget) -> (lines: [String], left: [Left]) {
         func size(_ lines: [String]) -> Int { lines.reduce(0) { $0 + $1.count + 1 } }
-        let rows: [Left] = snapshot.folds.isEmpty ? [] : [.rows(snapshot.folds.reduce(0) { $0 + $1.rows })]
+        let rows: [Left] = (snapshot.folds.isEmpty ? [] : [.rows(snapshot.folds.reduce(0) { $0 + $1.rows })]) + (snapshot.boxes.contains(where: \.partly) ? [.part] : [])
         let full = snapshot.render().components(separatedBy: "\n")
         if size(full) <= budget { return (full, rows + (snapshot.left ? [.text] : [])) }
         var headed = snapshot
@@ -2236,13 +2237,14 @@ struct BrowserDoing: Sendable, Equatable {
     /// What a list of the page leaves out. The way to it is the app's word and stands after the page's: a model that keeps
     /// to the rule takes nothing between the markers for advice.
     enum Left: Equatable, Sendable {
-        case rows(Int), text, controls(Int)
+        case rows(Int), text, controls(Int), part
         func words(_ say: Speech) -> String {
             switch self {
             case .rows: "The table is long: its rows are listed as text, and not all of them. To act in a row, listed or not, use \(say.tool(.click)) with the button's name and a word of the row as ref, for example Delete #17."
             case .text: "The page has more text than is listed. Read the part you need with \(say.tool(.text)) and find, a word or a heading of it."
             case .controls(let count): "\(count) more lines are not listed: take a \(say.tool(.snapshot)), or look for one thing with \(say.tool(.find))."
             }
+        for index in snapshot.boxes.indices { headed.boxes[index].text = snapshot.context.prefix(snapshot.boxes[index].text).count { $0.hasPrefix("#") } }
         }
     }
     /// e2 before e10.
@@ -2269,6 +2271,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         tab.console = box
         return fresh
+            case .part: "A part of the page draws only what is in view of it. For more, use \(say.tool(.scroll)) with a direction and the ref of something in that part."
     }
     private func refused(_ tab: Record, since mark: Mark) -> Refusal? {
         refusals[tab.chat]?.last { $0.serial > mark.serial && $0.tab == tab.name }

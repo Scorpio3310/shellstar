@@ -81,20 +81,23 @@ struct PageSnapshot: Codable, Sendable, Equatable {
     /// The lines of `context`, by their place, that were on the page before, past what was listed then.
     var aged: [Int] = []
 
-    enum CodingKeys: String, CodingKey { case url, title, elements, context, truncated, anchors, omitted, left, folds, beyond, aged }
+    enum CodingKeys: String, CodingKey { case url, title, elements, context, truncated, anchors, omitted, left, folds, boxes, beyond, aged }
 
     /// The lines the model reads: `- button "Save" [e3]`, `- textbox "Email" = "a@b.c" [e4] required`.
     func render() -> String {
         var lines = ["Page: \(title.isEmpty ? "(untitled)" : PageElement.shorten(title, to: 100)) — \(PageElement.shorten(url, to: 200))"]
         // Lines a hand-made snapshot has no places for go first.
         let places = anchors.count == context.count ? anchors : Array(repeating: 0, count: context.count)
-        var next = 0, fold = 0
-        /// The rows left out before this element, after the text of their table.
+        // The rows left out of long tables, and the ends of the parts that scroll, in page order.
+        let asides = (folds.map { (at: $0.at, text: $0.text, line: $0.line) } + boxes.map { (at: $0.at, text: $0.text, line: $0.line) })
+            .enumerated().sorted { ($0.element.at, $0.element.text, $0.offset) < ($1.element.at, $1.element.text, $1.offset) }.map(\.element)
+        var next = 0, aside = 0
+        /// Those before this element, each after the text that it follows.
         func rows(before index: Int) {
-            while fold < folds.count, folds[fold].at <= index {
-                while next < context.count, next < folds[fold].text { lines.append(context[next]); next += 1 }
-                lines.append(folds[fold].line)
-                fold += 1
+            while aside < asides.count, asides[aside].at <= index {
+                while next < context.count, next < asides[aside].text { lines.append(context[next]); next += 1 }
+                lines.append(asides[aside].line)
+                aside += 1
             }
         }
         for (index, element) in elements.enumerated() {
@@ -112,6 +115,7 @@ struct PageSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+    var boxes: [PageBox] = []
 /// What a page tells the person without a control, and what says that it is still busy.
 struct PageNotices: Codable, Sendable, Equatable {
     /// Text of live regions (status, alert, log, aria-live), the message tied to an invalid field, and an open
@@ -482,3 +486,4 @@ extension PageTarget {
         return CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
     }
 }
+        boxes = try c.decodeIfPresent([PageBox].self, forKey: .boxes) ?? []

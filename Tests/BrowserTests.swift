@@ -38,5 +38,6 @@ extension Tests {
         try await browserTogether(root)
         try await browserAnswers(root)
         try await browserWaits(root)
+        try await browserParts(root)
     }
 }

@@ -201,6 +201,8 @@ extension OpenChat {
         }
         if let keeping = chatMode.keeping { controller.keeping = keeping(self) }
         controller.line = chatMode.turns.map { ChatLinePlace(turns: $0, chat: self.id) }
+        controller.watch.asks = { [weak self] in self.flatMap { $0.chatMode.asks?($0) } }
+        controller.watch.runs = { [weak controller] in controller.map { ChatNow.of($0.transcript.openTurn, folder: $0.folder) != nil } ?? false }
         controller.lost = { [weak self] loss in
             guard let self else { return }
             self.chatMode.lost?(self, loss)

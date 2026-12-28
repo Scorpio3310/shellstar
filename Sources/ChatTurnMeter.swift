@@ -19,7 +19,8 @@ struct EngineTurnActivity: Equatable, Sendable {
     /// Requests ahead of it in the engine's queue, where it waits.
     var queued: Int?
     /// The prompt being read: tokens read of those that have to be, the ones the cache held, which are not among them, the speed,
-    /// the seconds left, and how long the whole prompt is, where the engine says.
+    /// the seconds left, how long the whole prompt is, and for how long it has been read so far, where the engine says; and which
+    /// request it is.
     struct Reading: Equatable, Sendable {
         var done: Int
         var total: Int
@@ -27,6 +28,8 @@ struct EngineTurnActivity: Equatable, Sendable {
         var speed: Double?
         var left: Double?
         var prompt: Int?
+        var elapsed: Double?
+        var id: String?
         /// How far it is read, from 0 to 1.
         var share: Double { min(1, max(0, Double(done) / Double(max(1, total)))) }
         /// The part of the whole prompt that the cache held, from 0 to 1.
@@ -42,6 +45,8 @@ struct EngineTurnActivity: Equatable, Sendable {
         var speed: Double?
     }
     var writing: Writing?
+    /// How many requests the engine has on the model, whatever it does with them.
+    var requests = 0
 
     /// oMLX's live list (`/admin/api/activity`) for the model by any of its names. Of several requests on one model the
     /// one furthest on is taken: the chats on one model cannot be told apart there. Nil when the list does not have it.
@@ -65,8 +70,17 @@ struct EngineTurnActivity: Equatable, Sendable {
         let rows = (entry["prefilling"] as? [[String: Any]] ?? []).compactMap { row -> Reading? in
             guard let done = count(row["processed"]), let total = count(row["total"]), total > 0 else { return nil }
             return Reading(done: min(done, total), total: total, cached: count(row["cached_tokens"]), speed: number(row["speed"]),
-                           left: number(row["eta"]), prompt: count(row["prompt_tokens"]).flatMap { $0 > 0 ? $0 : nil })
+                           left: number(row["eta"]), prompt: count(row["prompt_tokens"]).flatMap { $0 > 0 ? $0 : nil },
+                           elapsed: number(row["elapsed"]), id: row["request_id"] as? String)
         }
+        // One stands under `waiting` and `prefilling` at once until the first part of it is read.
+        var ids: Set<String> = []
+        for list in ["waiting", "prefilling", "generating"] {
+            for row in entry[list] as? [[String: Any]] ?? [] {
+                if let id = row["request_id"] as? String { ids.insert(id) } else { found.requests += 1 }
+            }
+        }
+        found.requests += ids.count + ((entry["activities"] as? [Any])?.count ?? 0)
         found.reading = rows.max { Double($0.done) / Double($0.total) < Double($1.done) / Double($1.total) }
         let writing = (entry["generating"] as? [[String: Any]] ?? []).compactMap { row -> Writing? in
             count(row["generated_tokens"]).map { Writing(tokens: $0, speed: number(row["tokens_per_second"])) }
@@ -241,6 +255,12 @@ final class ChatTurnMeter {
     var figures: [String: ChatTurnFigures] = [:]
     /// How long each step takes.
     let clock = ChatStepClock()
+    /// What the turn's waits for the model went to (see ChatTurnLoss.swift).
+    @ObservationIgnored private(set) var losses = ChatTurnLosses()
+    /// Where the chat's model runs.
+    @ObservationIgnored var sight: @MainActor () -> ChatEngineSight? = { nil }
+    /// When the engine said last what it does.
+    @ObservationIgnored private(set) var heardAt: Date?
 
     @ObservationIgnored private var turn: String?
     @ObservationIgnored private var began: Date?
@@ -297,29 +317,36 @@ final class ChatTurnMeter {
         if let open, open != turn { begin(open, at: now) }
         switch inner {
         case .textDelta(let id, let piece), .thinkingDelta(let id, let piece), .thinkingSummaryDelta(let id, let piece), .toolInputDelta(let id, let piece):
-            answered(at: now)
+            answered(at: now, own: own)
             // A subagent writes beside the chat's own model, or while that waits for it.
             if own { count(piece, of: id, at: now) }
         case .toolStarted:
-            answered(at: now)
+            answered(at: now, own: own)
             if own { request.called = true }
         case .text, .thinking:
-            answered(at: now)
+            answered(at: now, own: own)
         case .messageStopped:
             if own { pace.rest() }
         // It is told what its agents came back with, and reads that.
         case .toolFinished, .approvalResolved, .questionResolved, .crew(nil):
             close(at: now)
             if own { pace.rest() }
-            if turn != nil { ask(at: now) }
+            if turn != nil {
+                ask(at: now)
+                if own { losses.ask(at: now, on: sight()) }
+            }
         case .compaction:
-            if own { loads = true }
+            if own { loads = true; losses.forget() }
+        case .cleared:
+            losses.forget()
         case .usage(let usage):
+            if own { losses.counted(usage.context) }
             // Said again as a request goes on, and once more after a compaction: the last word on each request counts.
             let request = ChatUsage(input: usage.input, cachedInput: usage.cachedInput, output: usage.output)
             if turn != nil, request != ChatUsage(), request != earlier { told = request }
         case .turnEnded(_, let usage):
             finish(usage, at: now)
+            losses.counted(usage?.context)
         case .ended:
             if turn != nil { finish(nil, at: now) }
         default:
@@ -327,11 +354,28 @@ final class ChatTurnMeter {
         }
     }
 
+    // MARK: Why it was slow
+
+    /// The model or the effort is another one from now on.
+    func change(_ change: ChatTurnLoss.Change) { losses.change(change) }
+    /// A new run of the harness begins, on a conversation of so many tokens.
+    func starts(_ harness: String, with context: Int?) { losses.starts(harness, with: context) }
+    /// The conversation goes on from an earlier message.
+    func forget() { losses.forget() }
+    /// Agents of the chat are at work.
+    func agents(_ live: Bool) { if losses.agents != live { losses.agents = live } }
+
     /// What the engine says now, for the turn that runs.
     func heard(_ activity: EngineTurnActivity?, at now: Date = Date()) {
         if engine != activity { engine = activity }
         if let reading = activity?.reading { reads.take(reading, at: now) } else { reads = ChatReadingEnd() }
+        looked(activity, at: now)
+    }
+    /// The same where nobody sees the line that says it.
+    func looked(_ activity: EngineTurnActivity?, at now: Date = Date()) {
+        heardAt = now
         guard let activity, turn != nil else { return }
+        losses.heard(activity, at: now)
         if activity.loading != nil, asked != nil { loads = true }
         if let reading = activity.reading {
             read = reading
@@ -384,6 +428,7 @@ final class ChatTurnMeter {
         turn = id
         began = now
         ask(at: now)
+        losses.begin(at: now, on: sight())
         firstToken = nil
         answering = nil
         wrote = nil
@@ -409,7 +454,7 @@ final class ChatTurnMeter {
         tokens = nil
         engine = nil
     }
-    private func answered(at now: Date) {
+    private func answered(at now: Date, own: Bool) {
         guard turn != nil else { return }
         if answering == nil {
             answering = now
@@ -420,6 +465,10 @@ final class ChatTurnMeter {
                 if loads { loaded = true }
             }
             if firstToken == nil, let began { firstToken = now.timeIntervalSince(began) }
+        }
+        if own, losses.wait != nil {
+            losses.settle(nil)
+            losses.answers(at: now)
         }
         wrote = now
         if asked != nil { asked = nil }
@@ -437,6 +486,7 @@ final class ChatTurnMeter {
     }
     /// The count of the request before goes to the turn's, once the next one is answered or the turn is over.
     private func settle() {
+        losses.settle(told)
         guard let told else { return }
         func sum(_ a: Int?, _ b: Int?) -> Int? { a == nil && b == nil ? nil : (a ?? 0) + (b ?? 0) }
         total = ChatUsage(input: sum(total.input, told.input), cachedInput: sum(total.cachedInput, told.cachedInput),
@@ -451,6 +501,9 @@ final class ChatTurnMeter {
         request = (WrittenCount(), 0, false)
         earlier = told
         self.told = nil
+    }
+    private static func speed(_ read: (tokens: Int, seconds: Double)) -> Double? {
+        read.tokens > 0 && read.seconds >= 0.5 ? Double(read.tokens) / read.seconds : nil
     }
     private func finish(_ said: ChatUsage?, at now: Date) {
         close(at: now)
@@ -483,8 +536,8 @@ final class ChatTurnMeter {
         else if let held = read?.held { result.cached = held }
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens: of those without
         // a load, where there was one.
-        let fresh = loaded ? readings : (tokens: input, seconds: waited)
-        result.prefill = prefill ?? (fresh.tokens > 0 && fresh.seconds >= 0.5 ? Double(fresh.tokens) / fresh.seconds : nil)
+        result.prefill = prefill ?? Self.speed(loaded ? readings : (tokens: input, seconds: waited))
+        result.loss = losses.finish(at: now)
         if !result.empty { figures[turn] = result }
         if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill, about: result.about) }
     }
@@ -591,11 +644,7 @@ struct ChatPhaseLine: View {
     }
 
     /// The chat's model by every name its engine may file it under.
-    private func names() -> [String] {
-        let id = conversation.model
-        guard let known = state.catalog.model(id) else { return [id] }
-        return [known.id, known.alias, id].filter { !$0.isEmpty }
-    }
+    private func names() -> [String] { state.engineNames(conversation.model) }
 
     static func help(_ phase: ChatTurnPhase, waited: TimeInterval?) -> String {
         switch phase {

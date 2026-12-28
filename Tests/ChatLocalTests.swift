@@ -14,7 +14,7 @@ extension Tests {
             ]}}
             """#.utf8)
         let read = EngineTurnActivity.omlx(activity, model: ["qwen3-8b-alias", "Qwen3-8B"])
-        check(read?.reading == EngineTurnActivity.Reading(done: 2048, total: 31000, cached: 18600, speed: 1450.5, left: 20)
+        check(read?.reading == EngineTurnActivity.Reading(done: 2048, total: 31000, cached: 18600, speed: 1450.5, left: 20, id: "a") && read?.requests == 3
               && read?.writing == EngineTurnActivity.Writing(tokens: 40, speed: 38.2) && read?.loading == nil && read?.queued == nil
               && EngineTurnActivity.omlx(activity, model: ["other"])?.loading == EngineTurnActivity.Loading(seconds: 3, left: nil)
               && EngineTurnActivity.omlx(activity, model: ["missing"]) == nil && EngineTurnActivity.omlx(Data("[]".utf8), model: ["x"]) == nil,

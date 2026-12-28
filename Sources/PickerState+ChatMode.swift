@@ -74,6 +74,7 @@ extension PickerState {
             if chat.engine == nil { chat.renew(engine: runs) }
             return nil
         }
+        host.asks = { [weak self] chat in self?.asks(of: chat) }
         host.beforeNext = { [weak self] chat in
             await self?.settleOlder(chat)
             _ = await self?.switchWaiting(chat)
@@ -102,6 +103,21 @@ extension PickerState {
             _ = await self.finished(within: .seconds(15))
         }
         return host
+    }
+
+    /// The model of a chat by every name its engine may file it under.
+    func engineNames(_ id: String) -> [String] {
+        guard let known = catalog.model(id) else { return [id] }
+        return [known.id, known.alias, id].filter { !$0.isEmpty }
+    }
+    /// What can be asked of a chat's engine while its turn waits. Nil for a model on another computer or in a cloud: nobody here knows
+    /// what it does, and nothing is asked.
+    func asks(of chat: OpenChat) -> ChatTurnWatch.Asks? {
+        let model = chat.conversation?.model ?? chat.model
+        guard let engine = terminals.engine(chat), engine.local, !model.isEmpty else { return nil }
+        let names = engineNames(model)
+        let name = (engine as? EndpointEngine).map { $0.settings.preset == .generic ? "" : $0.settings.preset.name } ?? engine.name
+        return ChatTurnWatch.Asks(sight: ChatEngineSight(way: engine.kind == .omlx ? .measured : .counted, name: name), activity: { await EngineTurnActivity.read(engine, model: names) })
     }
 
     /// Whether nothing was ever said in a chat's conversation: the app's record, which takes in every conversation with a

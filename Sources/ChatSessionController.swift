@@ -274,6 +274,8 @@ final class ChatSessionController {
     @ObservationIgnored private var thinkingSince: [String: Date] = [:]
     /// How the turns go for a slow local model: their phases and figures (see ChatTurnMeter.swift).
     let meter = ChatTurnMeter()
+    /// Asks the engine what it does while a turn waits, for why it was slow.
+    @ObservationIgnored private(set) lazy var watch = ChatTurnWatch(meter)
     /// The checks on what a local model gets wrong (see ChatChecks.swift).
     @ObservationIgnored private var checks = ChatChecks()
     /// The project's check after each turn (see ChatChecker.swift). Nil where the app set none, as in the checks' chats.
@@ -879,6 +881,7 @@ final class ChatSessionController {
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
+        meter.starts(Harness.named(harness).name, with: before?.context)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission.told))
         state = ChatRunState()
         turnBegan = nil
@@ -1168,6 +1171,7 @@ final class ChatSessionController {
     /// when it went back to before the person's message.
     func forget(from id: String) {
         defer { undo.forget(but: turns); outside.forget(but: Set(turns.map(\.id))) }
+        meter.forget()
         if transcript.item(id) != nil {
             transcript.forget(from: id)
             return
@@ -1190,6 +1194,7 @@ final class ChatSessionController {
             try await engine.setModel(next)
             offered(by: engine)
         }
+        if next != model { meter.change(.model) }
         model = next
     }
     /// The reasoning effort for the next turns, while the program runs. Nil, or the harness's own level by its name, is the
@@ -1197,7 +1202,9 @@ final class ChatSessionController {
     func setEffort(_ next: String?) async throws {
         // A chat that has not begun, on a project's page or after a quit, begins with it.
         if engine == nil, owns.levels(harness, model) != nil {
-            effort = next == owns.own(harness, model) ? nil : next
+            let chosen = next == owns.own(harness, model) ? nil : next
+            if chosen != effort { meter.change(.effort) }
+            effort = chosen
             return
         }
         let engine = try live(), chosen = next == effortStanding.own ? nil : next, said = engine.effortStanding
@@ -1205,6 +1212,7 @@ final class ChatSessionController {
         try await engine.setEffort(chosen == nil && said.own == nil && !said.returns ? next : chosen)
         // Back at its own, it says which that is, or that it says none: what was kept may be out of date.
         if chosen == nil, said.own == nil, said.returns { owns.keep(nil, harness, model) }
+        if chosen != effort { meter.change(.effort) }
         effort = chosen
         offered(by: engine)
     }
@@ -1373,7 +1381,10 @@ final class ChatSessionController {
     /// when `gone` says the chat has left Chat mode meanwhile. `keepsQueue`: no turn runs, so what is queued goes on after
     /// the start.
     func restart(model next: String? = nil, keepsQueue: Bool = false, unless gone: @MainActor () -> Bool = { false }) async {
-        if let next { model = next }
+        if let next {
+            if next != model { meter.change(.model) }
+            model = next
+        }
         guard engine != nil else { return }
         self.keepsQueue = keepsQueue
         defer { self.keepsQueue = false }
@@ -1494,6 +1505,7 @@ final class ChatSessionController {
         if next.hear(event) { agents = next }
         if !next.all.isEmpty, !hasAgents { hasAgents = true }
         if case .cleared = event { (hasAgents, works) = (false, [:]) }
+        meter.agents(transcript.crew != nil || agents.all.contains(where: \.live))
     }
     /// Agents at work that stand in the open turn, in a frame there.
     var framed: Bool {
@@ -1584,6 +1596,7 @@ final class ChatSessionController {
             // Who writes, for the count of what comes; the model may be named only as the program starts.
             if !event.piece { meter.writer = (harness, model) }
             meter.take(event, turn: transcript.openTurn?.id, at: came)
+            if !event.piece { watch.follow() }
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }

@@ -111,3 +111,208 @@ struct ChatTurnLoss: Equatable, Sendable {
         return said <= most ? said : to(step, .down)
     }
 }
+
+/// What the app can ask of the engine behind a chat's model.
+struct ChatEngineSight: Sendable {
+    enum Way: Equatable, Sendable {
+        /// The engine says what it does and for how long: oMLX.
+        case measured
+        /// It says nothing of that.
+        case counted
+    }
+    var way: Way
+    /// "Ollama", "LM Studio".
+    var name: String
+}
+
+/// Adds up, over one turn, what its waits for the model went to. It is told what the app hears, with the time, and has no clock and
+/// asks nobody.
+struct ChatTurnLosses: Sendable {
+    /// One wait for the model's first word, and what was seen while it went on.
+    struct Wait: Sendable {
+        var number: Int
+        var began: Date
+        /// Where the model runs. Nil for another computer and for a cloud model, of which nothing is said.
+        var sight: ChatEngineSight?
+        /// How long it was, once the model answered.
+        var took: TimeInterval?
+        /// What the conversation took before this request.
+        var before: Int?
+        var changes: [ChatTurnLoss.Change] = []
+        /// The seconds of loading that the engine counted.
+        var loading: TimeInterval?
+        /// The requests that were read alone on the model, by their ids.
+        var reads: [String: Read] = [:]
+    }
+    struct Read: Sendable {
+        var prompt: Int
+        var cached: Int
+        var seconds: TimeInterval
+        var since: Date
+        /// It was being read before this chat asked: it is somebody else's.
+        var foreign = false
+    }
+    private struct Sum: Sendable {
+        var seconds: TimeInterval = 0
+        /// The waits it is of, whole: what is said is never more than these.
+        var room: TimeInterval = 0
+        var about = false
+        var tokens = 0
+        var requests = 0
+        var change: ChatTurnLoss.Change?
+        var engine = ""
+    }
+    private enum Kind: CaseIterable { case read, loaded, both }
+
+    /// Agents of the chat are at work: the engine's list doesn't say whose a request is.
+    var agents = false
+    /// What the conversation takes, by the harness's last count. Nil where the next request will not begin with it.
+    private(set) var conversation: Int?
+    /// What changed since the last request was sent.
+    private var changes: [ChatTurnLoss.Change] = []
+
+    private(set) var wait: Wait?
+    /// The wait before it, until the harness's count of that request is in.
+    private(set) var answered: Wait?
+    private var number = 0
+    private var began: Date?
+    private var sums: [Kind: Sum] = [:]
+
+    // MARK: What the person and the app did
+
+    /// The model or the effort is another one from the next request on.
+    mutating func change(_ change: ChatTurnLoss.Change) {
+        if !changes.contains(change) { changes.append(change) }
+    }
+    /// A new run of the harness begins, and goes on with a conversation of this size where there is one.
+    mutating func starts(_ harness: String, with context: Int?) {
+        if let context, context > 0 { conversation = context }
+        if conversation != nil { change(.started(harness)) }
+    }
+    /// The next request does not begin with what the last one had: the conversation was cleared, or goes on from an
+    /// earlier message.
+    mutating func forget() {
+        conversation = nil
+        wait?.before = nil
+    }
+
+    // MARK: The turn
+
+    mutating func begin(at now: Date, on sight: ChatEngineSight?) {
+        began = now
+        (sums, answered) = ([:], nil)
+        ask(at: now, on: sight)
+    }
+    /// The model is asked, and the wait for its first word begins.
+    mutating func ask(at now: Date, on sight: ChatEngineSight?) {
+        guard began != nil else { return }
+        number += 1
+        wait = Wait(number: number, began: now, sight: sight, before: conversation, changes: changes)
+    }
+    /// The model answers.
+    mutating func answers(at now: Date) {
+        guard var wait else { return }
+        wait.took = max(0, now.timeIntervalSince(wait.began))
+        // What was counted meanwhile is of the request before, or already of this one: the smaller of the two is what both had.
+        if let known = wait.before { wait.before = min(known, conversation ?? known) }
+        changes.removeAll { wait.changes.contains($0) }
+        (answered, self.wait) = (wait, nil)
+    }
+    /// The newest count of the conversation.
+    mutating func counted(_ context: Int?) {
+        if let context, context > 0 { conversation = context }
+    }
+    /// What the harness told of the request that was answered last, before the next one is, or the turn is over.
+    mutating func settle(_ told: ChatUsage?) {
+        guard let done = answered else { return }
+        answered = nil
+        tally(done, told)
+    }
+
+    // MARK: What is seen while it waits
+
+    /// A look at the engine's own list.
+    mutating func heard(_ activity: EngineTurnActivity, at now: Date) {
+        // Of two requests on the model nobody says which is this chat's.
+        guard var wait, wait.sight?.way == .measured, activity.requests <= 1, !agents else { return }
+        let since = max(0, now.timeIntervalSince(wait.began))
+        if let loading = activity.loading?.seconds { wait.loading = max(wait.loading ?? 0, min(loading, since)) }
+        if activity.requests == 1, let row = activity.reading, let id = row.id, let cached = row.cached, let prompt = row.prompt,
+           // All of it is read but for what the cache held, and not a part that was picked, as SpecPrefill does.
+           (cached + row.total) * 50 >= prompt * 49 {
+            var read = wait.reads[id] ?? Read(prompt: prompt, cached: cached, seconds: 0, since: now)
+            if let elapsed = row.elapsed, elapsed > since + 2 { read.foreign = true }
+            read.seconds = max(read.seconds, min(row.elapsed ?? now.timeIntervalSince(read.since), since))
+            wait.reads[id] = read
+        }
+        self.wait = wait
+    }
+
+    // MARK: What it comes to
+
+    private mutating func tally(_ wait: Wait, _ told: ChatUsage?) {
+        guard let sight = wait.sight, let took = wait.took else { return }
+        func add(_ kind: Kind, _ seconds: TimeInterval, of whole: TimeInterval, about: Bool, tokens: Int? = nil) {
+            var sum = sums[kind] ?? Sum()
+            (sum.seconds, sum.room, sum.about, sum.engine) = (sum.seconds + min(seconds, whole), sum.room + whole, about, sight.name)
+            if let tokens {
+                sum.change = sum.requests == 0 ? Self.first(wait.changes) : nil
+                (sum.tokens, sum.requests) = (sum.tokens + tokens, sum.requests + 1)
+            }
+            sums[kind] = sum
+        }
+        switch sight.way {
+        case .measured:
+            let read = Self.read(wait, told), loading = wait.loading ?? 0
+            if loading > 0 {
+                add(read == nil ? .loaded : .both, loading + (read?.seconds ?? 0), of: took, about: false)
+            } else if let read {
+                add(.read, read.seconds, of: took, about: false, tokens: read.tokens)
+            }
+        case .counted: break
+        }
+    }
+    /// What of the wait's one request had been read before, by the engine's own list: the tokens, and their part of its time.
+    private static func read(_ wait: Wait, _ told: ChatUsage?) -> (tokens: Int, seconds: TimeInterval)? {
+        guard let before = wait.before, before > 0 else { return nil }
+        let own = wait.reads.values.filter { read in
+            // The harness asks for a title and the like beside the chat. Such a prompt is short, and not the chat.
+            guard !read.foreign, read.prompt * 10 >= before * 9 else { return false }
+            // Where the harness counts the request itself, it is that one.
+            guard let input = told?.input, let cached = told?.cachedInput, case let said = input + cached, said > 0 else { return true }
+            return abs(said - read.prompt) * 10 <= read.prompt
+        }
+        guard own.count == 1, let one = own.first, case let new = one.prompt - one.cached, new > 0,
+              case let again = min(before, one.prompt) - one.cached, again * 2 >= before else { return nil }
+        return (again, one.seconds * Double(again) / Double(new))
+    }
+    /// Of two reasons one is said: the model, else the effort, else the new start.
+    private static func first(_ changes: [ChatTurnLoss.Change]) -> ChatTurnLoss.Change? {
+        changes.contains(.model) ? .model : changes.contains(.effort) ? .effort : changes.first
+    }
+
+    /// The turn is over: the one cause that took longest, where that is worth a sentence.
+    mutating func finish(at now: Date) -> ChatTurnLoss? {
+        defer { (began, wait, answered, sums) = (nil, nil, nil, [:]) }
+        guard let began else { return nil }
+        // It ended while it waited: what the engine had said until then stands. The wait alone says nothing.
+        if var open = wait, open.sight?.way == .measured {
+            open.took = max(0, now.timeIntervalSince(open.began))
+            tally(open, nil)
+        }
+        let turn = max(0, now.timeIntervalSince(began))
+        var found: ChatTurnLoss?, most = 0.0
+        for kind in Kind.allCases {
+            guard let sum = sums[kind], sum.seconds > most, ChatTurnLoss.counts(sum.seconds, of: turn) else { continue }
+            most = sum.seconds
+            let cause: ChatTurnLoss.Cause = switch kind {
+            case .read: .read
+            case .loaded: .loaded
+            case .both: .loadedAndRead
+            }
+            found = ChatTurnLoss(cause: cause, seconds: ChatTurnLoss.rounded(sum.seconds, about: sum.about, most: min(turn.rounded(), sum.room.rounded(.down))),
+                                 about: sum.about, change: sum.change, tokens: kind == .read ? sum.tokens : nil, requests: max(1, sum.requests), engine: sum.engine)
+        }
+        return found
+    }
+}

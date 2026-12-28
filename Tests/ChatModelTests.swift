@@ -257,7 +257,7 @@ extension Tests {
         chatDiffs()
         chatLines()
         chatLocal()
-        chatTurnLoss()
+        try await chatTurnLoss()
         try await chatLocalAcp()
         try await chatEngine()
         try await chatPipes(root)

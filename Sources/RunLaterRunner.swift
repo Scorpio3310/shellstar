@@ -250,7 +250,8 @@ final class RunLater {
                     save()
                     return hold()
                 }
-                return begin(LaterNight(tasks: counted))
+                // One that Run Now did meanwhile is none of the night's.
+                return begin(LaterNight(tasks: counted.filter { list[$0]?.waiting == true }))
             }
             await port.pause(.seconds(10))
         }

@@ -651,6 +651,13 @@ extension Tests {
         await night.until { !list.running && list.armed == nil }
         check(night.opened.map(\.task.name) == ["Two", "One"] && night.together == 1 && night.awake.last == false, "A task that runs by itself comes to its end before the list begins")
 
+        check(night.told == ["Run Later is done|0 of 1 passed its check", "Run Later is done|0 of 1 passed its check"], "and each is told of by itself: \(night.told)")
+        night = LaterStage()
+        list = await night.list([laterTask("One")])
+        list.start(at: night.date + 3_600)
+        list.runNow(list.list.tasks[0].id)
+        await night.until { !list.running && list.armed == nil }
+        check(night.opened.count == 1 && night.told.count == 1 && night.awake.last == false, "A list whose only task ran before says nothing at its time: \(night.told)")
         // Stop the List ends the task that runs now, and the start at the list's time stands.
         night = LaterStage()
         list = await night.list([laterTask("One"), laterTask("Two")])

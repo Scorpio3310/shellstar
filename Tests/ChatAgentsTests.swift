@@ -23,6 +23,7 @@ extension Tests {
     @MainActor private static func chatAgentRowHeights() {
         let long = String(repeating: "Find where the totals are rounded and ", count: 9), now = Date()
         let states = [ChatAgent(id: "1", call: "c", task: "Look", state: .working, began: now, stops: true), ChatAgent(id: "2", call: "c", task: long, state: .working, step: "Reading " + long, began: now, stops: true),
+                      ChatAgent(id: "7", call: "c", task: long, name: "cart-review", state: .working, waits: now - 700, began: now - 720),
                       ChatAgent(id: "3", call: "c", task: "Look", state: .waiting), ChatAgent(id: "4", call: "c", task: "Look", state: .working, step: "Reading", began: now, asks: true, stops: true),
                       ChatAgent(id: "5", call: "c", task: long, state: .done, began: now, ended: now + 72, says: "# Report\n" + long), ChatAgent(id: "6", call: "c", task: "Look", state: .failed, began: now, ended: now, says: long)]
         for width in [340.0, 660] {

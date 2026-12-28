@@ -133,7 +133,7 @@ struct ChatCrewFrame: View {
     private func line(_ agents: [ChatAgent]) -> some View {
         let fold = Self.id(steps[0].id), open = conversation.folds.shows(fold, standard: false)
         let (words, failed) = ChatAgentWords.over(agents), time = ChatAgents.took(agents).map(ChatTimes.length)
-        let task = agents.count == 1 ? ChatAgentWords.brief(agents[0].task) : nil, bad = failed > 0 ? "\(failed) failed" : nil
+        let task = agents.count == 1 ? ChatAgentWords.title(agents[0]) : nil, bad = failed > 0 ? "\(failed) failed" : nil
         return VStack(alignment: .leading, spacing: 0) {
             Button { scroll.fold(opens: !open) { conversation.folds.flip(fold) } } label: {
                 ChatStepLine(symbol: "person.2", open: open, holds: true) {
@@ -254,7 +254,7 @@ struct ChatAgentRow: View {
     /// the keyboard and VoiceOver stay at it.
     @ViewBuilder private var ending: some View {
         if emptied || agent.live && agent.stops {
-            let task = ChatAgentWords.brief(agent.task)
+            let task = ChatAgentWords.title(agent)
             Button("Stop") { if !emptied { stop() } }
                 .buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().opacity(emptied ? 0 : 1).frame(height: line).padding(.top, Self.edge)
                 .help(emptied ? "" : "Ends this agent. The chat goes on.").accessibilityLabel(emptied ? task + " has ended" : "Stop " + task)
@@ -278,7 +278,7 @@ struct ChatAgentRow: View {
             Image(systemName: mark.symbol).foregroundStyle(mark.ink).frame(width: ChatStep.mark, height: line).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: ChatStep.gap) {
-                    Text(ChatAgentWords.brief(agent.task)).foregroundStyle(agent.live || agent.state == .failed ? AnyShapeStyle(Color.primary) : AnyShapeStyle(ChatInk.secondary)).lineLimit(1).truncationMode(.tail)
+                    Text(ChatAgentWords.title(agent)).foregroundStyle(agent.live || agent.state == .failed ? AnyShapeStyle(Color.primary) : AnyShapeStyle(ChatInk.secondary)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
                     time
                     if opens {
@@ -287,13 +287,23 @@ struct ChatAgentRow: View {
                     }
                 }
                 .frame(height: line)
-                Text(([ChatAgentWords.under(agent)] + marks).joined(separator: " · ")).font(type.metaFont).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(agent.asks ? ChatInk.warning : agent.state == .failed ? ChatColumn.removed : ChatInk.secondary)
-                    .contentTransition(.opacity).animation(ChatMotion.quick, value: agent.step)
+                under
             }
         }
         .padding(.vertical, Self.edge)
         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+
+    /// While it waits for the model the line has a clock of its own, which goes once a minute.
+    @ViewBuilder private var under: some View {
+        if let waits = agent.waits, !agent.asks, agent.state == .working, agent.many == nil {
+            TimelineView(.periodic(from: waits, by: 60)) { under(at: $0.date) }
+        } else { under(at: nil) }
+    }
+    private func under(at now: Date?) -> some View {
+        Text(([ChatAgentWords.under(agent, at: now)] + marks).joined(separator: " · ")).font(type.metaFont).lineLimit(1).truncationMode(.tail)
+            .foregroundStyle(agent.asks ? ChatInk.warning : agent.state == .failed ? ChatColumn.removed : ChatInk.secondary)
+            .contentTransition(.opacity).animation(ChatMotion.quick, value: agent.step)
     }
 
     /// The first line's height, whatever stands in it: a mark, Stop and the arrow each sit on a line of text in their own way,

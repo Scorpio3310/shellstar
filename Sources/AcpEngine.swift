@@ -205,7 +205,7 @@ actor AcpEngine: ChatEngine {
     /// own requests wait instead, for an agent that fetches something first (see `AcpHarness.fetching`).
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
-         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, records: TimeInterval? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
         self.cut = cut
@@ -215,6 +215,7 @@ actor AcpEngine: ChatEngine {
         self.grace = grace
         self.lull = lull
         if let vibe { crew.root = vibe }
+        if let records { crew.patience = records }
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
         offered = Mutex(Offered(modes: AcpHarness.modes(harness), capabilities: .standard(harness)))
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -971,7 +972,7 @@ actor AcpEngine: ChatEngine {
             if let status = past.left { emit(.toolUpdated(id: id, ChatToolUpdate(status: status))) }
             return true
         }
-        crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "", since: unnamed.removeValue(forKey: id)?.since)
+        crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "", name: update["title"]?.string.flatMap(VibeCrew.name), since: unnamed.removeValue(forKey: id)?.since)
         if let agent = crew.agents.last, agent.id == child { show(agent) }
         watchCrew()
         return true
@@ -1018,14 +1019,16 @@ actor AcpEngine: ChatEngine {
         case .failed(let why): (state, words) = (.failed, why)
         case .stopped: state = .stopped
         }
-        let step = agent.step.map { step -> String in
+        // Its last step is over once it asks the model again.
+        let waits = agent.asked != nil && !agent.asks && !agent.state.ended, step = waits ? nil : agent.step.map { step -> String in
             // Vibe's own tools with the group they are in left off: "file_system.bash".
             let name = step.name.split(separator: ".").last.map(String.init) ?? step.name, command = step.input["command"]?.string
             let title = command ?? AcpHarness.path(step.input) ?? step.input["pattern"]?.string ?? step.input["query"]?.string ?? ""
             return ChatAgentWords.step(ChatToolCall(name: name, kind: Acp.kind(named: name), title: title), folder: begun?.folder ?? "")
         }
         // By its call, which is known before the subagent is.
-        emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, state: state, step: step, began: agent.since ?? agent.began, ended: agent.ended, asks: agent.asks, says: words)))
+        emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, name: agent.name, state: state, step: step, waits: waits ? agent.asked?.since : nil, began: agent.since ?? agent.began,
+                              ended: agent.ended, asks: agent.asks, says: words)))
     }
 
     /// Reads the records away from here: the disk may take its time, and a Stop doesn't wait for it. `over`: the reply has just
@@ -1039,6 +1042,8 @@ actor AcpEngine: ChatEngine {
     private func heardOfCrew(_ found: [VibeCrew.Reading], over: Bool) {
         let news = crew.take(found)
         for agent in news { show(agent) }
+        // One that was given up on, as nothing was there to read, is at work after all.
+        for agent in news where agent.forgone && agent.state == .working { emit(.toolUpdated(id: agent.call, ChatToolUpdate(status: .running))) }
         for agent in news where agent.state.ended {
             let why: String? = if case .failed(let why) = agent.state { why } else { agent.says }
             emit(.toolFinished(id: agent.call, output: why, failed: { if case .failed = agent.state { true } else { false } }()))
@@ -1297,6 +1302,15 @@ actor AcpEngine: ChatEngine {
         emit(.user(id: "\(tag)-\(messages)", Self.restored(piece)))
     }
 
+    /// What a call is given, as the agent says it. Mistral Vibe says a subagent's name only in the title of the call that starts it,
+    /// which becomes what the subagent is to do: the name stays with the input, where the row finds it.
+    private static func input(_ update: AcpJSON, _ harness: String) -> AcpJSON? {
+        guard harness == "vibe", update["_meta"]?["effect_kind"]?.string == "subagent", case .object(var members)? = update["rawInput"], members["name"] == nil,
+              let name = update["title"]?.string.flatMap(VibeCrew.name) else { return update["rawInput"] }
+        members["name"] = .string(name)
+        return .object(members)
+    }
+
     /// A tool call, or more of one.
     private func tool(_ update: AcpJSON) {
         guard let id = update["toolCallId"]?.string, !id.isEmpty else { return }
@@ -1339,7 +1353,7 @@ actor AcpEngine: ChatEngine {
         tools[id]?.turn = turn
         // While the person is asked, what the call is to do stays what the request said: the answer is about that.
         let asked = approvals.contains { $0.value.tool == id }
-        if let input = update["rawInput"], input != .null, input != .object([:]), let known = tools[id], known.input != input,
+        if let input = Self.input(update, harness), input != .null, input != .object([:]), let known = tools[id], known.input != input,
            !asked || Self.asked(input, after: known.input, was: known.kind, kind: known.kind)?.other != true {
             tools[id]?.input = input
             emit(.toolInput(id: id, Acp.plain(input)))

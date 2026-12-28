@@ -5,7 +5,9 @@ import Foundation
 /// and `session/cancel` leaves all of them at work. But each has a session in Vibe's own store beside the main one, whose
 /// journal says what it does as it does it: the store the app reads conversations from (`AcpHistory.vibe`,
 /// mistral.vibe.unified-session-store/v1). That is an extra. Where it isn't there or has another form, the chat knows that
-/// the agent began and nothing more. Seen with Mistral Vibe 3.2.4.
+/// the agent began and nothing more. The journal has each request to the model, too, and the answer once it is whole: until
+/// then the agent waits for the model, and while it waits for the first one only Vibe's picture of the session says that it
+/// works. Seen with Mistral Vibe 3.2.4 and 3.2.9.
 struct VibeCrew: Sendable {
     enum State: Equatable, Sendable {
         /// It has begun, and nothing says how it gets on.
@@ -27,6 +29,8 @@ struct VibeCrew: Sendable {
         /// The call that started it.
         let call: String
         let task: String
+        /// What the model called it.
+        var name: String?
         let began: Date
         /// Since when it works, where it was heard of before it was known: it asked as it began.
         var since: Date?
@@ -35,6 +39,9 @@ struct VibeCrew: Sendable {
         var asks = false
         /// The newest call of its own.
         var step: Step?
+        /// The request that the model has not answered yet. It may wait for its turn at the engine, be read or be answered: Vibe says
+        /// nothing of the answer before it is whole.
+        var asked: Asked?
         /// The last it said: its report, once it is done.
         var says: String?
         var ended: Date?
@@ -42,6 +49,12 @@ struct VibeCrew: Sendable {
         fileprivate var read = ""
         /// Nothing more is expected of it.
         fileprivate(set) var forgone = false
+    }
+
+    /// A request to the model, by Vibe's id of it, and since when.
+    struct Asked: Equatable, Sendable {
+        let id: String
+        var since: Date?
     }
 
     /// Where Vibe keeps its sessions.
@@ -63,21 +76,27 @@ struct VibeCrew: Sendable {
         }
     }
     /// Whether one began so short a time ago that its journal may not be there yet.
-    func fresh(at now: Date = Date()) -> Bool { agents.contains { $0.state == .begun && now.timeIntervalSince($0.began) < Self.patience } }
-    static let patience: TimeInterval = 5
+    func fresh(at now: Date = Date()) -> Bool { agents.contains { $0.state == .begun && now.timeIntervalSince($0.began) < patience } }
+    var patience: TimeInterval = 5
 
     /// A turn begins: what ended before it is not of it.
     mutating func begin() { agents.removeAll { $0.state.ended } }
-    mutating func began(_ session: String, call: String, task: String, since: Date? = nil, at now: Date = Date()) {
+    mutating func began(_ session: String, call: String, task: String, name: String? = nil, since: Date? = nil, at now: Date = Date()) {
         guard Self.named(session), !agents.contains(where: { $0.id == session }) else { return }
-        agents.append(Agent(id: session, call: call, task: task, began: now, since: since))
+        agents.append(Agent(id: session, call: call, task: task, name: name, began: now, since: since))
     }
     /// Their program has gone, and they with it.
     mutating func leave(at now: Date = Date()) {
-        for place in agents.indices where !agents[place].state.ended { (agents[place].state, agents[place].ended, agents[place].asks) = (.stopped, now, false) }
+        for place in agents.indices where !agents[place].state.ended { (agents[place].state, agents[place].ended, agents[place].asks, agents[place].asked) = (.stopped, now, false, nil) }
     }
     /// The tool that starts one.
     static let starting = "agents.spawn"
+    /// What the model called one, from the title of the call: "Starting cart-review". Nil where that says nothing of it.
+    static func name(_ title: String) -> String? {
+        guard let verb = ["Starting ", "Started "].first(where: title.hasPrefix) else { return nil }
+        let name = title.dropFirst(verb.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty || name.count > 60 || ["agent", "subagent", "an agent", "a subagent", "generic"].contains(name.lowercased()) ? nil : name
+    }
 
     /// What was read of one's journal: `after` what had been read of it before, and `stamp` with this.
     struct Reading: Equatable, Sendable {
@@ -88,8 +107,10 @@ struct VibeCrew: Sendable {
     /// meanwhile, a Stop above all, has it done `away`.
     func readings() -> [Reading] {
         left.compactMap { agent in
-            guard let journal = Journal(agent.id, in: root), !journal.parts.isEmpty, journal.stamp != agent.read else { return nil }
-            return Reading(session: agent.id, after: agent.read, stamp: journal.stamp, said: Self.read(Data(journal.ends().joined(separator: Data("\n".utf8)))))
+            guard let journal = Journal(agent.id, in: root) else { return nil }
+            let current = Current(agent.id, in: root), stamp = [journal.stamp, current?.generation ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+            guard !stamp.isEmpty, stamp != agent.read else { return nil }
+            return Reading(session: agent.id, after: agent.read, stamp: stamp, said: Self.said(journal, current))
         }
     }
     /// Takes what was read. Returns the agents of which something is new. What was read before the newest word on one, or of one
@@ -126,7 +147,7 @@ struct VibeCrew: Sendable {
     /// Those of which no journal came in time. It is known that they began, and no more. Each is returned once.
     mutating func forgo(at now: Date = Date()) -> [Agent] {
         var gone: [Agent] = []
-        for place in agents.indices where agents[place].state == .begun && !agents[place].forgone && now.timeIntervalSince(agents[place].began) >= Self.patience {
+        for place in agents.indices where agents[place].state == .begun && !agents[place].forgone && now.timeIntervalSince(agents[place].began) >= patience {
             agents[place].forgone = true
             gone.append(agents[place])
         }
@@ -150,6 +171,8 @@ struct VibeCrew: Sendable {
         var says: String?
         var ended: Date?
 
+        var asked: Asked?
+
         /// What the call that started it reads, once its program has gone, where that isn't what came of it: it was ended, or it was
         /// left at work, or nothing is known of its end.
         var left: ChatToolCall.Status? {
@@ -160,17 +183,26 @@ struct VibeCrew: Sendable {
             }
         }
     }
-    /// The records of a journal's end, one a line: the first and the last may be cut off, and are no records then. `after`: only
-    /// those with a higher number.
+    /// The records of a journal's end, one a line: the first and the last may be cut off, and are no records then. `after`: how the
+    /// session is only those with a higher number say. What it did and said is in all of them.
     static func read(_ data: Data, after last: Int = -1) -> Said {
-        var said = Said()
+        var said = Said(), seen: Date?
         let mark = Data("projection_delta".utf8)
-        for line in data.split(separator: UInt8(ascii: "\n")) where line.range(of: mark) != nil {
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            guard line.range(of: mark) != nil else {
+                // When a request was made isn't in its record: it was after what stands before it.
+                if let (id, open) = request(line) { if open { said.asked = Asked(id: id, since: seen) } else if said.asked?.id == id { said.asked = nil } }
+                continue
+            }
             guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], record["type"] as? String == "projection_delta",
-                  record["sequence"] as? Int ?? .max > last, let steps = (record["payload"] as? [String: Any])?["delta"] as? [[String: Any]] else { continue }
+                  let steps = (record["payload"] as? [String: Any])?["delta"] as? [[String: Any]] else { continue }
             for step in steps {
-                if let state = step["state"] as? [String: Any], step["op"] as? String == "set_envelope", (state["format"] as? String)?.hasPrefix("harness.public-session-state/v1") == true { said.take(state) }
+                if let state = step["state"] as? [String: Any], step["op"] as? String == "set_envelope", (state["format"] as? String)?.hasPrefix("harness.public-session-state/v1") == true {
+                    if record["sequence"] as? Int ?? .max > last { said.take(state) }
+                    seen = seen ?? time((state["latestTurn"] as? [String: Any])?["startedAt"])
+                }
                 guard let entry = step["entry"] as? [String: Any], ["append_entry", "replace_entry"].contains(step["op"] as? String) else { continue }
+                seen = time(entry["updatedAt"]) ?? time(entry["createdAt"]) ?? seen
                 switch entry["type"] as? String {
                 case "effect":
                     guard let detail = entry["detail"] as? [String: Any], let name = detail["toolName"] as? String, (entry["state"] as? [String: Any])?["status"] as? String == "running" else { continue }
@@ -184,6 +216,52 @@ struct VibeCrew: Sendable {
         }
         return said
     }
+    private static func time(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0 / 1_000) } }
+
+    /// A record that asks the model (`action_intent`, "completion"), or one that something Vibe was to do is over (`action_result`): the id,
+    /// and whether it is still open. The second kind has whole outputs in it, and its id at its start.
+    private static func request(_ line: Data) -> (id: String, open: Bool)? {
+        let end = line.suffix(48), open = end.range(of: Data(#""type":"action_intent""#.utf8)) != nil
+        guard open || end.range(of: Data(#""type":"action_result""#.utf8)) != nil else { return nil }
+        let head = line.prefix(400)
+        guard let start = head.range(of: Data(#""action_id":""#.utf8))?.upperBound, let stop = head[start...].firstIndex(of: UInt8(ascii: "\"")) else { return nil }
+        guard !open || head.range(of: Data(#""kind":"completion""#.utf8)) != nil else { return nil }
+        return (String(decoding: head[start ..< stop], as: UTF8.self), open)
+    }
+
+    /// Vibe's newest picture of a session: which one it is, up to which record of the journal it goes, and how the session was. With
+    /// each picture Vibe begins a new journal and lets the one before the last go. An agent that waits for the model's first answer
+    /// has nothing in its journal that says that it works: the picture alone does.
+    private struct Current {
+        let generation: String, last: Int
+        private let folder: String
+
+        init?(_ session: String, in root: URL) {
+            guard VibeCrew.named(session) else { return nil }
+            folder = root.path + "/" + session
+            guard let said = Self.object(folder + "/CURRENT"), said["session_id"] as? String == session, let generation = said["generation"] as? String, VibeCrew.named(generation) else { return nil }
+            (self.generation, last) = (generation, said["snapshot_sequence"] as? Int ?? -1)
+        }
+        var picture: [String: Any]? { Self.object(folder + "/generations/\(generation)/projection-state.json")?["snapshot"] as? [String: Any] }
+        private static func object(_ path: String) -> [String: Any]? { VibeCrew.plain(path, limit: 8 << 20).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } }
+    }
+    /// How a session is, by the picture and by what the journal says after it, which counts more; what it did and said, by the
+    /// journal's end.
+    private static func said(_ journal: Journal?, _ current: Current?) -> Said {
+        guard let journal, !journal.parts.isEmpty else {
+            var said = Said()
+            if let picture = current?.picture { said.take(picture) }
+            return said
+        }
+        var said = read(Data(journal.ends().joined(separator: Data("\n".utf8))), after: current?.last ?? -1)
+        if said.state == nil, let picture = current?.picture {
+            said.take(picture)
+            if let asked = said.asked, asked.since == nil { said.asked?.since = time((picture["latestTurn"] as? [String: Any])?["startedAt"]) }
+        }
+        // Who has asked the model is at work, also where nothing else says so.
+        if said.state == nil, said.asked != nil { said.state = .working }
+        return said
+    }
 
     // MARK: How one was left
 
@@ -193,20 +271,8 @@ struct VibeCrew: Sendable {
     /// of its end nobody knows of one. It waits for the disk.
     static func past(_ session: String, in root: URL) -> Said {
         guard named(session) else { return Said() }
-        let folder = root.path + "/" + session
-        func object(_ path: String) -> [String: Any]? { plain(folder + "/" + path, limit: 8 << 20).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } }
-        var said = Said(), last = -1
-        if let current = object("CURRENT"), current["session_id"] as? String == session, let generation = current["generation"] as? String, named(generation),
-           let picture = object("generations/\(generation)/projection-state.json")?["snapshot"] as? [String: Any] {
-            said.take(picture)
-            last = current["snapshot_sequence"] as? Int ?? -1
-        }
-        if let journal = Journal(session, in: root), !journal.parts.isEmpty {
-            let end = Data(journal.ends().joined(separator: Data("\n".utf8))), later = read(end, after: last)
-            if let state = later.state { (said.state, said.asks, said.ended) = (state, later.asks, later.ended) }
-            said.says = read(end).says
-        }
-        if said.says == nil, said.state == .done { said.says = AcpHistory.vibeReport(URL(fileURLWithPath: folder, isDirectory: true), of: session) }
+        var said = Self.said(Journal(session, in: root), Current(session, in: root))
+        if said.says == nil, said.state == .done { said.says = AcpHistory.vibeReport(root.appendingPathComponent(session, isDirectory: true), of: session) }
         return said
     }
 
@@ -326,6 +392,8 @@ private extension VibeCrew.Agent {
         asks = said.asks
         step = said.step ?? step
         says = said.says ?? says
-        if state.ended { ended = said.ended ?? now }
+        // The same request as before keeps its time.
+        asked = said.asked.map { request in asked?.id == request.id ? asked! : VibeCrew.Asked(id: request.id, since: request.since ?? now) }
+        if state.ended { (ended, asked) = (said.ended ?? now, nil) }
     }
 }

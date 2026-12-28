@@ -53,8 +53,30 @@ private final class VibeRecords: Sendable {
         let text = #"{"summary_version":1,"entry":{"session_id":"\#(session)","key":{"current_sha256":"0544","journal_path":"journal/\#(last)","journal_size":\#(size),"journal_mtime_ns":"1798382143948935562"},"session":{"id":"\#(session)","rootSessionId":"\#(family ?? session)","title":null,"preview":"\#(preview)","status":{"type":"\#(status)"\#(turn)},"createdAt":1798382142955,"updatedAt":1798382143940}}}"#
         try? Data(text.utf8).write(to: root.appendingPathComponent(session + "/listing-summary.json"))
     }
+    /// A subagent as Vibe 3.2.9 leaves it while the model has its first request: a picture that says that it works, the request, and a
+    /// journal with nothing in it yet.
+    func asks(_ child: String) {
+        let folder = root.appendingPathComponent(child, isDirectory: true)
+        for place in ["journal", "generations/0000000000000005"] { try? fm.createDirectory(at: folder.appendingPathComponent(place), withIntermediateDirectories: true) }
+        for (path, text) in [("CURRENT", #"{"generation":"0000000000000005","manifest_sha256":"0358","session_id":"\#(child)","snapshot_sequence":5,"store_format":"mistral.vibe.unified-session-store/v1","store_format_minor":10}"#),
+                             ("generations/0000000000000005/projection-state.json", #"{"projection_state_version":1,"session_id":"\#(child)","snapshot":{"activeCallbacks":[],"format":"harness.public-session-state/v1","history":{"cursor":{"after":null,"before":null},"entries":[],"range":"latest"},"latestTurn":{"id":"\#(child):turn:1","queueItemId":null,"sessionId":"\#(child)","startedAt":1798413364669,"status":"in_progress"},"session":{"id":"\#(child)","preview":"Do it","status":{"activeTurnId":"\#(child):turn:1","type":"running"}}},"snapshot_sequence":5}"#),
+                             ("journal/0000000000000005.jsonl", Self.request("bd0228d2", 5)), ("journal/0000000000000006.jsonl", "")] {
+            try? Data(text.utf8).write(to: folder.appendingPathComponent(path))
+        }
+    }
+    static func request(_ id: String, _ number: Int) -> String {
+        #"{"payload":{"action_id":"\#(id)","kind":"completion","lease_id":"\#(id)","recovery_mode":"reconnect_or_fail","request":{"action_id":"\#(id)","iteration":0,"purpose":"agent"}},"recovery_journal_record_version":1,"sequence":\#(number),"type":"action_intent"}"# + "\n"
+    }
+    static func answer(_ id: String, _ number: Int) -> String {
+        #"{"payload":{"action_id":"\#(id)","result":{"action_id":"\#(id)","result":{"finish_reason":"tool_call","parts":[{"text":"I run the tests first.","type":"text"}]}}},"recovery_journal_record_version":1,"sequence":\#(number),"type":"action_result"}"# + "\n"
+    }
+    func add(_ child: String, _ text: String) {
+        let file = root.appendingPathComponent(child + "/journal/0000000000000006.jsonl")
+        try? ((try? Data(contentsOf: file)) ?? Data()).appending(text).write(to: file)
+    }
     func gone() { try? fm.removeItem(at: root) }
 }
+private extension Data { func appending(_ text: String) -> Data { self + Data(text.utf8) } }
 
 /// What several programs write down.
 private final class VibeLog<Value: Sendable>: Sendable {
@@ -68,6 +90,8 @@ extension Tests {
     /// SHELLSTAR_TEST_ONLY=acp runs these with the other agents'.
     static func vibeCrew() async throws {
         vibeCrewRecords()
+        vibeCrewWaits()
+        try await vibeCrewWaitsInChat()
         try await vibeCrewWorks()
         try await vibeCrewStops()
         try vibeCrewBefore()
@@ -249,6 +273,57 @@ extension Tests {
         check(VibeCrew.read(Data(cut.utf8)).state == .working && VibeCrew.read(Data("{}\n".utf8)) == VibeCrew.Said(), "Vibe's subagents: a journal is read by its whole lines, and one of another form says nothing")
     }
 
+    /// A subagent that waits for the model is at work, and says so: for the first answer, of which only Vibe's picture and the open
+    /// request tell, and for each later one.
+    static func vibeCrewWaits() {
+        let records = VibeRecords(), began = Date(timeIntervalSince1970: 1_798_413_364)
+        defer { records.gone() }
+        records.asks("child-1")
+        var crew = VibeCrew(root: records.root)
+        crew.began("child-1", call: "spawn-1", task: "Look at the cart", name: VibeCrew.name("Starting cart-review"), at: began)
+        var news = crew.look(at: began + 1)
+        check(news.first?.state == .working && news.first?.asked == .init(id: "bd0228d2", since: Date(timeIntervalSince1970: 1_798_413_364.669)) && news.first?.name == "cart-review" && crew.forgo(at: began + 60).isEmpty && crew.look().isEmpty,
+              "Vibe's subagents: one whose first request the model has works, and waits since it asked: \(news)")
+        records.add("child-1", VibeRecords.answer("bd0228d2", 6) + VibeRecords.record([VibeRecords.call("7c9c", "npm test"), VibeRecords.running], 8) + "\n")
+        news = crew.look()
+        check(news.first?.asked == nil && news.first?.step?.input["command"]?.string == "npm test" && news.first?.state == .working, "Vibe's subagents: once it has the answer it does what the answer says: \(news)")
+        let over = #"{"entry":{"createdAt":1798413403191,"detail":{"kind":"tool","toolName":"file_system.bash"},"id":"effect-7c9c","state":{"status":"completed"},"type":"effect","updatedAt":1798413407380},"op":"replace_entry"}"#
+        records.add("child-1", VibeRecords.record([over, VibeRecords.running], 18) + "\n" + VibeRecords.request("85421030", 19))
+        news = crew.look()
+        check(news.first?.asked == .init(id: "85421030", since: Date(timeIntervalSince1970: 1_798_413_407.380)), "Vibe's subagents: and asks again, since its step was over: \(news)")
+        records.add("child-1", #"{"payload":{"action_id":"c88500ea","kind":"hook"},"sequence":20,"type":"action_intent"}"# + "\n")
+        check(crew.look().isEmpty, "Vibe's subagents: what else Vibe has to do is no request, and the wait keeps its time")
+        records.add("child-1", VibeRecords.answer("85421030", 21) + VibeRecords.record([VibeRecords.says("Report: fine"), VibeRecords.done], 34) + "\n")
+        news = crew.look()
+        check(news.first?.state == .done && news.first?.asked == nil && news.first?.says == "Report: fine", "Vibe's subagents: with its report it waits for nothing: \(news)")
+        check(["Starting agent", "Starting ", "cart-review", "Starting generic"].allSatisfy { VibeCrew.name($0) == nil } && VibeCrew.name("Started cart-review") == "cart-review", "Vibe's subagents: a name that says nothing is none")
+    }
+
+    /// The same in a chat: the reply is over, both agents only wait for the model, and longer than a journal may take to appear. The chat
+    /// is at work until they are through.
+    static func vibeCrewWaitsInChat() async throws {
+        let records = VibeRecords(), prompts = VibeLog<AcpJSON>()
+        defer { records.gone() }
+        for child in ["child-1", "child-2"] { records.asks(child) }
+        let program = vibe(prompts), engine = AcpEngine(harness: "vibe", vibe: records.root, records: 0.2) { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { vibeRow($0, "2") != nil && $0.acpTexts == ["They are at work."] }
+        try await Task.sleep(for: .milliseconds(1_400))
+        if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"end_turn"}"#) }
+        try await Task.sleep(for: .milliseconds(2_600))
+        var chat = watch.chat
+        let rows = chat.agents.all
+        check(chat.openTurn != nil && chat.crew?.words == "2 agents at work" && rows.map(\.state) == [.working, .working] && rows.map { ChatAgentWords.under($0) } == ["Waiting for the model", "Waiting for the model"],
+              "acp: subagents of Vibe's that wait for the model keep the chat at work: \(chat.openTurn != nil) \(chat.crew?.words ?? "-") \(rows.map { ChatAgentWords.under($0) })")
+        check(rows.first.map { ChatAgentWords.under($0, at: $0.waits.map { $0 + 725 }) } == "Waiting for the model · 12 min" && rows.map(\.name) == ["one", "one"] && rows.map(ChatAgentWords.title) == ["one: Task 1 and report", "one: Task 2 and report"]
+              && vibeRow(chat, "1")?.arguments?["name"] as? String == "one", "acp: for how long, and by the name the model gave each: \(rows.map(ChatAgentWords.title)) \(vibeRow(chat, "1")?.input ?? "-")")
+        for child in ["child-1", "child-2"] { records.add(child, VibeRecords.answer("bd0228d2", 6) + VibeRecords.record([VibeRecords.says("Report: fine"), VibeRecords.done], 8) + "\n") }
+        chat = await watch.wait(.seconds(8)) { $0.openTurn == nil }
+        check(chat.turns.count == 1 && chat.turns[0].stop == .endTurn && chat.agents.all.map(\.state) == [.done, .done] && chat.agents.all.map(\.says) == ["Report: fine", "Report: fine"], "acp: and it ends with them: \(chat.agents.all.map(\.state))")
+        await engine.stop()
+    }
+
     /// A Vibe that starts two subagents and has said all it has to say. `prompt`: what it does with a later message.
     private static func vibe(_ prompts: VibeLog<AcpJSON>, _ more: @escaping @Sendable (MadeProgram, String, AcpJSON) -> Bool = { _, _, _ in false }) -> MadeProgram {
         MadeProgram.acp(AcpScript.asking("vibe")) { program, method, said in
@@ -257,7 +332,7 @@ extension Tests {
             _ = prompts.add(said)
             for child in ["1", "2"] {
                 let about = #""tool_name":"agents.spawn","effect_kind":"subagent","agent":"generic","task":"Task \#(child) and report""#
-                program.update(#"{"sessionUpdate":"tool_call","toolCallId":"spawn-\#(child)","title":"Starting one","kind":"think","status":"in_progress","rawInput":{"agent":"generic"},"_meta":{\#(about)}}"#)
+                program.update(#"{"sessionUpdate":"tool_call","toolCallId":"spawn-\#(child)","title":"Starting one","kind":"think","status":"in_progress","rawInput":{"agent":"generic","task":"Task \#(child) and report"},"_meta":{\#(about)}}"#)
                 program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"spawn-\#(child)","status":"completed","title":"Starting one","content":[{"type":"content","content":{"type":"text","text":"Started one"}}],"_meta":{\#(about),"child_session_id":"child-\#(child)"}}"#)
             }
             program.words("They are at work.")

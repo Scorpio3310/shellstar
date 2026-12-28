@@ -21,9 +21,14 @@ struct ChatAgent: Equatable, Sendable, Identifiable {
     var by: String?
     /// What it was set to do, in the model's words.
     var task: String
+    /// What the model called it, where its harness gives it a name.
+    var name: String?
     var state: State
     /// What it does now, in the app's words: "Reading cart.ts".
     var step: String?
+    /// Since when it waits for the model: it has asked, and nothing of the answer has come. The model may be busy with another request,
+    /// read this one or write the answer: no engine says for whom it works.
+    var waits: Date?
     var began: Date?
     var ended: Date?
     /// It waits for the person.
@@ -62,7 +67,7 @@ struct ChatAgents: Equatable, Sendable {
     mutating func leave(_ state: ChatAgent.State, at now: Date = Date()) {
         for place in all.indices where all[place].live {
             all[place].state = state
-            all[place].step = nil
+            (all[place].step, all[place].waits) = (nil, nil)
             all[place].asks = false
             all[place].ended = now
         }
@@ -78,7 +83,7 @@ struct ChatAgents: Equatable, Sendable {
             let known = told.of(step.id)
             guard known.isEmpty else {
                 return known.map { agent in
-                    guard agent.step == nil, agent.live, agent.by == nil else { return agent }
+                    guard agent.step == nil, agent.waits == nil, agent.live, agent.by == nil else { return agent }
                     var agent = agent
                     agent.step = step.inner.last.map { ChatAgentWords.step($0, folder: folder) }
                     return agent
@@ -105,7 +110,7 @@ struct ChatAgents: Equatable, Sendable {
         case .cancelled: .stopped
         case .ranOn: .left
         }
-        return ChatAgent(id: step.id, call: step.id, task: ChatAgentWords.task(call), state: state,
+        return ChatAgent(id: step.id, call: step.id, task: ChatAgentWords.task(call), name: ChatAgentWords.name(call), state: state,
                          step: state == .working ? step.inner.last.map { ChatAgentWords.step($0, folder: folder) } : nil,
                          began: times.began, ended: times.took.flatMap { took in times.began?.addingTimeInterval(took) },
                          says: ChatAgentWords.report(call.output), stops: call.status == .runsOn)
@@ -208,12 +213,20 @@ enum ChatAgentWords {
     }
     static func count(_ number: Int) -> String { number == 1 ? "1 agent" : "\(number) agents" }
 
-    /// The second line of an agent's row: what it does, or how it ended and with what.
-    static func under(_ agent: ChatAgent) -> String {
+    /// An agent that has asked the model. From a minute on it says for how long, as a local model may take many: the time beside
+    /// it is that of the whole work.
+    static func waiting(since: Date, at now: Date?) -> String {
+        guard let now, now.timeIntervalSince(since) >= 60 else { return "Waiting for the model" }
+        return "Waiting for the model · " + ChatTimes.length((now.timeIntervalSince(since) / 60).rounded(.down) * 60)
+    }
+    /// The second line of an agent's row: what it does, or how it ended and with what. `now`: for a line that is drawn again as time
+    /// goes by.
+    static func under(_ agent: ChatAgent) -> String { under(agent, at: nil) }
+    static func under(_ agent: ChatAgent, at now: Date?) -> String {
         if agent.asks { return "Waiting for you" }
         switch agent.state {
         case .waiting: return "Not begun yet"
-        case .working: return agent.many.map(\.words) ?? agent.step ?? "Starting"
+        case .working: return agent.many.map(\.words) ?? agent.waits.map { waiting(since: $0, at: now) } ?? agent.step ?? "Starting"
         case .done: return agent.says.flatMap(first) ?? "Done"
         case .failed: return agent.says.map(reason).flatMap(first).map { "Failed: " + $0 } ?? "Failed"
         case .stopped: return "Stopped"
@@ -240,9 +253,16 @@ enum ChatAgentWords {
         if let began = agent.began {
             if agent.live { time = "since " + began.formatted(date: .omitted, time: .shortened) } else if let ended = agent.ended { time = ChatTimes.length(ended.timeIntervalSince(began)) }
         }
-        return [brief(agent.task), agent.live && !agent.asks ? "at work" : nil, under(agent), time].compactMap { $0 }.joined(separator: ", ")
+        return [title(agent), agent.live && !agent.asks ? "at work" : nil, under(agent), time].compactMap { $0 }.joined(separator: ", ")
     }
 
+    /// The first line of an agent's row: what it was set to do, after the name the model gave it, by which several with the same
+    /// beginning are told apart.
+    static func title(_ agent: ChatAgent) -> String {
+        let brief = brief(agent.task)
+        guard let name = agent.name, !brief.lowercased().contains(name.lowercased()) else { return brief }
+        return ChatMarks.shown(TerminalText.plain(name, limit: 60)) + ": " + brief
+    }
     /// What an agent was set to do, short: the first sentence or line of a prompt.
     static func brief(_ task: String) -> String {
         let marks = CharacterSet(charactersIn: " \t#*->")
@@ -266,6 +286,11 @@ enum ChatAgentWords {
             if let said = input?[key] as? String, said.contains(where: \.isLetter) { return said }
         }
         return call.title
+    }
+    /// The name that a call gives the agent it starts. Only Mistral Vibe's is one that people can read.
+    static func name(_ call: ChatToolCall) -> String? {
+        guard onlyBegins(call), let name = call.arguments?["name"] as? String, name.contains(where: \.isLetter) else { return nil }
+        return name
     }
     /// A step of an agent's as it is under way: "Running npm test", "Reading cart.ts".
     static func step(_ call: ChatToolCall, folder: String) -> String {

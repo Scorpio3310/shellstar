@@ -75,7 +75,12 @@ extension AcpHistory {
     /// A subagent of the conversation's: what it was to do, and how it ended and with what words, which its own journal says.
     /// Vibe's call was over as soon as it began.
     private static func agent(_ id: String, _ detail: [String: Any], _ entry: [String: Any], in root: URL, onto built: inout Builder) {
-        built.call(id, name: detail["toolName"] as? String ?? "agents.spawn", input: detail["input"])
+        var input = detail["input"]
+        if var members = input as? [String: Any], members["name"] == nil, let name = (detail["agentName"] as? String).flatMap({ VibeCrew.name("Starting " + $0) }) {
+            members["name"] = name
+            input = members
+        }
+        built.call(id, name: detail["toolName"] as? String ?? "agents.spawn", input: input)
         let status = (entry["state"] as? [String: Any])?["status"] as? String
         guard status == "completed", let child = detail["childSessionId"] as? String else { return built.result(id, output: nil, failed: status == "failed") }
         let past = VibeCrew.past(child, in: root.appendingPathComponent("unified", isDirectory: true))

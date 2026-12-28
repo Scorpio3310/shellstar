@@ -98,6 +98,8 @@ extension Tests {
         try vibeCrewBefore()
         try await vibeCrewAsksFirst()
         try await vibeCrewAsksAlike()
+        try await vibeCrewAsksAsMain()
+        try await vibeCrewAsksLate()
         try await vibeCrewTraps()
         try await vibeCrewLeft()
         try await vibeCrewLeftByStop()
@@ -251,6 +253,92 @@ extension Tests {
         check(whose == ["touch one": "spawn-1", "touch two": "spawn-2"], "acp: two of Vibe's subagents that ask about steps of the same name are told apart: \(whose)")
         let calls = watch.chat.turns.flatMap(\.items).filter { if case .tool = $0.content { $0.parent != nil } else { false } }.map { "\($0.parent ?? "-")" }.sorted()
         check(calls == ["spawn-1", "spawn-2"], "acp: and each has a row of its own: \(calls)")
+        await engine.stop()
+    }
+
+    /// A question of a subagent's about its step, which says what the step is to do, as Vibe asks about one the chat doesn't know.
+    nonisolated private static func asks(_ program: MadeProgram, _ number: Int, _ step: String, _ command: String) {
+        program.say(#"{"jsonrpc":"2.0","id":\#(number),"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"effect-\#(step)","title":"bash: \#(command)","kind":"execute","rawInput":{"command":"\#(command)"},"_meta":{"tool_name":"bash","effect_kind":"shell"}},"options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow once"},{"optionId":"reject_once","kind":"reject_once","name":"Deny"}]}}"#)
+    }
+    /// The call `call` begins the subagent `child`, and is over with that.
+    nonisolated private static func begins(_ program: MadeProgram, _ call: String, _ child: String? = nil) {
+        let about = #""tool_name":"agents.spawn","effect_kind":"subagent","agent":"generic","task":"Task of \#(call)""#
+        guard let child else { return program.update(#"{"sessionUpdate":"tool_call","toolCallId":"\#(call)","title":"Starting one","kind":"think","status":"in_progress","rawInput":{"agent":"generic","task":"Task of \#(call)"},"_meta":{\#(about)}}"#) }
+        program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"\#(call)","status":"completed","title":"Starting one","_meta":{\#(about),"child_session_id":"\#(child)"}}"#)
+    }
+    /// What waits for the person: what it is to do, the call it stands under, and the row and the asker it has.
+    nonisolated private static func waiting(_ chat: ChatTranscript) -> [(what: String, parent: String?, row: String?, asker: ChatAsker?)] {
+        chat.turns.flatMap(\.items).compactMap { item in
+            guard case .approval(let approval) = item.content, approval.pending else { return nil }
+            return (approval.detail ?? approval.summary, item.parent, approval.tool, approval.asker)
+        }
+    }
+
+    /// The main conversation's own step may have the name too: the question is the subagent's all the same, and the main conversation's
+    /// step stays as it was. What the main conversation asks itself is its own.
+    static func vibeCrewAsksAsMain() async throws {
+        let records = VibeRecords()
+        defer { records.gone() }
+        records.write("child-1", VibeRecords.call("7c9c", "npm test"), VibeRecords.running)
+        let program = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            begins(program, "effect-7c9c")
+            begins(program, "effect-7c9c", "child-1")
+            return true
+        }
+        let engine = AcpEngine(harness: "vibe", vibe: records.root) { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.agents.all.count == 1 }
+        asks(program, 92, "7c9c", "npm test")
+        var chat = await watch.wait { $0.pendingApproval != nil }
+        let one = waiting(chat).first
+        func row(_ chat: ChatTranscript, _ id: String) -> ChatToolCall? { if case .tool(let call)? = chat.item(id)?.content { call } else { nil } }
+        check(one?.parent == "effect-7c9c" && one?.row != "effect-7c9c" && one?.asker == nil && row(chat, "effect-7c9c")?.title == "Task of effect-7c9c",
+              "acp: a subagent of Vibe's asks about a step that has the name of the main conversation's: \(one.map { "\($0)" } ?? "none") \(row(chat, "effect-7c9c")?.title ?? "-")")
+        if let id = chat.pendingApproval?.id { try await engine.respond(to: id, with: .once) }
+        program.update(#"{"sessionUpdate":"tool_call","toolCallId":"effect-own","title":"bash: ls","kind":"execute","status":"in_progress","rawInput":{"command":"ls"},"_meta":{"tool_name":"bash","effect_kind":"shell"}}"#)
+        program.say(#"{"jsonrpc":"2.0","id":93,"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"effect-own"},"options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow once"}]}}"#)
+        chat = await watch.wait { waiting($0).first?.row == "effect-own" }
+        let own = waiting(chat).first
+        check(own?.row == "effect-own" && own?.parent == nil && own?.asker == nil, "acp: and what the main conversation asks beside it is its own: \(own.map { "\($0)" } ?? "none")")
+        await engine.stop()
+    }
+
+    /// The record of who asks comes late, while another subagent begins or has a step of the same name: the card waits for it, and where it
+    /// doesn't come the card has no name.
+    static func vibeCrewAsksLate() async throws {
+        let records = VibeRecords()
+        defer { records.gone() }
+        records.write("child-1", VibeRecords.call("same", "touch one"), VibeRecords.running)
+        let program = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            begins(program, "spawn-1")
+            begins(program, "spawn-1", "child-1")
+            begins(program, "spawn-2")
+            return true
+        }
+        let engine = AcpEngine(harness: "vibe", vibe: records.root) { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.agents.all.first?.step != nil }
+        func asked(_ number: Int, _ step: String, _ command: String, then late: @escaping @Sendable () -> Void = {}) async throws -> (parent: String?, asker: ChatAsker?)? {
+            asks(program, number, step, command)
+            Task { try? await Task.sleep(for: .milliseconds(300)); late() }
+            let chat = await watch.wait(.seconds(8)) { waiting($0).first?.what.contains(command) == true }, one = waiting(chat).first
+            if let id = chat.pendingApproval?.id { try await engine.respond(to: id, with: .once) }
+            await watch.wait { waiting($0).isEmpty }
+            return one.map { ($0.parent, $0.asker) }
+        }
+        let first = try await asked(92, "late", "touch two") { records.write("child-1", VibeRecords.call("late", "touch two")) }
+        check(first?.parent == "spawn-1" && first?.asker == nil, "acp: one of Vibe's subagents asks while another begins, and its record comes late: \(first.map { "\($0)" } ?? "none")")
+        records.write("child-1", VibeRecords.call("same", "touch one"))
+        let never = try await asked(93, "same", "touch other")
+        check(never != nil && never?.parent == nil && never?.asker == .unknown, "acp: where no record says who asks, the card has no name, not even of the one whose step is called the same: \(never.map { "\($0)" } ?? "none")")
+        // The one that begins has a session by now, though Vibe hasn't said which.
+        records.write("child-2", VibeRecords.call("new", "touch three"), VibeRecords.running)
+        let new = try await asked(94, "new", "touch three")
+        check(new?.parent == "spawn-2" && new?.asker == nil, "acp: the one that begins is known by its own record: \(new.map { "\($0)" } ?? "none")")
         await engine.stop()
     }
 
@@ -415,7 +503,7 @@ extension Tests {
               "acp: Vibe's reply is over and its subagents work: so does the chat: \(chat.session.status) \(chat.crew?.words ?? "-") \(vibeRow(chat, "1").map { "\($0.status) \($0.title)" } ?? "-")")
         check(chat.agents.all.map(\.step) == ["Running npm test", "Running npm test"] && chat.agents.all.map(\.task) == ["Task 1 and report", "Task 2 and report"], "acp: and what each does: \(chat.agents.all.map { $0.step ?? "-" })")
         // One asks: the question is under the call that started it.
-        program.ask(90, "effect-a-child-2")
+        asks(program, 90, "a-child-2", "npm test")
         chat = await watch.wait { $0.pendingApproval != nil }
         check(chat.pendingApproval.map { chat.item($0.id)?.parent } == "spawn-2" && chat.turns.count == 1, "acp: what one of them asks is asked for it: \(chat.pendingApproval.map { chat.item($0.id)?.parent ?? "-" } ?? "none")")
         if let id = chat.pendingApproval?.id { try await engine.respond(to: id, with: .once) }

@@ -1992,14 +1992,22 @@ extension ChatSessionController {
     /// The subagent that asks for an approval or a question, by what it was set to do: "Explore agent: Find the cart's
     /// total". Nil for the model's own.
     func asker(of id: String) -> String? {
-        guard let parent = transcript.item(id)?.parent, case .tool(let call)? = transcript.item(parent)?.content else { return nil }
-        // One that this agent started may be the one that asks: the list knows.
-        let one = agents.of(parent).first(where: \.asks), title = ChatAgentWords.brief(one?.task ?? ChatAgentWords.task(call))
+        let item = transcript.item(id)
+        let said: ChatAsker? = switch item?.content { case .approval(let approval)?: approval.asker; case .question(let question)?: question.asker; default: nil }
+        if let said {
+            // A name only where it is sure whose question it is.
+            guard case .agent(let id) = said, let agent = agents.all.first(where: { $0.id == id }) else { return Self.someAgent }
+            return "Agent" + (agent.name.map { " " + $0 } ?? "") + ": " + ChatAgentWords.brief(agent.task)
+        }
+        guard let parent = item?.parent, case .tool(let call)? = transcript.item(parent)?.content else { return nil }
+        // Not one that this agent started, which stands with the same call.
+        let one = agents.of(parent).first { $0.by == nil }, title = ChatAgentWords.brief(one?.task ?? ChatAgentWords.task(call))
         // With the name the model gave it, as its row has it: several may have the same task.
         if let name = one?.name ?? ChatAgentWords.name(call) { return "Agent \(name): \(title)" }
         let kind = (call.arguments?["subagent_type"] as? String).flatMap { $0.isEmpty || $0 == "general-purpose" ? nil : $0 }
         return kind.map { "\($0) agent: \(title)" } ?? "Agent: \(title)"
     }
+    static let someAgent = "An agent asks"
 
     /// The newest plan of steps while it matters: the turn that works on it runs, steps are left, or the person has it
     /// open. It shows over the composer then, in place of its card in the column.

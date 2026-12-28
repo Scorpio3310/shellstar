@@ -106,6 +106,16 @@ extension Tests {
         _ = await until { asks.pendingApproval != nil }
         check(asks.agents.all.first.map { AgentWork.said($0, in: asks) == nil } == true, "Agent at work: what Vibe asks about is not all that its agent does: the page goes by the record")
         check(asks.asker(of: "ask") == "Agent reviewer-one: Look at the cart", "Agent at work: a question says which agent asks, by its name: \(asks.asker(of: "ask") ?? "nobody")")
+        // Two under one call ask together, and one of which nobody knows which it is.
+        let several = FakeChatEngine(harness: "codex"), pair = ChatSessionController(harness: "codex", folder: "/p", model: large, session: nil) { _ in several }
+        try await pair.send("Go")
+        await several.say(.toolStarted(id: "lead-call", name: "spawn_agent", kind: .other, title: "Lead the others"), .agent(ChatAgent(id: "lead", call: "lead-call", task: "Lead the others", state: .working, asks: true)),
+                        .agent(ChatAgent(id: "inner", call: "lead-call", by: "lead", task: "Check the codes", state: .working, asks: true)),
+                        .child(of: "lead-call", .approval(id: "one", ChatApproval(tool: nil, kind: .execute, summary: "Run one", asker: .agent("inner")))), .child(of: "lead-call", .approval(id: "two", ChatApproval(tool: nil, kind: .execute, summary: "Run two", asker: .agent("lead")))),
+                        .approval(id: "three", ChatApproval(tool: nil, kind: .execute, summary: "Run three", asker: .unknown)), .approval(id: "four", ChatApproval(tool: nil, kind: .execute, summary: "Run four")))
+        _ = await until { pair.transcript.item("four") != nil }
+        let names = ["one", "two", "three", "four"].map { pair.asker(of: $0) }
+        check(names == ["Agent: Check the codes", "Agent: Lead the others", "An agent asks", nil], "Agent at work: each of two that ask together is named by itself, and none where it isn't sure: \(names)")
 
         let engine = FakeChatEngine(harness: "claude"), chat = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
         try await chat.send("Go")

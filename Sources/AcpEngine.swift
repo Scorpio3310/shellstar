@@ -1625,10 +1625,12 @@ actor AcpEngine: ChatEngine {
     /// The call that starts a subagent and isn't over. Vibe says who the subagent is only as that call ends, and that is once the
     /// subagent's first question has its answer: until then a question about no call that is known is this one's.
     private var opening: String? {
-        guard harness == "vibe" else { return nil }
-        let open = tools.filter { $0.value.name == VibeCrew.starting && !$0.value.done && $0.value.turn == turn }
-        return open.count == 1 ? open.first?.key : nil
+        let open = opened
+        return open.count == 1 ? open.first : nil
     }
+    /// Several may begin at once, and each may be at work by now.
+    private var opened: [String] { harness == "vibe" ? tools.filter { $0.value.name == VibeCrew.starting && !$0.value.done && $0.value.turn == turn }.map(\.key) : [] }
+    private var opens: Bool { !opened.isEmpty }
     /// Those calls whose subagent has asked, as the chat's list has them.
     private var unnamed: [String: (task: String, since: Date)] = [:]
     private func asksAsItBegins(_ call: String) {
@@ -2145,11 +2147,12 @@ actor AcpEngine: ChatEngine {
     }
 
     /// Whose question it is, by the subagents' records.
-    private enum Whose { case unread, nobody, call(String) }
+    private enum Whose { case unread, nobody, new, call(String) }
     /// The calls of the subagents that have asked in this turn, by the name of the step they asked about.
     private var askedAs: [String: [String]] = [:]
     /// Questions whose asker is being looked for.
     private var asksWhose = 0
+    private var turnBegan = Date()
     /// Looks in the records whose question it is, away from here, and then asks it. A program that has been started again since
     /// has no such question.
     private func whose(_ step: String, _ request: AcpJSON, _ params: AcpJSON, looked: Int, after pause: Duration = .zero) {
@@ -2157,11 +2160,17 @@ actor AcpEngine: ChatEngine {
         asksWhose += 1
         Task {
             if pause > .zero { try? await Task.sleep(for: pause) }
-            let crew = crew, input = params["toolCall"]?["rawInput"], asked = Set(askedAs[step] ?? [])
-            let call = await VibeCrew.away { crew.owner(of: step, doing: input, but: asked, sure: looked < 10)?.call }
+            let crew = crew, input = params["toolCall"]?["rawInput"], asked = Set(askedAs[step] ?? []), since = opens ? turnBegan : nil
+            let waits = Set(approvals.values.compactMap { $0.tool.hasPrefix(step + "#") ? tools[$0.tool]?.owner : nil })
+            let found = await VibeCrew.away { () -> Whose in
+                let known = crew.owner(of: step, doing: input, but: asked, waits: waits)?.call, new = since.map { crew.isNew(step, doing: input, since: $0) } == true
+                // It can be either.
+                if known != nil, new { return .nobody }
+                return known.map(Whose.call) ?? (new ? .new : .nobody)
+            }
             asksWhose -= 1
             guard !ended, run == generation else { return }
-            permission(request, params, looked: looked, by: call.map(Whose.call) ?? .nobody)
+            permission(request, params, looked: looked, by: found)
         }
     }
 
@@ -2197,32 +2206,39 @@ actor AcpEngine: ChatEngine {
         let call = params["toolCall"] ?? .object([:])
         let step = call["toolCallId"]?.string
         var toolID = step ?? "permission-\(asking + 1)"
-        // Two subagents of Vibe's may ask about a step of the same name (`VibeCrew.owner`). Each question has a row of its own.
-        if harness == "vibe", let step, let before = askedAs[step]?.count { toolID = "\(step)#\(before + 1)" }
+        // Subagents of Vibe's may ask about steps of the same name, which the main conversation may have too (`VibeCrew.owner`). Each question of
+        // theirs has a row of its own.
+        let agents = harness == "vibe" && (!crew.left.isEmpty || opens), own = step.flatMap { tools[$0] }.map { !$0.asked && !Self.another($0, call) } ?? false
+        if agents, !own, let step { toolID = "\(step)#\((askedAs[step]?.count ?? 0) + 1)" }
         // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it. Of a call that
         // Copilot CLI asks about it is known whose it is.
         var asker = harness == "copilot" ? tools[toolID]?.owner : nil
         defer { copilotsAsk() }
-        // Five seconds at most: a question that nobody sees would keep its agent waiting.
-        if harness == "copilot", tools[toolID] == nil, looked < 100, copilots.keeps(toolID) { return waitsForPlace(request, params, looked: looked) }
-        if harness == "vibe", tools[toolID] == nil {
-            switch found {
-            case .unread where !crew.left.isEmpty: return whose(step ?? toolID, request, params, looked: looked)
-            case .call(let call):
+        // An agent asks, and it isn't sure which: the card says that, and no name.
+        var unsure = false
+        if harness == "copilot", tools[toolID] == nil, copilots.keeps(toolID) {
+            // Five seconds at most: a question that nobody sees would keep its agent waiting.
+            if looked < 100 { return waitsForPlace(request, params, looked: looked) }
+            unsure = true
+        }
+        if agents, !own {
+            switch (found, opening) {
+            case (.unread, _) where !crew.left.isEmpty: return whose(step ?? toolID, request, params, looked: looked)
+            case (.call(let call), _):
                 asker = call
                 // Its record says by now that it waits.
                 Task { await lookAtCrew() }
-            case .unread, .nobody:
-                if let opening {
-                    asker = opening
-                    asksAsItBegins(opening)
-                } else if !crew.working.isEmpty, looked < 40 {
-                    // It may be writing the step down just now, which on a busy Mac takes a while: two seconds at most. The card comes
-                    // once it is known whose it is, and doesn't move then.
-                    return whose(step ?? toolID, request, params, looked: looked + 1, after: .milliseconds(50))
-                }
+            // With no other at work it can only be the one that begins.
+            case (.new, let opening?), (_, let opening?) where crew.left.isEmpty:
+                asker = opening
+                asksAsItBegins(opening)
+            case (.nobody, _) where looked < 40 && (!crew.working.isEmpty || crew.fresh()):
+                // It may be writing the step down just now, which on a busy Mac takes a while: two seconds at most. The card comes
+                // once it is known whose it is, and doesn't move then.
+                return whose(step ?? toolID, request, params, looked: looked + 1, after: .milliseconds(50))
+            default: unsure = true
             }
-            if let step, let asker { askedAs[step, default: []].append(asker) }
+            if let step { askedAs[step, default: []].append(asker ?? "") }
         }
         if turn == nil { open() }
         nesting = asker
@@ -2241,7 +2257,7 @@ actor AcpEngine: ChatEngine {
         } else {
             renew(toolID, call)
         }
-        if asker == nil, passing || yields(toolID) {
+        if asker == nil, !unsure, passing || yields(toolID) {
             ceased.insert(toolID)
             met.insert(toolID)
             heldBack.insert(toolID)
@@ -2279,7 +2295,7 @@ actor AcpEngine: ChatEngine {
         if let parts = AcpHarness.question(call), !parts.isEmpty {
             let id = unique("question:" + toolID)
             questions[id] = Asked(request: request, tool: toolID, parts: parts.count, number: asking)
-            emit(.question(id: id, ChatQuestion(parts: parts)))
+            emit(.question(id: id, ChatQuestion(parts: parts, asker: unsure ? .unknown : nil)))
             return
         }
         // A choice of a kind the app does not know may allow anything: it is not offered.
@@ -2305,13 +2321,23 @@ actor AcpEngine: ChatEngine {
         }
         let reason = Acp.text(call["content"])
         let within = known.map { Self.within($0, call) } ?? false
-        let approval = ChatApproval(tool: toolID, kind: within ? .other : known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
+        var approval = ChatApproval(tool: toolID, kind: within ? .other : known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
                                     summary: summary(known, call: call), detail: detail(known) ?? given(known, call, reason),
                                     options: ChatApprovalChoice.options(choices), choices: choices)
+        if unsure { approval.asker = .unknown }
         let id = unique("approval:" + toolID)
         let vague = Self.said(within ? .execute : approval.kind, input: known?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) == nil
         approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking, vague: vague, call: call)
         emit(.approval(id: id, approval))
+    }
+
+    /// Whether a question that names a step of the main conversation's is about one of a subagent's with the same name: that step is over, or
+    /// the question says another tool, or another input.
+    private static func another(_ known: Tool, _ call: AcpJSON) -> Bool {
+        if known.done { return true }
+        if let name = AcpHarness.toolName(call), name != known.name { return true }
+        guard case .object(let wanted)? = call["rawInput"], case .object(let does)? = known.input, !does.isEmpty else { return false }
+        return !wanted.allSatisfy { $0.value == .null || does[$0.key] == $0.value }
     }
 
     /// Requests the app knows and does not take: the protocol's for a client's files and terminals, which it says it has
@@ -2457,6 +2483,7 @@ actor AcpEngine: ChatEngine {
         turns += 1
         let id = "\(tag)-turn-\(turns)"
         turn = id
+        turnBegan = Date()
         failedRequests = 0
         crewTold = nil
         crew.begin()

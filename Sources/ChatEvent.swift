@@ -296,6 +296,14 @@ struct ChatTodo: Equatable, Sendable {
     var status: Status
 }
 
+/// Which agent asks, where the call that a question stands under doesn't tell.
+enum ChatAsker: Equatable, Sendable {
+    /// By its id in the chat's list (`ChatAgent`).
+    case agent(String)
+    /// One of the agents, and it isn't sure which.
+    case unknown
+}
+
 /// The program asks whether it may do something.
 struct ChatApproval: Equatable, Sendable {
     enum Option: String, Equatable, Sendable {
@@ -341,6 +349,7 @@ struct ChatApproval: Equatable, Sendable {
     var runs = false
     /// It does nothing but set agents to work, whose own calls are asked about as any other: a workflow of Claude Code's.
     var starts = false
+    var asker: ChatAsker?
 
     var pending: Bool { resolution == nil }
 }
@@ -370,6 +379,7 @@ struct ChatQuestion: Equatable, Sendable {
     }
     var parts: [Part]
     var resolution: Resolution?
+    var asker: ChatAsker?
 
     var pending: Bool { resolution == nil }
 }

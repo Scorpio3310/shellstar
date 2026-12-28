@@ -278,7 +278,7 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
-    /// What a scroll goes past, or can't read, is said: several screens in one go, a dialog in front.
+    /// What a scroll goes past, or can't read, is said: several screens in one go, a dialog in front, a frame of another site.
     static func scrollGaps(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
         defer { bench.end() }
@@ -302,6 +302,14 @@ extension Tests {
         _ = await bench.send(.click, BrowserArguments(ref: "Not now"))
         reply = await bench.send(.scroll, BrowserArguments(to: "top"))
         check(scrollNumbers(reply.text).sorted() == Array(1 ... 40) && !reply.text.contains("A dialog, "), "With it closed the page is read: \(scrollNumbers(reply.text).count) \(reply.text.prefix(300))")
+
+        // A frame that can't be read.
+        bench.server.put("/foreign", title: "Foreign", "<p>Foreign words</p>")
+        bench.server.put("/holds", title: "Holds", scrollStyle + "<h1>Holds</h1>" + (1 ... 20).map(paragraph).joined() + "<iframe sandbox src=/foreign width=500 height=200></iframe><iframe sandbox src=/foreign?tiny width=1 height=1></iframe>" + (21 ... 30).map(paragraph).joined())
+        await bench.open("/holds")
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        let came = reply.text.components(separatedBy: "Came into view:").last ?? ""
+        check(came.components(separatedBy: "/foreign: not readable]").count == 2 && !came.contains("tiny") && scrollNumbers(came) == Array(1 ... 30), "A frame of another site is named where it comes into view, once: \(came.components(separatedBy: "\n").filter { $0.contains("[frame") })")
     }
 
     /// The ceilings of what one reading brings hold for text made to break them, and no line of a page passes for one of the app's.

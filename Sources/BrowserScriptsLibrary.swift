@@ -1641,8 +1641,15 @@ extension PageScripts {
             if (style.overflowY !== 'visible') clip = { dy: clip.dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) };
           }
           if (tag === 'iframe' || tag === 'frame') {
-            const doc = shows(el, style) && frameDoc(el);
+            const there = shows(el, style), doc = there && frameDoc(el);
             flush();
+            // One of another site can't be read: said once, where it comes into view.
+            if (there && !doc && !dark && !probing && !a.peek && !more && !offered.has(el)) {
+              const r = el.getBoundingClientRect(), words = '[frame ' + cut(el.src || attr(el, 'src') || 'about:blank', LINE) + ': not readable]';
+              if (r.width >= 40 && Math.min(r.bottom + clip.dy, clip.bottom) - Math.max(r.top + clip.dy, clip.top) >= 20) {
+                if (size + words.length > limit) more = true; else { offered.add(el); out.push(words); size += words.length + 1; }
+              }
+            }
             if (doc) {
               const inner = framed(el);
               if (inner && !dark) offer(el, inner, clip);

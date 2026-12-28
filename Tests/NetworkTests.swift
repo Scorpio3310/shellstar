@@ -38,6 +38,17 @@ extension Tests {
               "What a chat's connections come to: hosts off the Mac, bytes, the blocked, the local model apart, and the direct")
         check(NetFlow.local("127.0.0.1:8000") && NetFlow.local("localhost") && NetFlow.local("[::1]:8000") && !NetFlow.local("example.com"),
               "Loopback is local")
+        // A chat with thousands: the oldest go together, and the rest is found by its id.
+        let busy = UUID(), most = NetworkHub.limit + NetworkHub.spare
+        func many(_ ids: some Sequence<Int>, sent: Int64 = 1) { for id in ids { var made = flow(Int64(id), "a.example", .command("curl"), sent: sent, received: 1); made.chat = busy; hub.record(made) } }
+        many(1 ... most)
+        let whole = hub.flows[busy]?.count == most && hub.dropped[busy] == nil
+        many([most + 1])
+        check(whole && hub.flows[busy]?.count == NetworkHub.limit && hub.dropped[busy] == NetworkHub.spare + 1 && hub.flows[busy]?.first?.id == Int64(NetworkHub.spare + 2), "Past the limit and what is spare the oldest go at once: \(hub.flows[busy]?.count ?? 0), \(hub.dropped[busy] ?? 0)")
+        many([most, NetworkHub.spare + 2, most + 2], sent: 7)
+        check(hub.flows[busy]?.count == NetworkHub.limit + 1 && [most, NetworkHub.spare + 2, most + 2].allSatisfy { hub.known(busy, Int64($0))?.sent == 7 } && hub.known(busy, 1) == nil && hub.flows[busy]?.map(\.id) == (hub.flows[busy]?.map(\.id).sorted() ?? []),
+              "and news of one that is there changes that one")
+        hub.forget(busy)
         // Tried, and nobody there: not reached, until something answers.
         let lost = UUID()
         func tried(_ id: Int64, _ host: String, _ outcome: NetOutcome, received: Int64 = 0) { var made = flow(id, host, .command("curl"), sent: 0, received: received, outcome: outcome); made.chat = lost; hub.record(made) }

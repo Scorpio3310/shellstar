@@ -205,7 +205,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 /// The window's chats' connections, as the app sees them while the chats run, and whether each chat's network is
 /// blocked. The history on disk is kept apart from this (`NetworkHistory`).
 @MainActor @Observable final class NetworkHub {
-    /// Each running chat's latest connections, the oldest first, at most `limit`.
+    /// Each running chat's latest connections, the oldest first: `limit`, and at most `spare` more.
     private(set) var flows: [UUID: [NetFlow]] = [:]
     /// How many were let go per chat, past the limit.
     private(set) var dropped: [UUID: Int] = [:]
@@ -358,26 +358,32 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     }
     @ObservationIgnored private var index: [UUID: [Int64: Int]] = [:]
     static let limit = 2_000
+    /// So many more come before the oldest go, together: the index is made anew each time some do.
+    static let spare = 200
 
+    /// A connection as the hub has it.
+    func known(_ chat: UUID, _ id: Int64) -> NetFlow? {
+        guard let at = index[chat]?[id], let list = flows[chat], at < list.count, list[at].id == id else { return nil }
+        return list[at]
+    }
     /// A new connection, or news of one already known by its id. Returns the connection as the hub keeps it, with what the chat's tool calls say it was for.
     @discardableResult func record(_ flow: NetFlow) -> NetFlow {
         // What it was for, as the chat's tool calls tell it.
         let flow = Self.label(flow, calls: toolCalls[flow.chat] ?? [])
-        var list = flows[flow.chat] ?? []
-        if let at = index[flow.chat]?[flow.id], at < list.count, list[at].id == flow.id {
-            list[at] = flow
-        } else {
-            list.append(flow)
-            if list.count > Self.limit {
-                let extra = list.count - Self.limit
-                list.removeFirst(extra)
-                dropped[flow.chat, default: 0] += extra
-                index[flow.chat] = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
-            } else {
-                index[flow.chat, default: [:]][flow.id] = list.count - 1
-            }
+        // In place: a copy of the whole list for each piece of news is what a busy chat would cost.
+        if let at = index[flow.chat]?[flow.id], known(flow.chat, flow.id) != nil {
+            flows[flow.chat]?[at] = flow
+            return flow
         }
-        flows[flow.chat] = list
+        flows[flow.chat, default: []].append(flow)
+        let count = flows[flow.chat]?.count ?? 0
+        guard count > Self.limit + Self.spare else {
+            index[flow.chat, default: [:]][flow.id] = count - 1
+            return flow
+        }
+        flows[flow.chat]?.removeFirst(count - Self.limit)
+        dropped[flow.chat, default: 0] += count - Self.limit
+        index[flow.chat] = Dictionary(uniqueKeysWithValues: (flows[flow.chat] ?? []).enumerated().map { ($1.id, $0) })
         return flow
     }
 

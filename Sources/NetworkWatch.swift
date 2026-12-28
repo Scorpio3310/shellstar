@@ -254,7 +254,7 @@ extension NetworkHub {
     /// have named it better; then the labeller has its say, and the history gets it.
     func watched(_ flow: NetFlow) {
         var flow = flow
-        let known = flows[flow.chat]?.last(where: { $0.id == flow.id })
+        let known = known(flow.chat, flow.id)
         if let known {
             flow.cause = known.cause
             flow.detail = known.detail
@@ -283,7 +283,7 @@ extension NetworkHub {
     /// Names a connection's cause from what an outside labeller learnt later, such as the tool call that made it.
     /// The history keeps the new cause; `detail` is shown while the chat runs and never written to disk.
     func relabel(_ chat: UUID, _ id: Int64, cause: NetCause, detail: String? = nil) {
-        guard var flow = flows[chat]?.last(where: { $0.id == id }) else { return }
+        guard var flow = known(chat, id) else { return }
         flow.cause = cause
         if let detail { flow.detail = detail }
         let kept = record(flow)

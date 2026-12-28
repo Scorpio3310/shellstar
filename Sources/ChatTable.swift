@@ -207,8 +207,9 @@ struct ChatTableColumns: Equatable {
             }
         } else {
             let aim = Self.shares(needs, room: now), fits = all <= now
-            // With every cell on a single line nothing moves but the frame's edge.
-            if fits || !held && zip(widths, aim).contains(where: { abs($0 - $1) >= Self.step }) { widths = aim }
+            // With every cell on a single line already nothing moves but the frame's edge. A line that would go from two to one takes all
+            // the rows after it along: not under the eyes of somebody who reads there.
+            if zip(widths, needs).allSatisfy({ $0 >= $1.whole }) || !held && (fits || zip(widths, aim).contains(where: { abs($0 - $1) >= Self.step })) { widths = aim }
             full = !fits
         }
         return widths != before
@@ -496,8 +497,8 @@ final class ChatTableTextView: ChatProseTextView {
             }
             for column in needs.indices { needs[column].least = lines.reduce(0) { max($0, $1.least?[column] ?? 0) } }
         }
-        // The reader looks at the middle of it, scrolled up from the end: there no line may move.
-        let held = window != nil && visibleRect.minY > 1 && !visibleRect.isEmpty && away()
+        // The reader has scrolled up from the end and sees some of it: there no line may move.
+        let held = window != nil && !visibleRect.isEmpty && away()
         let other = columns.fit(needs, room: inner, live: table.live, rows: table.rows.count, held: held) || beside != side
         if other { shifted += 1; stale = 0 }
         side = beside

@@ -16,6 +16,7 @@ extension Tests {
         chatTableInOtherRoom()
         chatTableSpoken()
         chatTableOdd()
+        chatTableHeld()
         try await chatTableInColumn()
     }
 
@@ -352,6 +353,65 @@ extension Tests {
             if view.string == ChatTable.string(header, rows), size.height > 20, size.width <= 366 { steps += 1 } else { check(false, "At \(whole[..<end].suffix(12)): \(view.string)") }
         }
         check(steps > 40, "Letter by letter it is always the table so far: \(steps)")
+    }
+
+    // MARK: Found by the tester of 1.0.4
+
+    private final class Page: NSView { override var isFlipped: Bool { true } }
+
+    /// Somebody reads in a long table while it is written: no row moves under their eyes, also not at the moment it is finished. While it
+    /// comes its columns grow in steps, which can leave a remark on two lines that fits on one. (Set right at the end, rows 48 to 62 were
+    /// 58 to 75.)
+    @MainActor private static func chatTableHeld() {
+        var moved: [String] = [], met = 0, few = 0
+        let rows = (1 ... 60).map { at in
+            ["\(at)", "Person \(at)", ["Koper", "Ljubljana", "Maribor"][at % 3], "\(at * 137 % 9 + 1),\(100 + at * 7).82",
+             ["`ref-00\(10 + at)`", "", "paid", "a remark that takes a little more room than the others do"][at % 4]]
+        }
+        for room in stride(from: CGFloat(560), through: 760, by: 10) {
+            for reads in [CGFloat(900), 0, nil] {
+                let outer = NSScrollView(frame: NSRect(x: 0, y: 0, width: room, height: 500)), page = Page(frame: outer.bounds), inner = ChatTableScroll(), view = inner.text
+                let window = NSWindow(contentRect: outer.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = outer
+                outer.documentView = page
+                page.addSubview(inner)
+                view.away = { reads != nil }
+                func show(_ count: Int, live: Bool) {
+                    view.show(ChatTableText.Content(header: ["#", "Name", "Town", "Sum", "Remark"], rows: Array(rows.prefix(count)), live: live))
+                    let size = inner.fit(room)
+                    inner.frame = NSRect(origin: .zero, size: size)
+                    page.setFrameSize(NSSize(width: room, height: size.height))
+                    inner.layoutSubtreeIfNeeded()
+                }
+                for count in 1 ... 60 {
+                    show(count, live: true)
+                    if count == 45, let reads { page.scroll(NSPoint(x: 0, y: reads)) }
+                }
+                let before = view.tops, widths = view.columns.widths
+                show(60, live: false)
+                if let reads {
+                    if before != view.tops { moved.append("\(Int(room)) points, from \(Int(reads)): \(widths) to \(view.columns.widths), row 30 from \(before[30]) to \(view.tops[30])") }
+                    if view.columns.widths != widths { few += 1 }
+                } else if before != view.tops {
+                    met += 1
+                }
+                window.contentView = nil
+                window.close()
+            }
+        }
+        check(met > 0, "At the chat's end the rows do move as the table ends, in some of the widths: \(met)")
+        check(moved.isEmpty, "They stay where they are for one who reads there: \(moved.count) \(moved.prefix(2))")
+        check(few > 0, "Where no row moves by it, the frame still ends with the words: \(few)")
+        // Nobody reads there: it is set right, once.
+        var columns = ChatTableColumns()
+        typealias Need = ChatTableColumns.Need
+        let needs = [Need(whole: 30, least: 30), Need(whole: 200, least: 60), Need(whole: 370, least: 60)]
+        for rows in 1 ... 4 { _ = columns.fit(needs, room: 608, live: true, rows: rows, held: false) }
+        var held = columns, free = columns
+        _ = held.fit(needs, room: 608, live: false, rows: 4, held: true)
+        _ = free.fit(needs, room: 608, live: false, rows: 4, held: false)
+        check(held.widths == columns.widths && free.widths == [30, 200, 370], "At the chat's end it is set right: \(columns.widths), held \(held.widths), free \(free.widths)")
     }
 
     // MARK: In the column

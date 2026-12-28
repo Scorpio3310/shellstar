@@ -357,6 +357,7 @@ extension Tests {
         chatClaudeCrew()
         try await chatClaudeCrewLulls()
         try await chatClaudeCrewEnds()
+        try await chatClaudeCrewWaited()
         try await chatClaudeOwnLines()
         try chatClaudeRecordedUnanswered()
         chatClaudeNewConversation()
@@ -736,6 +737,30 @@ extension Tests {
         let typed = #","promptSource":"typed""#
         check(title(record("1", killed, system)) == nil && title(record("1", killed, "")) == nil && title(record("1", "Look at both", typed)) == "Look at both" && title(record("1", "<div> is empty", typed)) == "<div> is empty"
               && title(record("1", "<cross-session-message from=\\\"b\\\">Hi</cross-session-message>", "")) == nil && title(record("1", "Hi", #","origin":{"kind":"peer"}"#)) == nil && title(record("1", "Look at both", #","promptSource":"typed","origin":{"kind":"human"}"#)) == "Look at both", "Nor is such a line a conversation's title")
+    }
+
+    /// An agent that the reply waits for has a Stop too, which ends it. One that works on all the same is told of.
+    static func chatClaudeCrewWaited() async throws {
+        let waited = [Played.begins, Played.call("one", "Agent", #"{"description":"Look at the cart"}"#), Played.begun("a", by: "one")]
+        func told(_ claude: Played) -> [String] { claude.wrote.filter { $0["request"]?["subtype"]?.string == "stop_task" }.compactMap { $0["request"]?["task_id"]?.string } }
+        func notes(_ log: RecordedLog) -> [String] { log.chat.turns.flatMap(\.items).compactMap { if case .notice(let note) = $0.content { note.text } else { nil } } }
+        var (claude, engine, log) = try await played(waited)
+        check(log.chat.agents.all.map(\.stops) == [true] && log.chat.agents.all.allSatisfy(\.live), "An agent that the reply waits for has a Stop: \(log.chat.agents.all)")
+        let stop = Task { [engine] in await engine.end(command: "a") }
+        await log.settle()
+        claude.say(Played.ended("a", "killed"), Played.answer("one", "The agent was stopped.", failed: true))
+        let ended = await stop.value
+        await log.settle()
+        check(told(claude) == ["a"] && ended && notes(log).isEmpty && log.chat.agents.all.map(\.state) == [.stopped] && log.chat.openTurn != nil,
+              "Its Stop ends it, and the turn goes on: \(told(claude)) \(ended) \(notes(log)) \(log.chat.agents.all.map(\.state))")
+        await engine.stop()
+
+        (claude, engine, log) = try await played(waited, grace: .milliseconds(80))
+        let still = await engine.end(command: "a")
+        await log.settle()
+        check(told(claude) == ["a"] && !still && notes(log) == ["Claude Code did not stop this agent, and it still works: Look at the cart. Stop ends all of them."] && log.chat.agents.all.allSatisfy(\.live),
+              "One that goes on all the same is told of: \(told(claude)) \(still) \(notes(log))")
+        await engine.stop()
     }
 
     /// Every way a turn with agents could stay open for ever, or end while they work.

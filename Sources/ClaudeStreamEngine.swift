@@ -369,12 +369,17 @@ actor ClaudeStreamEngine: ChatEngine {
         }
     }
 
-    /// Stop beside a subagent or a workflow that works on: that one alone ends (`stop_task`), and the turn goes on without it.
+    /// Stop beside a subagent or a workflow: that one alone ends (`stop_task`), and the turn goes on without it. One that works on all the
+    /// same is told of.
     func end(command id: String) async -> Bool {
-        // By the agent's own name too, as the chat's list has it.
-        guard let task = crew.task(of: id) ?? (crew.all.contains(id) ? id : nil) else { return true }
+        guard let task = crew.atWork(id) else { return true }
         _ = try? await request(.other("stop_task", ["task_id": .string(task)]))
-        return !crew.all.contains(task)
+        let clock = ContinuousClock(), limit = clock.now + min(grace, .seconds(5))
+        while running, crew.atWork(task) != nil, clock.now < limit { try? await Task.sleep(for: .milliseconds(20)) }
+        guard running, crew.atWork(task) != nil, !interrupted else { return true }
+        let what = ChatAgentWords.brief(crew.agents[task].map { $0.task.isEmpty ? calls[$0.call]?.title ?? "" : $0.task } ?? "")
+        say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not stop this agent, and it still works: \(what). Stop ends all of them.")))
+        return false
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {

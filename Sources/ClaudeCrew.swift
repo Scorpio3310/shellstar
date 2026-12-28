@@ -170,6 +170,11 @@ struct ClaudeCrew: Sendable {
     func works(_ call: String) -> Bool { task(of: call) != nil }
     /// Claude Code's name for what the call began, while it works on.
     func task(of call: String) -> String? { live.first { tasks[$0]?.call == call } }
+    /// Claude Code's name for an agent that is at work, by that name or by the call that began it: also for one that the reply waits for.
+    func atWork(_ id: String) -> String? {
+        if let task = task(of: id) { return task }
+        return live.contains(id) || agents[id]?.live == true ? id : agents.first { $0.value.live && $0.value.call == id }?.key
+    }
     /// The call that set the agent to work, itself or its workflow.
     func call(of agent: String) -> String? {
         if let task = tasks[agent] { return task.call }

@@ -556,13 +556,15 @@ extension Tests {
         var command = OutsideCommand(line: "cd ../lib && npm run dev", said: 0, began: Date(timeIntervalSinceNow: -90), from: (0, Date(timeIntervalSinceNow: -90)), ended: Date())
         command.places = OutsidePlaces(named: [place + "/lib", place + "/notes/plan.txt"])
         let changes = command.changes([place + "/lib/three.txt", place + "/notes/plan.txt"].map { OutsideEvents.Event(path: $0, flags: kFSEventStreamEventFlagItemModified, id: 1) }, OutsideRules(project: place + "/shop")) { _ in false }.files
+        command.places.written = [place + "/notes/plan.txt"]
+        let written = command.changes([OutsideEvents.Event(path: place + "/notes/plan.txt", flags: kFSEventStreamEventFlagItemModified, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }.files
         // Nobody looked there before the command, as in Documents or in a very large folder: then the file's own time alone tells.
         command.began = Date()
         let older = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemModified, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }.files
         let renamed = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemRenamed, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }.files
         check(older.isEmpty && renamed.isEmpty, "A file that changed last before the command is none of its changes, whatever macOS tells of it: \(older.map(\.path))")
-        check(changes.map(\.path) == [place + "/lib/three.txt", place + "/notes/plan.txt"] && changes.map(\.sure) == [false, true],
-              "In the folder of a command that ran longer than a minute, a change may be anybody's, and a file that it names itself is still the chat's: \(changes.map(\.sure))")
+        check(changes.map(\.path) == [place + "/lib/three.txt", place + "/notes/plan.txt"] && changes.map(\.sure) == [false, false] && written.map(\.sure) == [true],
+              "In the folder of a command that ran longer than a minute, and in a file that it only names, a change may be anybody's; what it writes by its own words is still the chat's: \(changes.map(\.sure)), \(written.map(\.sure))")
     }
 
     // MARK: Disks on the network

@@ -245,7 +245,9 @@ struct OutsideCommand: Sendable {
         var answer = Answer()
         func add(_ path: String, _ kind: UndoFile.Kind, old: String? = nil, sure: Bool = true) {
             guard let way = places.way(to: path) else { return }
-            let known = switch way { case .file: true; case .folder: !lasts; case .script: false }
+            // In a file that it only names, as a server does its settings, the person may be at work meanwhile. What it writes or takes away by
+            // its own words is its work.
+            let known = switch way { case .file: !lasts || OutsidePlaces.has(path, in: places.written) || OutsidePlaces.has(path, in: places.taken); case .folder: !lasts; case .script: false }
             answer.files.append(UndoOutside(path: path, old: old, kind: kind, sure: sure && known && !shared(path)))
         }
         // What lies there now, and the folders that got another name meanwhile: of the files in those macOS says nothing.

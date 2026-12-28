@@ -100,11 +100,12 @@ struct ChatSlashMenu: Equatable {
     }
     /// Whether what is typed is the command's whole name, or another name of it.
     func names(_ command: ChatCommand) -> Bool { Self.match(command, query.lowercased()).map { $0.score < 0 } == true }
-    /// A plugin's command is called by what follows the plugin's name too: "deploy" of "cloud:deploy".
+    /// A plugin's command is called by what follows the plugin's name too, and one in a folder by what follows that: "deploy" of
+    /// "cloud:deploy", "commit" of "git/commit".
     static func begins(_ command: ChatCommand, _ word: String) -> Bool {
         ([command.name] + command.aliases).contains { name in
             let name = name.lowercased()
-            return name.hasPrefix(word) || name.lastIndex(of: ":").map { name[name.index(after: $0)...].hasPrefix(word) } == true
+            return name.hasPrefix(word) || name.indices.contains { (name[$0] == ":" || name[$0] == "/" && KeptRule.inner.holds) && name[name.index(after: $0)...].hasPrefix(word) }
         }
     }
 

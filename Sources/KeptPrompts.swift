@@ -53,6 +53,8 @@ enum KeptRule: String {
     case asks
     /// Nothing goes to the Trash through a folder that is a link.
     case away
+    /// Return takes a command in a folder by the name it has there.
+    case inner
     #if TESTING
     private static let without = ProcessInfo.processInfo.environment["SHELLSTAR_TEST_WITHOUT"]
     var holds: Bool { Self.without != rawValue }

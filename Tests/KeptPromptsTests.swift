@@ -170,11 +170,11 @@ extension Tests {
             }
         }
         // What Return takes by itself.
-        let wide = theirs + ours + [ChatCommand(name: "team-onboarding", description: "", kind: .prompt), ChatCommand(name: "cloud:deploy", description: "", kind: .skill)]
+        let wide = theirs + ours + [ChatCommand(name: "team-onboarding", description: "", kind: .prompt), ChatCommand(name: "cloud:deploy", description: "", kind: .skill), ChatCommand(name: "git/tidy", description: "", kind: .prompt), ChatCommand(name: "work:git/ship-it", description: "", kind: .prompt)]
         func first(_ word: String) -> String? { let menu = ChatSlashMenu(commands: wide, query: word); return menu.first.map { menu.rows[$0].command.name } }
-        let sure = [("compact", "compact"), ("comp", "compact"), ("COMP", "compact"), ("reset", "clear"), ("team", "team-onboarding"), ("deploy", "cloud:deploy"), ("cloud", "cloud:deploy"), ("check", "check-diff"), ("", "release")]
+        let sure = [("compact", "compact"), ("comp", "compact"), ("COMP", "compact"), ("reset", "clear"), ("team", "team-onboarding"), ("deploy", "cloud:deploy"), ("cloud", "cloud:deploy"), ("check", "check-diff"), ("", "release"), ("tidy", "git/tidy"), ("git/t", "git/tidy"), ("ship", "work:git/ship-it"), ("git/s", "work:git/ship-it")]
         check(sure.allSatisfy { first($0.0) == $0.1 }, "What begins a name, or another name of it, chooses its command: \(sure.map { first($0.0) ?? "-" })")
-        for word in ["big", "onboarding", "cmpct", "eploy", "ompact"] {
+        for word in ["big", "onboarding", "cmpct", "eploy", "ompact", "idy", "it/tidy"] {
             check(first(word) == nil && !ChatSlashMenu(commands: wide, query: word).rows.isEmpty, "/\(word) is no command's name, so that none is chosen of those that have its letters: \(first(word) ?? "-")")
         }
         check(che.first?.command.name == "check-diff" && che.contains { $0.command.name == "cheer" }, "At the same match a prompt goes before a command: \(che.map(\.command.name))")

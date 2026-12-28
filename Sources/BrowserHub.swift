@@ -2142,7 +2142,10 @@ struct BrowserDoing: Sendable, Equatable {
     /// What came into view, read from where the last screen ended: a page that went further goes back first, and shows itself.
     private func look(_ tab: Record, _ look: PageLook) async throws -> PageViewed {
         let page = tab.page
-        for _ in 0 ..< 4 {
+        // One that snaps to its sections goes on again from most of a screen: from less, it goes to the one between.
+        for back in [0.85, 0.6, 0.35, 0.15] {
+            var look = look
+            look.back = back
             let came = try await read(tab, look)
             if came.far != true { return came }
             await page.settle(timeout: Self.short)
@@ -2200,28 +2203,42 @@ struct BrowserDoing: Sendable, Equatable {
         if has(first.lines) { return try await over(.found) }
         if wanted == nil, first.more { return try await over(.full) }
         if !before.wheel { await page.point(at: CGPoint(x: before.x, y: before.y)) }
-        while true {
-            // Before each screen, as before a click: the person may have clicked in the page, or taken it over.
-            guard await Turn.pass() else { throw Turn.current?.stop ?? CancellationError() }
-            try Task.checkCancellation()
-            guard isOpen(tab) else { throw Stop(.failed, "The chat's browser closed while it scrolled.") }
-            let begun = clock.now, was = went.place
-            went.place = try await shift(was, by: delta, page)
-            await page.settle(timeout: Self.long)
+        var stood = false
+        /// Reads what is in view now, after a move from `was`. Gives the end of the scroll if this is it.
+        func see(_ was: PageScroller) async throws -> Went? {
             var next = wanted == nil ? PageLook(limit: Self.room(went.lines), empty: went.lines.isEmpty, across: across) : search
             next.from = at
             let came = try await look(tab, next)
             at = came.at ?? at
             if came.far == true { went.passed = true }
             went.place = (try? await page.scrolled()) ?? went.place
-            let moved = abs(went.place.top - was.top) >= 1 || abs(went.place.left - was.left) >= 1
-            if moved { went.screens += 1 }
+            if abs(went.place.top - was.top) >= 1 || abs(went.place.left - was.left) >= 1 { went.screens += 1 }
             if wanted == nil { went.lines += came.lines }
             if has(came.lines) { return try await over(.found) }
             if wanted == nil, came.more || Self.room(went.lines) <= 1 { return try await over(.full) }
+            return nil
+        }
+        while true {
+            // Before each screen, as before a click: the person may have clicked in the page, or taken it over.
+            guard await Turn.pass() else { throw Turn.current?.stop ?? CancellationError() }
+            try Task.checkCancellation()
+            guard isOpen(tab) else { throw Stop(.failed, "The chat's browser closed while it scrolled.") }
+            let begun = clock.now
+            // A page that snaps to its sections goes on a little after it was read: that is read too, before it goes further.
+            if went.screens > 0, let last = at, let now = try? await page.scrolled(), abs((across ? now.left : now.top) - last) > 2 {
+                went.place = now
+                if let end = try await see(now) { return end }
+            }
+            let was = went.place, screens = went.screens
+            went.place = try await shift(was, by: delta, page)
+            await page.settle(timeout: Self.long)
+            if let end = try await see(was) { return end }
             // What the end began to load may still make it longer.
             if !went.place.more(way) { return try await over(page.loading || page.restless ? .loading : .end) }
-            if !moved { return try await over(.stuck) }
+            // It may have grown just then, with nothing to scroll a moment before, or keep the wheel to itself: once more, by script.
+            let moved = went.screens > screens
+            if !moved, stood { return try await over(.stuck) }
+            stood = !moved
             if clock.now >= deadline { return try await over(.late) }
             let left = Self.eachScreen - (clock.now - begun)
             if left > .zero { try await Task.sleep(for: left) }

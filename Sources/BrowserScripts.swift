@@ -229,6 +229,8 @@ struct PageLook: Sendable, Equatable {
     var empty = true
     /// Where the scroll was when it was read last. Further than a screen from it the page goes back first.
     var from: Double?
+    /// How far from there it is then, in screens.
+    var back = 0.85
     var across = false
     /// Lines the agent has already, from the page's list.
     var known: [String] = []
@@ -447,7 +449,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     /// The text that came into view and was in no reply yet.
     static func viewed(_ tab: BrowserTab, _ look: PageLook) async throws -> PageViewed {
-        try await call(evaluator(tab), "viewed", Arguments(limit: look.limit, from: look.from, across: look.across, empty: look.empty, known: look.known,
+        try await call(evaluator(tab), "viewed", Arguments(limit: look.limit, from: look.from, back: look.back, across: look.across, empty: look.empty, known: look.known,
                                                            peek: look.peek, glimpse: look.glimpse, forget: look.forget), as: PageViewed.self)
     }
     /// Whether the page is wider than its screen, and what makes it so.
@@ -556,6 +558,7 @@ struct PageTarget: Codable, Sendable, Equatable {
         var find: String? = nil
         /// `viewed`: see `PageLook`.
         var from: Double? = nil
+        var back: Double? = nil
         var across: Bool? = nil
         var empty: Bool? = nil
         var known: [String]? = nil

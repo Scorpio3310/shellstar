@@ -1422,15 +1422,11 @@ extension PageScripts {
         const had = new Set(a.known || []);
         const mover = scrolling && live(scrolling) ? scrolling : document.scrollingElement || document.documentElement, now = held(false);
         const at = a.across ? now.left : now.top, screen = a.across ? now.width : now.height;
-        if (typeof a.from === 'number' && Math.abs(at - a.from) > screen) {
-          mover.scrollTo({ [a.across ? 'left' : 'top']: a.from + Math.sign(at - a.from) * screen * 0.85, behavior: 'instant' });
-          return { lines: [], more: false, at: a.from, far: true };
-        }
         const limit = Math.max(1, (a.limit | 0) || 6000), out = [], boxes = [];
-        let size = 0, more = false, hid = false, run = '', nodes = [];
+        let size = 0, more = false, hid = false, run = '', nodes = [], probing = false, unread = false;
         // A part in view that scrolls by itself, and has more than is in view of it.
         const offer = (el, inner, clip) => {
-          if (a.peek || boxes.length > 2 || offered.has(el) || inner.clientHeight < 60 || inner.scrollHeight - inner.clientHeight < 40) return;
+          if (probing || a.peek || boxes.length > 2 || offered.has(el) || inner.clientHeight < 60 || inner.scrollHeight - inner.clientHeight < 40) return;
           const r = el.getBoundingClientRect(), above = inner.scrollTop > 2, below = inner.scrollTop + inner.clientHeight < inner.scrollHeight - 2;
           if (Math.min(r.bottom + clip.dy, clip.bottom) - Math.max(r.top + clip.dy, clip.top) < 20 || r.width < 40 || !shows(el)) return;
           offered.add(el);
@@ -1468,6 +1464,11 @@ extension PageScripts {
           return Math.max(1, code >= 0xd800 && code < 0xdc00 ? room - 3 : room - 2);
         };
         const flush = () => {
+          if (probing) {
+            unread = unread || nodes.some(p => !p.blank && given.get(p.node) !== p.node.data && seen(p));
+            run = ''; nodes = [];
+            return;
+          }
           const mine = nodes, text = tidy(run, false), first = mine.find(p => !p.blank);
           run = ''; nodes = [];
           if (more || !text || !first || !a.peek && mine.every(p => p.blank || given.get(p.node) === p.node.data) || !mine.some(p => !p.blank && seen(p))) return;
@@ -1505,7 +1506,7 @@ extension PageScripts {
             if (c.invisible) return;
             const { pre } = c;
             // What can't be seen did not come into view.
-            if (node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.style, c.shifted))) { hid = true; return; }
+            if (node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.style, c.shifted))) { hid = hid || !probing; return; }
             run += pre ? node.data.replace(/\r\n?|\n/g, BREAK) : node.data;
             nodes.push({ node, clip, pre, blank: !node.data.trim() });
             return;
@@ -1550,7 +1551,20 @@ extension PageScripts {
         const box = now.own && !isPage(mover) ? mover.getBoundingClientRect() : { top: 0, bottom: viewOf(mover).innerHeight };
         // It is read by scrolling in it, and needs no word.
         if (now.own && !a.peek) offered.add(isPage(mover) ? hostFrame(mover.ownerDocument) : mover);
-        visit(now.own ? mover : topModal() || document.body || document.documentElement, { dy: 0, top: box.top, bottom: box.bottom }, {});
+        const root = now.own ? mover : topModal() || document.body || document.documentElement;
+        // Further than a screen from the last place read: back, if a text that nobody was given lies between the two. A page that snaps to
+        // its sections may leave a strip that no scrolling shows.
+        if (typeof a.from === 'number' && Math.abs(at - a.from) > screen + 2) {
+          const by = at - a.from;
+          probing = true;
+          if (!a.across) { visit(root, by > 0 ? { dy: 0, top: box.top + screen - by, bottom: box.top } : { dy: 0, top: box.top + screen, bottom: box.top - by }, {}); flush(); }
+          probing = false;
+          if (a.across || unread) {
+            mover.scrollTo({ [a.across ? 'left' : 'top']: a.from + Math.sign(by) * screen * (a.back || 0.85), behavior: 'instant' });
+            return { lines: [], more: false, at: a.from, far: true };
+          }
+        }
+        visit(root, { dy: 0, top: box.top, bottom: box.bottom }, {});
         flush();
         const first = hid && !a.peek && !hinted;
         if (first) hinted = true;
@@ -1789,7 +1803,12 @@ extension PageScripts {
       }
       function shift(a) {
         const el = scrolling && live(scrolling) ? scrolling : document.scrollingElement || document.documentElement;
-        el.scrollBy({ left: a.x || 0, top: a.y || 0, behavior: 'instant' });
+        const x = a.x || 0, y = a.y || 0, left = el.scrollLeft, top = el.scrollTop;
+        el.scrollBy({ left: x, top: y, behavior: 'instant' });
+        // One that snaps to its sections may have gone back to where it was: then as far as it goes.
+        if (el.scrollLeft === left && el.scrollTop === top && room(el, x, y)) {
+          el.scrollTo({ left: x > 0 ? el.scrollWidth : x < 0 ? 0 : left, top: y > 0 ? el.scrollHeight : y < 0 ? 0 : top, behavior: 'instant' });
+        }
         return held(false);
       }
 

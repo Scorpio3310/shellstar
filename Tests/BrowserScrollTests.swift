@@ -136,6 +136,26 @@ extension Tests {
         }
     }
 
+    /// A page that snaps to its sections goes further than it was asked to, or back, and has an end all the same.
+    static func scrollSnaps(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        for height in [100, 160] {
+            bench.server.put("/snap", title: "Snap", "<style>html{scroll-snap-type:y mandatory}body{margin:0;font:18px/1.6 -apple-system}section{height:\(height)vh;scroll-snap-align:start;position:relative}section p:last-child{position:absolute;bottom:0}</style>"
+                + (1 ... 8).map { "<section><p>What the keeper of the harbour wrote down that day, on two lines or so and in his own words, which end with number\($0).</p><p>What stands at the foot of it, on two lines or so and in his own words as well, which end with foot\($0).</p></section>" }.joined())
+            await bench.open("/snap")
+            var text = "", all: [Int] = [], feet: [Int] = [], calls = 0, passed = false
+            repeat {
+                text = await bench.send(.scroll, BrowserArguments(to: "end")).text
+                all += scrollNumbers(text)
+                feet += scrollNumbers(text, "foot")
+                passed = passed || text.contains("moved on by itself")
+                calls += 1
+            } while !text.contains("bottom of the page") && !text.contains("at its end") && calls < 6
+            check(all == Array(1 ... 8) && feet == Array(1 ... 8) && calls < 4 && !passed, "Sections of \(height)% of the window are read to the end, without a gap: \(calls) calls, \(all), \(feet), passed \(passed): \(text.prefix(200))")
+        }
+    }
+
     /// What no person sees on the page: a scroll leaves it out and says so once, the page's text and list have it marked.
     static func scrollUnseen(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)

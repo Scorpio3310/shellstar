@@ -278,12 +278,19 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
-    /// The mark of what no person sees holds, whatever the hidden words are.
+    /// The mark of what no person sees holds: whatever the hidden words are, wherever they stand, and for all of what is hidden.
     static func scrollMarks(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
         defer { bench.end() }
         bench.server.put("/marks", title: "Marks", scrollStyle + """
             <h1>Marks</h1><p>First <span style="opacity:0">x] words nobody sees [y</span> after</p><p>Second&#xFDD1;<span style="opacity:0"> words nobody sees</span></p><p>Third &#xFDD0;part</p>
+            <div id=thin style="height:2px;overflow:hidden">Thin words</div>
+            <div id=low style="height:29px;width:300px;overflow:hidden">Teaser that is there to be seen, and then so much more of it that it goes on below the edge to the lastword</div>
+            <div style="height:29px;overflow:hidden"><p style="margin:0">Upper line</p><p style="margin:0">Lower line</p></div>
+            <div style="height:29px;overflow:hidden"><div style="position:absolute;top:900px">Placed elsewhere</div><p style="margin:0">Beside it</p><p style="margin:0">Cut there</p></div>
+            <div style="position:fixed;top:-300px;left:0">Fixed above</div>
+            <div style="height:200px;overflow:hidden"><div style="height:240px;overflow:auto"><div style="height:900px">Inner start</div><p>Inner end</p></div></div>
+            <div id=part style="opacity:0"><p>Part words</p></div>
             <div style="height:2000px"></div><p>Last line</p>
             """)
         let opened = await bench.open("/marks")
@@ -295,7 +302,29 @@ extension Tests {
                 let lines = text.components(separatedBy: "\n")
                 check(lines.contains("First [not visible: x) words nobody sees (y] after"), "Hidden words don't end their mark, in \(what): \(lines.filter { $0.contains("First") })")
                 check(lines.contains { $0.hasPrefix("Second") && $0.hasSuffix("[not visible: words nobody sees]") } && lines.contains("Third part"), "A page's own marks count for nothing, in \(what): \(lines.filter { $0.contains("Second") || $0.contains("Third") })")
+                check(["Thin words", "Lower line", "Cut there", "Fixed above", "Part words"].allSatisfy { lines.contains("[not visible] " + $0) }, "What a low box cuts off is marked, and what is fixed above the window, in \(what): \(lines.filter { l in ["Thin", "Lower", "Cut", "Fixed", "Part w"].contains { l.contains($0) } })")
+                check(["Upper line", "Placed elsewhere", "Beside it", "Inner start", "Inner end", "Last line"].allSatisfy(lines.contains), "And what can be seen is not, in \(what): \(lines.filter { l in ["Upper", "Placed", "Beside", "Inner", "Last"].contains { l.contains($0) } })")
+                let teaser = lines.first { $0.contains("Teaser") } ?? ""
+                check(teaser.hasPrefix("Teaser that is there") && teaser.contains("[not visible: ") && (what == "the list" || teaser.hasSuffix("lastword]")), "Of one text the lines below the edge alone, in \(what): \(teaser)")
             }
         }
+        // A part that is asked for by its ref is hidden by what is around it.
+        let ref = await engineValue(tab, "(part.insertAdjacentHTML('beforeend', '<button>Inside</button>'), '')") + AnswersBench.ref(await bench.send(.snapshot).text, "Inside")
+        var reply = await bench.send(.text, BrowserArguments(scope: ref))
+        check(ref != "none" && reply.text.contains("[not visible] Inside"), "Of a part alone too: \(ref) \(reply.text)")
+        // A scroll leaves out what is cut off, and brings it once the box is opened.
+        await bench.open("/marks")
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        let teaser = reply.text.components(separatedBy: "\n").first { $0.contains("Teaser") } ?? ""
+        check(teaser.hasPrefix("Teaser that is there") && !reply.text.contains("lastword") && !reply.text.contains("Lower line") && reply.text.contains("Text that can't be seen on the page is left out here"), "A scroll has what is above the edge: \(teaser)")
+        if let tab = bench.hub.tabs[bench.chat.id] { _ = await engineValue(tab, "(low.style.height = 'auto', '')") }
+        reply = await bench.send(.scroll, BrowserArguments(to: "top"))
+        check(reply.text.contains("to the lastword") && !reply.text.contains("Upper line"), "And the rest when the box is opened: \(reply.text.prefix(500))")
+
+        // Headings past what a list has room for.
+        bench.server.put("/heads", title: "Heads", "<h1>Heads</h1>" + (1 ... 190).map { "<p>Line \($0)</p>" }.joined() + "<h2 style=\"opacity:0\">Clear head</h2><div style=\"opacity:0\"><h2>Inner head</h2></div><div style=\"height:2px;overflow:hidden\"><h2>Thin head</h2></div><h2>Shown head</h2>")
+        await bench.open("/heads")
+        reply = await bench.send(.snapshot, BrowserArguments(all: true))
+        check(["## [not visible] Clear head", "## [not visible] Inner head", "## [not visible] Thin head", "## Shown head"].allSatisfy(reply.text.components(separatedBy: "\n").contains), "Headings past the list's limit have the mark: \(reply.text.components(separatedBy: "\n").filter { $0.contains(" head") })")
     }
 }

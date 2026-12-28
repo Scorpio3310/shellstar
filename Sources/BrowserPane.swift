@@ -232,6 +232,15 @@ struct SidebarRoom: NSViewRepresentable {
     /// The least width of the detail area: the chat and the pane side by side while the pane is open, else the chat's toolbar.
     static func detail(_ open: Bool) -> CGFloat { open ? BrowserSplit.least : toolbar }
 
+    /// The window's frame for a sidebar that comes in: wider by the sidebar where the window is too narrow for both, and on its screen.
+    /// AppKit would grow it too, but only once the sidebar is halfway in, to the right and past the screen's edge. By then the bar has
+    /// no room, macOS has put the sidebar's own button into its menu, and with it the sidebar goes again.
+    static func grown(_ frame: CGRect, open: Bool, within visible: CGRect) -> CGRect {
+        let margin: CGFloat = HeaderRoom.wide ? 8 : 0
+        guard frame.width < sidebar.least + margin + detail(open) else { return frame }
+        return LauncherLayout.widened(frame, to: frame.width + sidebar.ideal + margin, within: visible)
+    }
+
     /// What a window `width` points wide, its content, does with its sidebar. One that gave way comes back once the window
     /// has room for it at its widest beside the chat and a pane, so that it does not give way again at once; not when the
     /// pane closes in a narrow window, where AppKit would widen the window to bring it back.
@@ -245,6 +254,9 @@ struct SidebarRoom: NSViewRepresentable {
         var room: SidebarRoom?
         private var shown: Bool?
         private var watch: NSObjectProtocol?
+        /// The sidebar in AppKit's split view, which says that it comes in before it takes any room, and long before SwiftUI does.
+        private weak var side: NSSplitViewItem?
+        private var coming: NSKeyValueObservation?
         /// Until when a sidebar just shown is left for the window to grow for it.
         private var growing: ContinuousClock.Instant?
         static let grace = Duration.milliseconds(500)
@@ -260,7 +272,24 @@ struct SidebarRoom: NSViewRepresentable {
             check()
         }
 
+        /// Watches the sidebar of the split view around the content.
+        private func meet() {
+            let split = sequence(first: self as NSView, next: \.superview).first { $0 is NSSplitView } as? NSSplitView
+            guard let item = (split?.delegate as? NSSplitViewController)?.splitViewItems.first, item !== side else { return }
+            side = item
+            coming = item.observe(\.isCollapsed, options: [.old, .new]) { [weak self] _, change in
+                guard change.oldValue == true, change.newValue == false else { return }
+                MainActor.assumeIsolated { self?.grow() }
+            }
+        }
+        private func grow() {
+            guard let room, let window, window.isVisible, !window.styleMask.contains(.fullScreen), let screen = window.screen else { return }
+            let frame = SidebarRoom.grown(window.frame, open: room.open, within: screen.visibleFrame)
+            if frame != window.frame { window.setFrame(frame, display: true) }
+        }
+
         func update(_ room: SidebarRoom) {
+            meet()
             // The sidebar shown by the person, or the pane opened: the window grows for it, as AppKit grows it for a sidebar
             // and `BrowserRoom` for the pane, and is looked at again once it has had the time to.
             let showing = shown == false && room.shown, opening = self.room?.open == false && room.open

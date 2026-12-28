@@ -17,6 +17,7 @@ extension Tests {
         try await headerWindow(temp)
         try await headerParted(temp)
         try await headerLine()
+        try await headerRest(temp)
     }
 
     // MARK: What the capsule says

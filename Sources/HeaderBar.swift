@@ -196,16 +196,21 @@ struct HeaderToolbar: ToolbarContent {
     let review: () -> Void
 
     var body: some ToolbarContent {
-        // Two branches with the same items: turning to the other makes new ones.
-        if again.isMultiple(of: 2) { items } else { items }
+        // Two branches with the same items: turning to the other makes new ones. The bar parted at the pane's edge has its own: from
+        // one row to that, macOS 27 left Chat | Terminal and the pages lying over each other.
+        let plan = plan
+        if (again + (plan.pages?.parted == true ? 1 : 0)).isMultiple(of: 2) { items(plan) } else { items(plan) }
     }
 
-    @ToolbarContentBuilder private var items: some ToolbarContent {
-        let name = SidebarWords.title(chat), line = state.headerLine(chat)
-        let facts = HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen)
+    private var facts: [HeaderFact] { HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen) }
+    private var plan: HeaderPlan {
         let engine = ChatHeader.Facts(state)
-        let plan = HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(name, line), facts: facts,
-                                 capsule: capsule ? (EngineCapsule.width(engine), EngineCapsule.least(engine)) : (0, 0), offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater, pane: pane, pages: state.sidePane?.pages ?? SidePane.always)
+        return HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(SidebarWords.title(chat), state.headerLine(chat)), facts: facts,
+                             capsule: capsule ? (EngineCapsule.width(engine), EngineCapsule.least(engine)) : (0, 0), offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater, pane: pane, pages: state.sidePane?.pages ?? SidePane.always)
+    }
+
+    @ToolbarContentBuilder private func items(_ plan: HeaderPlan) -> some ToolbarContent {
+        let name = SidebarWords.title(chat), line = state.headerLine(chat), facts = facts
         ToolbarItem(placement: .navigation) {
             HeaderTitle(name: name, line: line, help: HeaderMenu.place(chat), width: plan.title) {
                 HeaderMenu(state: state, chat: chat, review: review)
@@ -214,7 +219,7 @@ struct HeaderToolbar: ToolbarContent {
         .sharedBackgroundVisibility(.hidden)
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if !facts.isEmpty {
-            ToolbarItem(placement: .primaryAction) { HeaderFacts(state: state, chat: chat, facts: facts, said: plan.said) }
+            ToolbarItem(placement: .primaryAction) { HeaderFacts(state: state, chat: chat, facts: facts, said: plan.said).firstClick() }
                 .sharedBackgroundVisibility(.hidden)
         }
         if capsule {
@@ -249,7 +254,7 @@ struct HeaderSurface: View {
     let state: PickerState
     let chat: OpenChat
     var compact = false
-    var body: some View { ChatSurfacePicker(state: state, chat: chat, compact: compact).background(ToolbarMarker(kind: .surface)) }
+    var body: some View { ChatSurfacePicker(state: state, chat: chat, compact: compact).background(ToolbarMarker(kind: .surface)).firstClick() }
 }
 
 /// The chat's name with a small arrow, and under it where the chat works. A click opens the menu. On no glass, as the

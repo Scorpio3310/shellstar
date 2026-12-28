@@ -26,6 +26,12 @@ struct ToolbarMarker: NSViewRepresentable {
     }
 }
 
+extension View {
+    /// An item of the bar takes the click that finds its window behind another one, as macOS's own beside it do. In full screen
+    /// the bar is in a window of its own, and on macOS 26 every first click there after one into the chat was lost.
+    func firstClick() -> some View { allowsWindowActivationEvents(HeaderRoom.wide ? true : nil) }
+}
+
 /// Watches what the bar can't know by itself. Where the chat's name starts while the sidebar is hidden: after the window's
 /// buttons and the sidebar's own items. And whether macOS has put an item into the toolbar's menu, as it does when the bar
 /// is too narrow for a moment, before the name has given way. An item that keeps its width comes back as soon as the name is
@@ -65,7 +71,7 @@ struct HeaderRoom: NSViewRepresentable {
         probe.report = { if found.wrappedValue != $0 { found.wrappedValue = $0 } }
         if probe.key != key {
             probe.key = key
-            probe.changed()
+            probe.changed(anew: true)
         }
     }
 
@@ -79,6 +85,10 @@ struct HeaderRoom: NSViewRepresentable {
         private var found = Found(), width: CGFloat = 0
         /// How many times in a row an item was in the menu.
         private var crowded = 0
+        /// How many times the bar was laid out again from here since the window or what the bar has changed. What this many haven't
+        /// brought right they won't, and without an end it would go on for ever: items made again are a change too.
+        private var rounds = 0
+        static let most = 14
 
         override func isAccessibilityElement() -> Bool { false }
 
@@ -97,9 +107,9 @@ struct HeaderRoom: NSViewRepresentable {
             }
             // The sidebar shown, hidden or made wider moves the name: the split view around the content, not one inside a chat.
             if let split = sequence(first: self as NSView, next: \.superview).first(where: { $0 is NSSplitView }) {
-                watch(NSSplitView.didResizeSubviewsNotification, split) { $0.changed() }
+                watch(NSSplitView.didResizeSubviewsNotification, split) { $0.changed(anew: true) }
             }
-            changed()
+            changed(anew: true)
         }
         private func watch(_ name: Notification.Name, _ object: AnyObject, _ act: @escaping @MainActor @Sendable (Probe) -> Void) {
             watching.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
@@ -108,9 +118,11 @@ struct HeaderRoom: NSViewRepresentable {
         }
 
         /// Looks after the toolbar has taken the change in: SwiftUI updates its items in the same turn. Once for all the
-        /// changes of one turn, of which a resize brings many.
-        func changed() {
-            if let window, window.frame.width != width { (width, found.less, crowded) = (window.frame.width, 0, 0) }
+        /// changes of one turn, of which a resize brings many. `anew`: the bar has something else to lay out, or other room for it.
+        /// Without it, items came or went, which may be those made again from here.
+        func changed(anew: Bool = false) {
+            if anew { rounds = 0 }
+            if let window, window.frame.width != width { (width, found.less, crowded, rounds) = (window.frame.width, 0, 0, 0) }
             guard !pending, !closed else { return }
             pending = true
             soon(after: 0) {
@@ -139,29 +151,51 @@ struct HeaderRoom: NSViewRepresentable {
             guard let title = ToolbarMarker.item(window, .title)?.view else { return later() }
             let hidden = Self.hidden(window), before = found
             // Rounded, as a start that wavers by a part of a point would lay the bar out again and again.
-            if title.window === window {
-                // The bell and New Chat go into the menu first when the name is too wide. It starts too far left then.
-                let gone = Self.corner(window).compactMap(\.view).filter { $0.window !== window }
-                found.start = (title.convert(title.bounds, to: nil).minX + gone.reduce(0) { $0 + $1.fittingSize.width + HeaderPlan.between }).rounded(.up)
+            if let place = Self.place(title, in: window) {
+                // What stands before the name goes into the menu first when the name is too wide: the bell, New Chat and macOS's own
+                // button for the sidebar. It starts too far left then, and would never leave them their room again.
+                found.start = (place.minX + Self.gone(window)).rounded(.up)
             }
             crowded = hidden.isEmpty ? 0 : crowded + 1
+            let free = rounds < Self.most
             // By the second look every item has been told its width for this window. New ones that don't fit either need more room.
-            if crowded == 2 { found.again += 1 }
+            if crowded == 2, free { (found.again, rounds) = (found.again + 1, rounds + 1) }
             if crowded >= 6 { (found.less, crowded) = (min(found.less + 40, 240), 0) }
             report(found)
             // Another start or less room is another bar, and has its own time to come right.
-            if found.start != before.start || found.less != before.less { return soon(after: 0.1) { $0.look(tries: 10) } }
-            if !hidden.isEmpty { later() }
+            if found.start != before.start || found.less != before.less {
+                if free { rounds += 1; soon(after: 0.1) { $0.look(tries: 10) } }
+            } else if !hidden.isEmpty, free {
+                later()
+            }
+        }
+        /// Where one of the bar's items is in the window. In full screen the toolbar is in a window of its own, over this one.
+        static func place(_ view: NSView, in window: NSWindow) -> CGRect? {
+            let place = view.convert(view.bounds, to: nil)
+            return view.window.map { $0 === window ? place : window.convertFromScreen($0.convertToScreen(place)) }
+        }
+        /// The toolbar has the item in its menu: its view is in no window then. One in another window is in full screen's bar. Taken for
+        /// hidden, it had the bar laid out again without end, and that took a whole core for as long as the window was in full screen.
+        static func away(_ item: NSToolbarItem) -> Bool { item.view.map { $0.window == nil } ?? false }
+        /// What an item takes. One of macOS's own wants its words too, which are only in the menu.
+        static func width(_ view: NSView) -> CGFloat { view.frame.width > 0 ? min(view.frame.width, view.fittingSize.width) : view.fittingSize.width }
+        /// What they would take that stand before the name and are in the menu.
+        static func gone(_ window: NSWindow) -> CGFloat { before(window).filter(away).compactMap(\.view).reduce(0) { $0 + width($1) + HeaderPlan.between } }
+        /// All that stands before the name.
+        static func before(_ window: NSWindow) -> [NSToolbarItem] {
+            guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let end = toolbar.items.firstIndex(of: name) else { return [] }
+            return Array(toolbar.items[..<end])
+        }
+        /// The bar's own items, from the name on.
+        static func bar(_ window: NSWindow) -> [NSToolbarItem] {
+            guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let first = toolbar.items.firstIndex(of: name) else { return [] }
+            return Array(toolbar.items[first...])
         }
         /// The sidebar's bell and New Chat where they stand before the name (`SidebarCorner`), not over the sidebar.
         static func corner(_ window: NSWindow) -> [NSToolbarItem] {
-            guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let end = toolbar.items.firstIndex(of: name) else { return [] }
-            return toolbar.items[..<end].reversed().prefix { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false }
+            before(window).reversed().prefix { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false }
         }
         /// The bar's own items, from the name on, that the toolbar has put into its menu.
-        static func hidden(_ window: NSWindow) -> [NSToolbarItem] {
-            guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let first = toolbar.items.firstIndex(of: name) else { return [] }
-            return toolbar.items[first...].filter { item in item.view.map { $0.window !== window } ?? false }
-        }
+        static func hidden(_ window: NSWindow) -> [NSToolbarItem] { bar(window).filter(away) }
     }
 }

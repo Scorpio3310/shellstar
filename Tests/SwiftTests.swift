@@ -1174,6 +1174,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }
+        // SHELLSTAR_TEST_ONLY=headerrest runs those of the bar at rest alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "headerrest" { try await headerRest(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }

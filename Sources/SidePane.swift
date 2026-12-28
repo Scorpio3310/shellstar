@@ -142,7 +142,7 @@ struct SidePaneButton: View {
         // On macOS 26 a tooltip in the toolbar doesn't always reach VoiceOver, so its value says it.
         .accessibilityValue(HeaderRoom.wide ? pane.help : "")
         .help(pane.help)
-        .background(ToolbarMarker(kind: .tools))
+        .background(ToolbarMarker(kind: .tools)).firstClick()
     }
 }
 
@@ -175,7 +175,7 @@ struct SidePanePicker: View {
         .frame(width: Self.width(compact, pane.pages))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(SidePane.title)
-        .background(ToolbarMarker(kind: .pages))
+        .background(ToolbarMarker(kind: .pages)).firstClick()
     }
 
     private func part(_ page: SidePane.Page, _ pane: SidePane) -> some View {

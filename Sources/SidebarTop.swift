@@ -80,7 +80,7 @@ struct SidebarTools: ToolbarContent {
         }
     }
     private func capsule<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 0, content: content).fixedSize().background(ToolbarMarker(kind: .sidebar))
+        HStack(spacing: 0, content: content).fixedSize().background(ToolbarMarker(kind: .sidebar)).firstClick()
     }
 }
 

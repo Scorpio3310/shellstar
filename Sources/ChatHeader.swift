@@ -209,7 +209,7 @@ struct EngineCapsule: View {
         // A button at the end sits as far in from the capsule's edge as from its top and bottom.
         .padding(.leading, 12).padding(.trailing, facts.action == nil ? 12 : 8)
         .fixedSize()
-        .background(ToolbarMarker(kind: .engine))
+        .background(ToolbarMarker(kind: .engine)).firstClick()
     }
 }
 

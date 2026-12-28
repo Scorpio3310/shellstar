@@ -128,12 +128,12 @@ struct ChatChoices: View {
     var room = ChatChoicesRoom()
 
     /// How wide the buttons are, for `ChatChoicesRoom`.
-    static func parts(_ said: ChatChoicesSaid, mode: ChatPermissionMode?) -> ChatChoicesRoom.Parts {
+    static func parts(_ said: ChatChoicesSaid, mode: ChatPermissionMode?, word: Bool? = nil) -> ChatChoicesRoom.Parts {
         typealias Label = ChatMenuLabel
         let signs = said.badges.isEmpty ? 0 : CGFloat(said.badges.count) * 18 + 5
         return .init(name: Label.wide(said.model), model: Label.width(nil) + 5 + signs + Label.width(after: said.after), engine: Label.width(engine: said.engine),
                      mode: mode.map { Label.width($0.title, mark: $0.mark) + 2 } ?? 0, symbol: mode.map { Label.width(nil, mark: $0.mark) + 2 } ?? 0,
-                     harness: Label.width(said.harness, opens: said.chooses) + 2, sign: said.chooses ? Label.width(nil) + 2 : 0, words: !said.chooses)
+                     harness: Label.width(said.harness, opens: said.chooses) + 2, sign: said.chooses ? Label.width(nil) + 2 : 0, words: word ?? !said.chooses)
     }
     private var panels: ChoicePanels { page == nil ? conversation?.panels ?? state.drafts.panels : state.drafts.panels }
 

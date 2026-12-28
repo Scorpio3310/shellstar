@@ -436,6 +436,8 @@ final class PickerState {
     /// The turn that is being kept as a benchmark task, and the benchmark's side of it (see KeepTurn.swift).
     var keeping: KeepTaskEditor?
     @ObservationIgnored var ownDesk = OwnDesk()
+    /// The prompts the person kept (KeptPrompts.swift).
+    @ObservationIgnored private(set) lazy var kept = KeptPrompts(store)
     /// The extra words per harness and folder, as they were typed. See `LaunchOptions`.
     private(set) var extras: [String: String] = [:]
     /// What the sheet's field holds while the options are being changed.

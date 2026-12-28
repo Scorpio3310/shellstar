@@ -456,7 +456,7 @@ extension ChatSessionController: ChatInLine {
               let command = commands.first(where: { $0.named(typed.name) }) else { return nil }
         switch command.kind {
         case .engine, .prompt, .skill: return (command, typed.arguments)
-        case .app, .terminal: return nil
+        case .app, .terminal, .kept: return nil
         }
     }
     /// The rest goes at the end of the command's turn. One that begins none, as Pi's compaction, has no end to wait for.

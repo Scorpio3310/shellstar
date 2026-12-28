@@ -69,7 +69,9 @@ extension PickerState {
     /// name one of its modes. A picture that is still being made ready comes a moment later.
     private func carry(from left: ChatSessionController, to next: ChatSessionController) {
         if left.harness == next.harness { next.take(mode: left.permission); next.take(effort: left.effort, ultracode: left.ultracodeChosen) }
+        let inserted = left.inserted
         next.draft = [left.handOver(), next.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        next.inserted = inserted
         next.attachments = left.attachments + next.attachments
         left.attachments = []
         guard ChatAdding.busy(left) else { return }
@@ -115,6 +117,8 @@ extension PickerState {
     /// stands in the way is said, and the words stay in the field.
     func begin(_ chat: OpenChat) {
         guard drafts.chats[chat.folder] === chat, chat.folder == path, !launchPending, !worktreeBusy, let conversation = chat.conversation else { return }
+        // Nothing begins with the name of a kept prompt: its words come into the field first.
+        if insertsCalled(in: conversation, again: { [weak self] in self?.begin(chat) }) { return }
         let inChat = place(of: chat.tool, option: optionHeld()) == .chat && chatPlace == .window
         if inChat || LooseChats.is(chat.folder), !drafted(chat.folder) { return }
         // A picture just pasted goes with it.

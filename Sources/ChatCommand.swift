@@ -17,6 +17,9 @@ struct ChatCommand: Equatable, Hashable, Sendable, Identifiable {
         case app(ChatPanel)
         /// Only the harness's terminal has it. Choosing it moves the chat to its terminal and types it there.
         case terminal
+        /// A prompt the person kept (KeptPrompts.swift). Choosing it writes its words into the field, and sends nothing. It is
+        /// none of the harness's: only the composer's list has it, never `ChatSessionController.commands`.
+        case kept
     }
     /// Where the command comes from, as the harness says it.
     enum Source: String, Hashable, Sendable {
@@ -42,8 +45,11 @@ struct ChatCommand: Equatable, Hashable, Sendable, Identifiable {
     var source: Source = .builtIn
     /// Where a skill or a prompt file is, for an engine that passes it on by its path (Codex's `skill` input).
     var path: String? = nil
+    /// A kept prompt's text, as far as its tooltip goes.
+    var text = ""
 
-    var id: String { name }
+    /// A harness can have the name of a kept prompt, and both stand in the list then.
+    var id: String { kind == .kept ? "kept " + name : name }
 
     /// The line the harness takes for it, with what follows the name.
     func line(_ arguments: String = "") -> String {
@@ -81,11 +87,12 @@ enum ChatPanel: String, Hashable, Sendable, CaseIterable {
 extension ChatCommand {
     /// The part of the `/` menu a command is listed in, in the menu's order.
     enum Group: Int, CaseIterable, Sendable, Comparable {
-        case conversation, settings, skills, terminal
+        case kept, conversation, settings, skills, terminal
         static func < (a: Group, b: Group) -> Bool { a.rawValue < b.rawValue }
 
         var title: String {
             switch self {
+            case .kept: "Kept prompts"
             case .conversation: "Conversation"
             case .settings: "Settings"
             case .skills: "Skills and commands"
@@ -111,7 +118,7 @@ extension ChatCommand {
 
     var tag: Tag? {
         switch kind {
-        case .engine: nil
+        case .engine, .kept: nil
         case .prompt: .prompt
         case .skill: .skill
         case .app(let panel): panel == .model || panel == .effort ? .menu : .panel
@@ -129,6 +136,7 @@ extension ChatCommand {
                                 "personality", "experimental"]
 
     var group: Group {
+        if kind == .kept { return .kept }
         if kind == .terminal { return .terminal }
         if case .prompt = kind { return .skills }
         if kind == .skill { return .skills }
@@ -140,6 +148,7 @@ extension ChatCommand {
 
     /// Its symbol in the menu: one of its own for the harnesses' built-in commands, else its kind's.
     var symbol: String {
+        if kind == .kept { return "bookmark" }
         if let own = Self.symbols[name] { return own }
         return switch kind {
         case .prompt: source == .project ? "folder" : "text.bubble"
@@ -147,6 +156,7 @@ extension ChatCommand {
         case .terminal: "terminal"
         case .app: "rectangle.on.rectangle"
         case .engine: "command"
+        case .kept: "bookmark"
         }
     }
 

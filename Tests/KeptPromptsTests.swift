@@ -11,9 +11,12 @@ extension Tests {
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
         promptNames()
         promptWords()
+        promptList()
         try promptFiles(base)
         try promptFolders(base)
         try promptMany(base)
+        try await promptComposer(base)
+        try await promptPage(base)
     }
 
     /// Prompts in a folder of the checks' own, with a Trash beside it.
@@ -109,6 +112,31 @@ extension Tests {
               "From one to the next, and from the last to the first: \(first), \(second)")
         check(PromptBlanks.filled(two, with: "$1 \\0") == "Čisti $1 \\0 in ___." && PromptBlanks.filled("Look.", with: "only cart.ts") == "Look.\n\nonly cart.ts" && PromptBlanks.filled("Look.", with: "") == "Look.",
               "Words typed behind the name go into the first, as they are, or after an empty line")
+    }
+
+    // MARK: The list
+
+    private static func kept(_ name: String, project: String? = nil, _ line: String = "Words") -> ChatCommand {
+        KeptPrompt(name: name, file: URL(fileURLWithPath: "/k/\(project ?? "")/\(name).md"), project: project, line: line, start: line).command
+    }
+    private static func promptList() {
+        let claude = recordedClaudeCommands(), theirs = ChatCommand.menu(engine: ChatCommand.claude(claude.commands, skills: claude.skills), harness: "claude")
+        let ours = [kept("release", project: "/s/shop"), kept("check-diff"), kept("diff"), kept("reset"), kept("review"), kept("compact")], menu = ChatSlashMenu(commands: theirs + ours, query: "")
+        check(menu.sections.first?.title == "Kept prompts" && menu.sections.first?.note == "this project · every project" && menu.rows.prefix(6).map(\.command.name) == ours.map(\.name) && menu.rows.first?.command.symbol == "bookmark",
+              "The person's own stand first, the project's before the rest: \(menu.sections.first?.rows.map(\.command.name) ?? [])")
+        check(ChatSlashMenu(commands: theirs + [kept("release")], query: "").sections.first?.note == "every project", "and the group says for whom they are")
+        let plain = ChatSlashMenu(commands: theirs, query: "")
+        check(plain.sections.map(\.title).contains("Kept prompts") == false && Array(menu.sections.dropFirst()) == plain.sections, "Without any the list is as it was, and with some the rest of it is")
+        check(Set(menu.rows.map(\.id)).count == menu.rows.count, "Each row has an id of its own, also where a name is there twice")
+        // A name the harness has: by its name, by an alias, and where only its terminal has it.
+        for (word, own) in [("compact", "compact"), ("review", "code-review"), ("reset", "clear")] {
+            let rows = ChatSlashMenu(commands: ours + theirs, query: word).rows
+            check(rows.first?.command.name == own && rows.first?.command.kind != .kept && rows.dropFirst().first?.command == ours.first { $0.name == word }, "/\(word) and Return stay the harness's, and the prompt stands behind it: \(rows.prefix(2).map(\.id))")
+        }
+        let codex = ChatCommand.menu(engine: ChatCommand.codex, harness: "codex"), diff = ChatSlashMenu(commands: ours + codex, query: "diff").rows
+        check(diff.first?.command.kind == .terminal && diff.dropFirst().first?.id == "kept diff", "also one that only its terminal has: \(diff.prefix(3).map(\.id))")
+        let che = ChatSlashMenu(commands: theirs + ours + [ChatCommand(name: "cheer", description: "", kind: .prompt)], query: "che").rows
+        check(che.first?.command.name == "check-diff" && che.contains { $0.command.name == "cheer" }, "At the same match a prompt goes before a command: \(che.map(\.command.name))")
     }
 
     // MARK: Files
@@ -263,9 +291,302 @@ extension Tests {
         let read = clock.measure { found = shelf.prompts("/s/shop") }
         check(found.count == 100 && found[1].name == "prompt-2" && found.map(\.name).last == "prompt-100", "A hundred prompts are all there, in the order one counts: \(found.prefix(3).map(\.name))")
         check(KeptShelf.read(found[49].file)?.text == long && found[49].start.count == 600 && found[49].line.count == 200, "one of 200 KB whole, and its row has as much as it shows")
-        check(read < .seconds(2), "and none of it takes long: \(read)")
+        var menu = ChatSlashMenu(commands: [], query: "")
+        let made = clock.measure { for query in ["", "p", "prompt-9", "zz"] { menu = ChatSlashMenu(commands: found.map(\.command), query: query) } }
+        check(menu.rows.isEmpty && read < .seconds(2) && made < .seconds(1), "and none of it takes long: read in \(read), listed in \(made)")
+        print("TIME  a hundred prompts read in \(read), four lists of them made in \(made)")
         try desk.put("prompt-0.md", String(repeating: "x", count: KeptPrompt.longest + 1))
         for index in 101 ... 260 { try desk.put("prompt-\(index).md", "Number \(index)") }
         check(shelf.list(nil).count == KeptPrompt.most && shelf.list(nil).first?.name == "prompt-1", "Of more than two hundred the first are read")
+    }
+}
+
+// MARK: In the composer
+
+extension Tests {
+    /// A composer in a window that is never shown, with keys typed into its real field.
+    @MainActor private final class PromptField {
+        let window: NSWindow, host: NSView
+        let conversation: ChatSessionController
+        init(_ view: some View, _ conversation: ChatSessionController, _ size: CGSize = CGSize(width: 720, height: 560)) {
+            self.conversation = conversation
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
+            self.window = window
+            window.isReleasedWhenClosed = false
+            host = NSHostingView(rootView: view)
+            window.contentView = host
+            ChatComposerKeys.writing = { [weak window] in window?.firstResponder as? NSTextView }
+        }
+        func end() {
+            window.contentView = nil
+            window.close()
+            ChatComposerKeys.writing = { NSApp.keyWindow?.firstResponder as? NSTextView }
+        }
+        private func editable(_ view: NSView) -> NSView? {
+            if (view as? NSTextField)?.isEditable == true || (view as? NSTextView)?.isEditable == true { return view }
+            return view.subviews.lazy.compactMap { self.editable($0) }.first
+        }
+        var text: NSTextView? { window.firstResponder as? NSTextView }
+        /// The field has the keyboard, and what SwiftUI drew last.
+        func ready() async {
+            _ = await commandSoon { host.layoutSubtreeIfNeeded(); return editable(host) != nil }
+            if text == nil, let field = editable(host) { window.makeFirstResponder(field) }
+            _ = await commandSoon { host.layoutSubtreeIfNeeded(); return text?.string == conversation.draft }
+        }
+        func key(_ characters: String, _ code: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        func press(_ characters: String, _ code: UInt16) async {
+            await ready()
+            window.sendEvent(key(characters, code))
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func enter() async { await press("\r", 36) }
+        func tab() async { await press("\t", 48) }
+        /// As typed: the field has it as the draft does.
+        func type(_ words: String) async {
+            conversation.draft = ""
+            await ready()
+            // What was taken out of the draft is taken out of the field too, a moment later (`ChatComposerKeys.emptied`).
+            try? await Task.sleep(for: .milliseconds(60))
+            for letter in words {
+                await ready()
+                text?.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+                _ = await commandSoon { conversation.draft == text?.string }
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        var chosen: String { text.map { ($0.string as NSString).substring(with: $0.selectedRange()) } ?? "-" }
+        var says: [String] { elements(window).map(\.text) }
+    }
+
+    private static func promptComposer(_ base: URL) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let desk = try PromptDesk(base, "composer"), folder = desk.root.appendingPathComponent("coffee-store").path
+        try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: desk.store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        state.kept.shelf = desk.shelf
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+        state.terminals.add(chat)
+        ChatSessionController.remembered["claude\u{0}" + folder] = [ChatCommand(name: "compact", description: "Free up context", kind: .engine), ChatCommand(name: "look", description: "Look around", aliases: ["review"], kind: .prompt)]
+        defer { ChatSessionController.remembered["claude\u{0}" + folder] = nil }
+        let fake = FakeChatEngine(adding: .kept)
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(nil)
+        state.show(chat)
+        let field = PromptField(ChatComposer(state: state, chat: chat, conversation: conversation).frame(width: 700).padding(.top, 380), conversation)
+        defer { field.end(); state.terminals.close(chat) }
+        await field.ready()
+        /// What went to the harness: no start and no message is ever to come of a prompt.
+        func asked() async -> [String] { await fake.asked }
+
+        // Without prompts the list is the harness's.
+        await field.type("/")
+        let plain = ChatSlashMenu(commands: conversation.commands, query: "").rows.map { "/" + $0.command.name }
+        check(!field.says.contains("Kept prompts") && plain.allSatisfy { name in field.says.contains { $0 == name || $0.hasPrefix(name + ", ") } }, "Without a kept prompt the list is as it was")
+        try desk.put("check-diff.md", "Look over the diff before I commit.")
+        try desk.put("new-page.md", "Add a page for ___ like the ones in ___, with a test.")
+        try desk.put("plain-slash.md", "/compact now")
+        try desk.put("own-name.md", "/own-name hello")
+        try desk.put("review.md", "My review")
+        try desk.put("at-end.md", "Look at @src")
+        try desk.put("release.md", "Write the release notes.", folder)
+        // Read again as the list opens.
+        await field.type("/")
+        check(await commandSoon { field.says.contains("Kept prompts") && field.says.contains("this project · every project") }, "A file that was put there counts as soon as the list opens: \(state.kept.list(folder).map(\.name)), “\(conversation.draft)”, \(field.says)")
+        check(field.says.contains("/release, kept prompt, Write the release notes.") && field.says.contains { $0.contains("⌘E") && $0.contains("Edit") }, "Its row says what it is, and the keys' line how to change it: \(field.says.filter { $0.contains("⌘") || $0.contains("release") })")
+
+        // Chosen in each way: written, never sent.
+        await field.enter()
+        check(conversation.draft == "Write the release notes." && field.text?.selectedRange() == NSRange(location: 24, length: 0), "Return on a bare slash writes the first prompt into the field, with the cursor at its end: \(conversation.draft)")
+        await field.type("/che")
+        await field.tab()
+        check(conversation.draft == "Look over the diff before I commit.", "Tab does the same: \(conversation.draft)")
+        await field.type("/che")
+        let row = elements(field.window).first { $0.text.hasPrefix("/check-diff, kept prompt") }
+        let pressed = row?.press()
+        check(await commandSoon { conversation.draft == "Look over the diff before I commit." }, "A press on its row too, as VoiceOver gives it: \(conversation.draft), \(row?.role ?? "no row"), \(String(describing: pressed)), \(elements(field.window).filter { $0.text.hasPrefix("/") }.map { "\($0.role) \($0.text)" })")
+        check(await asked().isEmpty && conversation.queued.isEmpty && conversation.phase != .running, "and nothing was sent or started: \(await asked())")
+        // As typed.
+        field.text?.undoManager?.undo()
+        // By its name, with words behind it.
+        await field.type("/check-diff only cart.ts")
+        check(elements(field.window).contains { $0.role == "AXButton" && $0.text == "Insert" }, "Beside the arrow stands Insert: \(elements(field.window).filter { $0.role == "AXButton" }.map(\.text))")
+        await field.enter()
+        check(conversation.draft == "Look over the diff before I commit.\n\nonly cart.ts" && field.text?.string == conversation.draft, "The words follow after an empty line: \(conversation.draft)")
+        await field.type("/new-page the shop")
+        await field.enter()
+        check(conversation.draft == "Add a page for the shop like the ones in ___, with a test." && field.chosen == "___", "or go into the first place to fill in, and the next is chosen: \(conversation.draft), “\(field.chosen)”")
+        await field.type("/new")
+        await field.enter()
+        let first = field.text?.selectedRange() ?? .init()
+        await field.tab()
+        let second = field.text?.selectedRange() ?? .init()
+        await field.tab()
+        check(first == NSRange(location: 15, length: 3) && second == NSRange(location: 36, length: 3) && field.text?.selectedRange() == first, "Tab goes from place to place, and round: \(first), \(second)")
+        field.text?.insertText("the shop", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check(await commandSoon { conversation.draft == "Add a page for the shop like the ones in ___, with a test." }, "What is typed takes the chosen one's place: \(conversation.draft)")
+        check(await asked().isEmpty, "Still nothing was sent: \(await asked())")
+
+        // A name of the harness's stays the harness's, with words and without.
+        await field.type("/review")
+        await field.enter()
+        check(await commandSoon { await asked().last == "send /look" }, "/review and Return run the harness's: \(await asked())")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        await field.type("/review the cart")
+        await field.enter()
+        check(await commandSoon { await asked().last == "send /look the cart" }, "also with words behind it: \(await asked().last ?? "-")")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        check(!conversation.commands.contains { $0.kind == .kept }, "The conversation's own commands have no kept prompt, so that nothing runs one")
+
+        // A prompt whose words are a command: they stand in the field, and Return then does what they say.
+        var count = await asked().count
+        await field.type("/plain")
+        await field.enter()
+        check(conversation.draft == "/compact now" && !field.says.contains("Matches"), "No list opens over words that begin with a slash: \(conversation.draft)")
+        check(await asked().count == count, "and they are not run")
+        await field.enter()
+        check(await commandSoon { await asked().count > count }, "until Return is pressed again: \(await asked().last ?? "-")")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        // One that begins with its own name.
+        count = await asked().count
+        await field.type("/own-name")
+        await field.enter()
+        check(await asked().count == count && conversation.draft == "/own-name hello", "A prompt that names itself is written once: \(conversation.draft)")
+        await field.enter()
+        check(await commandSoon { await asked().last == "send /own-name hello" }, "and can be sent: \(await asked().last ?? "-"), \(conversation.draft)")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        await field.type("/at-")
+        await field.enter()
+        check(conversation.draft == "Look at @src" && !field.says.contains { $0.contains("src/") }, "Nor does the list of files open over one that ends in an @")
+
+        // While a turn runs, and with a file in the tray.
+        await field.type("Go")
+        await field.enter()
+        _ = await commandSoon { conversation.status == .working }
+        count = await asked().count
+        conversation.attachments = [ChatAttachment(path: folder + "/shot.png", kind: .image)]
+        await field.type("/check-diff now")
+        check(elements(field.window).contains { $0.role == "AXButton" && $0.text == "Insert" }, "Insert stands there in a turn too, not Add")
+        await field.enter()
+        check(await asked().count == count && conversation.queued.isEmpty && conversation.draft == "Look over the diff before I commit.\n\nnow" && conversation.attachments.count == 1, "In a running turn a prompt is written and not added to it, and the files stay: \(conversation.draft), \(await asked().last ?? "-")")
+        conversation.attachments = []
+        conversation.draft = ""
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+
+        // One as long as they come, 200 KB.
+        let long = String(repeating: "Look at it č. ", count: KeptPrompt.longest / 14)
+        try desk.put("long-one.md", long)
+        await field.type("/long-o")
+        await field.ready()
+        let took = ContinuousClock().measure { field.window.sendEvent(field.key("\r", 36)) }
+        check(await commandSoon { conversation.draft == long.trimmingCharacters(in: .whitespaces) } && took < .seconds(3), "A prompt of a hundred thousand characters stands in the field whole, in \(took)")
+        print("TIME  a prompt of \(long.count) characters written into the field in \(took)")
+        conversation.draft = ""
+        await field.ready()
+
+        // Return before the prompts have been read: it waits for them.
+        count = await asked().count
+        try desk.put("late.md", "Late words")
+        await field.ready()
+        conversation.draft = "/late please"
+        await field.enter()
+        _ = await commandSoon { conversation.draft == "Late words\n\nplease" }
+        check(await asked().count == count && conversation.draft == "Late words\n\nplease", "A name that was pasted is looked up before it could go as a message: \(conversation.draft), \(await asked().dropFirst(count))")
+        // Asked in the very moment in which they are read, it says so and is asked again.
+        await state.kept.read(folder).value
+        var again = 0
+        conversation.draft = "/unheard-of thing"
+        check(!state.insertsCalled(in: conversation) { again += 1 }, "A name that no prompt has holds nothing up")
+        try desk.put("unheard-of.md", "Heard now")
+        state.kept.read(folder)
+        check(state.insertsCalled(in: conversation) { again += 1; _ = state.insertsCalled(in: conversation) { again += 1 } }, "While they are read, what is asked waits")
+        check(await commandSoon { again == 1 && conversation.draft == "Heard now\n\nthing" }, "and then finds the new one: \(again), \(conversation.draft)")
+        // An unknown one goes as it is.
+        await field.type("/nothing here")
+        await field.enter()
+        check(await commandSoon { await asked().last == "send /nothing here" }, "A name nobody has goes as it is typed: \(await asked().last ?? "-")")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+
+        // Gone meanwhile.
+        count = await asked().count
+        await field.type("/che")
+        try fm.removeItem(at: desk.prompts.appendingPathComponent("check-diff.md"))
+        await field.enter()
+        check(conversation.draft == "/check-diff" && conversation.refusal == "The prompt /check-diff is no longer there.", "One that is gone is said to be, and nothing goes: \(conversation.draft), \(conversation.refusal ?? "-")")
+
+        check(await asked().count == count, "and nothing went")
+
+    }
+
+    // MARK: On a project's page
+
+    private static func promptPage(_ base: URL) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        for surface in [ChatSurface.chat, .terminal] {
+            let mac = try await PageMac(base, "page-\(surface)", projects: ["shop", "notes"], surface: surface), state = mac.state, desk = try PromptDesk(base, "page-\(surface)")
+            state.kept.shelf = desk.shelf
+            mac.open("shop")
+            guard let conversation = state.draft?.conversation else { check(false, "The page has a field"); continue }
+            let field = PromptField(ProjectDetail(state: state), conversation, CGSize(width: 900, height: 700))
+            await field.ready()
+            await field.type("/")
+            check(!field.says.contains("Kept prompts") && (surface == .chat || !field.says.contains("Commands")), "\(surface): without a prompt the page's field is as it was")
+            try desk.put("check-diff.md", "Look over the diff before I commit.")
+            try desk.put("new-page.md", "Add a page for ___.")
+            try desk.put("diff.md", "My diff")
+            try desk.put("release.md", "Write the notes.", mac.path("shop"))
+            await field.type("/")
+            check(await commandSoon { field.says.contains("Kept prompts") } && (surface == .chat || !field.says.contains("Skills and commands")), "\(surface): the page lists the kept prompts\(surface == .chat ? "" : ", and of the harness's commands none"): \(field.says.filter { $0.hasPrefix("/") })")
+            await field.type("/new")
+            await field.enter()
+            check(conversation.draft == "Add a page for ___." && field.chosen == "___", "\(surface): Return writes it: \(conversation.draft), “\(field.chosen)”")
+            await field.type("/check-diff only cart.ts")
+            check(elements(field.window).contains { $0.role == "AXButton" && $0.text == "Insert" }, "\(surface): the button says so")
+            await field.enter()
+            check(conversation.draft == "Look over the diff before I commit.\n\nonly cart.ts", "\(surface): also by its name: \(conversation.draft)")
+            await field.type("/zzz")
+            check(surface == .chat || !field.says.contains("Commands"), "\(surface): a name nobody has opens no list where the harness's own isn't known")
+            await state.settled()
+            check(state.terminals.chats.isEmpty && mac.engines.isEmpty && mac.first == nil && mac.handed.get().isEmpty, "\(surface): no chat has begun of it: \(state.terminals.chats.count), \(mac.engines.count), \(mac.first ?? "-")")
+            // Run Later takes the words, not the name.
+            conversation.draft = "/check-diff tonight"
+            state.perform(.sendLater)
+            check(await commandSoon { conversation.draft == "Look over the diff before I commit.\n\ntonight" } && state.later.list.tasks.isEmpty, "\(surface): the night's list takes the prompt's words, not its name: \(conversation.draft)")
+            // Another project's page has its own.
+            mac.open("notes")
+            await state.kept.read(mac.path("notes")).value
+            check(state.kept.list(mac.path("notes")).map(\.name) == ["check-diff", "diff", "new-page"], "\(surface): another project's page doesn't have the shop's")
+            mac.open("shop")
+            // Return again begins the chat with the words.
+            conversation.draft = "/check-diff"
+            await field.ready()
+            state.begin(state.draft!)
+            check(await commandSoon { conversation.draft == "Look over the diff before I commit." }, "\(surface): however the page is asked to begin, the name is written out first: \(conversation.draft)")
+            state.begin(state.draft!)
+            await state.settled()
+            if surface == .chat {
+                check(await commandSoon(.seconds(10)) { await mac.engines.last?.asked.contains("send Look over the diff before I commit.") == true }, "chat: Return then begins the chat with the words")
+            } else {
+                check(await commandSoon(.seconds(10)) { mac.first?.hasSuffix("Look over the diff before I commit.") == true }, "terminal: Return then opens the terminal with the words: \(mac.first ?? "-")")
+            }
+            field.end()
+            await mac.end()
+        }
     }
 }

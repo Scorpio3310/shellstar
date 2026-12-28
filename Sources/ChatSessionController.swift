@@ -122,7 +122,18 @@ final class ChatSessionController {
     @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = "" {
-        didSet { if draft.isEmpty, !oldValue.isEmpty, !handing { ChatComposerKeys.emptied(of: oldValue) } }
+        didSet {
+            if draft.isEmpty { inserted = nil }
+            if draft.isEmpty, !oldValue.isEmpty, !handing { ChatComposerKeys.emptied(of: oldValue) }
+        }
+    }
+    /// The kept prompt that was written into the field, as it was written. The `/` list stays closed over it.
+    @ObservationIgnored var inserted: String?
+    /// The draft begins with the `/name` that a kept prompt's own text begins with: it calls no prompt again, or one that names
+    /// itself could never be sent.
+    var quotes: Bool {
+        guard let inserted, let own = ChatSlashMenu.split(inserted)?.name else { return false }
+        return ChatSlashMenu.split(draft)?.name == own
     }
     @ObservationIgnored private var handing = false
     /// What is written goes to another conversation, which has the same field on the project's page: the words stay in it. Taken
@@ -542,7 +553,7 @@ final class ChatSessionController {
         let every = everyCommand
         return page == nil ? every : every.filter { [.engine, .prompt, .skill].contains($0.kind) }
     }
-    private var everyCommand: [ChatCommand] {
+    var everyCommand: [ChatCommand] {
         let key = harness + "\u{0}" + folder
         if let listed { return ChatCommand.menu(engine: listed, harness: harness, can: capabilities) }
         if let kept = Self.remembered[key] { return ChatCommand.menu(engine: kept, harness: harness, can: capabilities) }

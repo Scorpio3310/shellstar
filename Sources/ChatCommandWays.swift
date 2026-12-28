@@ -13,7 +13,7 @@ extension ChatSessionController {
     /// Whether Return on the command queues it.
     func waits(_ command: ChatCommand) -> Bool {
         switch command.kind {
-        case .app, .terminal: false
+        case .app, .terminal, .kept: false
         case .engine where command.name == "usage": false
         case .engine where command.name == "compact": commandsWait || busy
         case .engine, .prompt, .skill: commandsWait

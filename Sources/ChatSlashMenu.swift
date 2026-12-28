@@ -2,8 +2,9 @@ import SwiftUI
 import AppKit
 
 /// The `/` menu over the composer: the commands that match what was typed after the slash, in their groups, with the
-/// match in bold. Typed with nothing after the slash it lists them all: about the conversation, settings, skills and
-/// commands, and last those only the terminal has. With a word, one list of the matches, the best first.
+/// match in bold. Typed with nothing after the slash it lists them all: the prompts the person kept, the commands about the
+/// conversation, settings, skills and commands, and last those only the terminal has. With a word, one list of the matches,
+/// the best first.
 struct ChatSlashMenu: Equatable {
     struct Row: Identifiable, Equatable {
         let command: ChatCommand
@@ -54,7 +55,7 @@ struct ChatSlashMenu: Equatable {
             sections = ChatCommand.Group.allCases.compactMap { group in
                 let members = Self.ordered(commands.filter { $0.group == group }, in: group)
                 guard !members.isEmpty else { return nil }
-                let note = group == .skills ? Self.sources(members) : ""
+                let note = group == .skills ? Self.sources(members) : group == .kept ? Self.places(members) : ""
                 return Section(title: group.title, note: note, rows: members.map { Row(command: $0) })
             }
             return
@@ -66,6 +67,9 @@ struct ChatSlashMenu: Equatable {
         let sorted = found.sorted { a, b in
             // The one whose name is typed in full, before longer names that begin so.
             if (a.1 < 0) != (b.1 < 0) { return a.1 < 0 }
+            // A name that the harness has too is the harness's, also where it is an alias or only the terminal has it.
+            let keptA = a.0.command.kind == .kept, keptB = b.0.command.kind == .kept
+            if a.1 < 0, keptA != keptB { return keptB == KeptRule.harness.holds }
             let lastA = a.0.command.kind == .terminal, lastB = b.0.command.kind == .terminal
             if lastA != lastB { return lastB }
             if a.1 != b.1 { return a.1 < b.1 }
@@ -105,13 +109,19 @@ struct ChatSlashMenu: Equatable {
             case .conversation: ChatCommand.conversationNames.firstIndex(of: command.name) ?? 100
             case .settings: ChatCommand.settingsNames.firstIndex(of: command.name) ?? 100
             case .skills: Self.sourceOrder.firstIndex(of: command.source) ?? 100
-            case .terminal: 0
+            // As they were read: the project's, then the rest, each by name.
+            case .kept, .terminal: 0
             }
         }
         return commands.enumerated().sorted { a, b in
             let ra = rank(a.element), rb = rank(b.element)
             return ra != rb ? ra < rb : a.offset < b.offset
         }.map(\.element)
+    }
+
+    /// For whom the kept prompts are: "this project · every project".
+    static func places(_ commands: [ChatCommand]) -> String {
+        [(ChatCommand.Source.project, "this project"), (.user, "every project")].filter { place in commands.contains { $0.source == place.0 } }.map(\.1).joined(separator: " · ")
     }
 
     static let sourceOrder: [ChatCommand.Source] = [.project, .user, .plugin, .builtIn, .system]
@@ -148,14 +158,24 @@ extension ChatCommand {
     }
     static let longestHint = 14
 
-    /// What the row's tooltip says: the description whole, and what may follow the name.
+    /// What the row's tooltip says: the description whole, and what may follow the name; of a kept prompt its text.
     var tooltip: String {
+        if kind == .kept { return text }
         let hint = argumentHint.trimmingCharacters(in: .whitespaces)
         return ["/" + name + (hint.isEmpty ? "" : " " + hint), description].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
 // MARK: The look
+
+/// What can be done with a kept prompt in the list, beside writing it into the field.
+struct ChatKeptActions {
+    var edit: @MainActor (ChatCommand) -> Void
+    /// ⌘E: the one that is chosen when the key is pressed, not as the list was drawn.
+    var editChosen: @MainActor () -> Void
+    var show: @MainActor (ChatCommand) -> Void
+    var trash: @MainActor (ChatCommand) -> Void
+}
 
 /// The menu as mock A has it: a card over the composer with the groups, each row a command with its symbol, its name
 /// in bold, what may follow it and its description, and the keys under it. A command only the terminal has says so
@@ -170,6 +190,7 @@ struct ChatSlashMenuView: View {
     var room: CGFloat = .infinity
     var hover: (Int) -> Void = { _ in }
     var choose: (Int) -> Void = { _ in }
+    var keeps: ChatKeptActions?
     /// Over a narrow composer, beside the browser.
     @State private var narrow = false
 
@@ -181,7 +202,7 @@ struct ChatSlashMenuView: View {
     static func tall(_ height: CGFloat, in room: CGFloat) -> CGFloat { min(tallest, height, max(rowHeight * 3 + 12, room - 32)) }
 
     var body: some View {
-        let rows = menu.rows
+        let rows = menu.rows, kept = rows.indices.contains(selected) && rows[selected].command.kind == .kept
         VStack(spacing: 0) {
             if rows.isEmpty {
                 Text(none ?? (menu.query.isEmpty ? "No commands" : "No command matches “/\(menu.query)”. Return sends it as it is."))
@@ -196,10 +217,12 @@ struct ChatSlashMenuView: View {
                                 ChatPopoverHeader(title: section.title, note: section.note)
                                 ForEach(section.rows) { row in
                                     let index = rows.firstIndex(of: row) ?? 0
-                                    ChatSlashRow(row: row, selected: index == selected, lead: narrow ? Self.least : Self.lead)
+                                    ChatSlashRow(row: row, selected: index == selected, lead: narrow ? Self.least : Self.lead, keeps: row.command.kind == .kept ? keeps : nil)
                                         .id(row.id)
                                         .onContinuousHover { if case .active = $0 { hover(index) } }
                                         .onTapGesture { choose(index) }
+                                        // The gesture alone gives an assistive app nothing to press.
+                                        .accessibilityAction { choose(index) }
                                 }
                             }
                         }
@@ -214,13 +237,25 @@ struct ChatSlashMenuView: View {
                 }
             }
             Divider().opacity(0.6)
-            ChatKeyHints(hints: [("↑↓", "Choose"), ("⇥", "Insert"), ("↩", "Run"), ("esc", "Close")])
+            ChatKeyHints(hints: Self.keys(kept: kept, narrow: narrow))
+        }
+        .background {
+            if kept, let keeps {
+                Button("") { keeps.editChosen() }.keyboardShortcut("e", modifiers: .command).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
         .frame(maxWidth: Self.width)
         .onGeometryChange(for: Bool.self) { $0.size.width < 400 } action: { narrow = $0 }
         .chatPopoverCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
+    }
+
+    /// What the keys do with the chosen row.
+    static func keys(kept: Bool, narrow: Bool) -> [(key: String, what: String)] {
+        guard kept else { return [("↑↓", "Choose"), ("⇥", "Insert"), ("↩", "Run"), ("esc", "Close")] }
+        let own: [(key: String, what: String)] = [("↩", "Insert"), ("⌘E", "Edit"), ("esc", "Close")]
+        return narrow ? own : [("↑↓", "Choose")] + own
     }
 
     /// The name and its hint, in every row of every list: the descriptions start at one place, whatever is listed.
@@ -239,10 +274,37 @@ struct ChatSlashRow: View {
     let row: ChatSlashMenu.Row
     let selected: Bool
     var lead = ChatSlashMenuView.lead
+    /// Of a kept prompt.
+    var keeps: ChatKeptActions?
 
     var body: some View {
+        if let keeps {
+            // Its sign to change it stands only on the chosen row, and is a button of its own there.
+            words.overlay(alignment: .trailing) {
+                if selected {
+                    Button { keeps.edit(row.command) } label: {
+                        Image(systemName: "pencil").font(.system(size: 12)).foregroundStyle(.white).frame(width: 28, height: ChatSlashMenuView.rowHeight).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help("Edit (⌘E)").accessibilityHidden(true)
+                }
+            }
+            .contextMenu {
+                Button("Edit…") { keeps.edit(row.command) }
+                Button("Show in Finder") { keeps.show(row.command) }
+                Divider()
+                Button("Move to Trash") { keeps.trash(row.command) }
+            }
+            .accessibilityActions {
+                Button("Edit") { keeps.edit(row.command) }
+                Button("Show in Finder") { keeps.show(row.command) }
+                Button("Move to Trash") { keeps.trash(row.command) }
+            }
+        } else { words }
+    }
+
+    private var words: some View {
         let command = row.command
-        HStack(spacing: 7) {
+        return HStack(spacing: 7) {
             Image(systemName: command.symbol)
                 .font(.system(size: 12))
                 .frame(width: 18)
@@ -269,6 +331,8 @@ struct ChatSlashRow: View {
                     .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(ChatInk.secondary))
                     .help("Opens in the terminal")
             }
+            // Room for the pencil.
+            if keeps != nil, selected { Color.clear.frame(width: 18, height: 1) }
         }
         .font(.system(size: 13))
         .lineLimit(1)
@@ -278,7 +342,7 @@ struct ChatSlashRow: View {
         .contentShape(Rectangle())
         .help(command.tooltip)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("/" + command.name + (command.description.isEmpty ? "" : ", " + command.description)
+        .accessibilityLabel("/" + command.name + (command.kind == .kept ? ", kept prompt" : "") + (command.description.isEmpty ? "" : ", " + command.description)
                             + (command.kind == .terminal ? ", opens in the terminal" : ""))
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }

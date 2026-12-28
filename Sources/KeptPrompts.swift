@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 
 // Kept prompts: a message of the person's that they use again. Each is a text file of the app's own, `prompts/check-diff.md`,
 // which `/check-diff` writes into the field of a chat, in every harness. Nothing here sends anything, starts anything or writes
@@ -17,6 +19,11 @@ struct KeptPrompt: Equatable, Sendable, Identifiable {
     /// The file is a link to one elsewhere: it is read, and never written.
     var link = false
     var id: String { file.path }
+
+    /// `release`, `release` for a project: the rows of the list need an id each, also where a harness has the name too.
+    var command: ChatCommand {
+        ChatCommand(name: name, description: line, kind: .kept, source: project == nil ? .user : .project, path: file.path, text: start)
+    }
 }
 
 /// The rules that the checks take away one at a time, to see that they fall without each: SHELLSTAR_TEST_WITHOUT=link. In the
@@ -353,5 +360,94 @@ struct KeptShelf: Sendable {
             }
             return true
         }
+    }
+}
+
+// MARK: In the window
+
+/// The kept prompts as the window has them, by the folder of the chat that asks. They are read each time a `/` list opens, away
+/// from the main thread: a file changed in an editor counts at once.
+@MainActor @Observable final class KeptPrompts {
+    @ObservationIgnored var shelf: KeptShelf
+    private var lists: [String: [KeptPrompt]] = [:]
+    @ObservationIgnored private var reading: [String: Task<Void, Never>] = [:]
+    /// How long Return waits for a list that is being read.
+    @ObservationIgnored var patience = Duration.seconds(2)
+
+    init(_ store: Store) { shelf = KeptShelf(store: store) }
+
+    func list(_ folder: String) -> [KeptPrompt] { lists[folder] ?? [] }
+
+    /// Reads them again, after a read that is under way.
+    @discardableResult func read(_ folder: String) -> Task<Void, Never> {
+        let shelf = shelf, before = reading[folder]
+        let task = Task { [weak self] in
+            await before?.value
+            let found = await Task.detached(priority: .userInitiated) { shelf.prompts(KeptShelf.project(folder)) }.value
+            guard let self else { return }
+            if lists[folder] != found { lists[folder] = found }
+        }
+        reading[folder] = task
+        Task { [weak self] in
+            await task.value
+            if let self, reading[folder] == task { reading[folder] = nil }
+        }
+        return task
+    }
+    /// They are being read, or never were.
+    func waits(_ folder: String) -> Bool { reading[folder] != nil || lists[folder] == nil }
+    /// Waits for them, but not for a disk that doesn't answer.
+    func settle(_ folder: String) async {
+        if lists[folder] == nil, reading[folder] == nil { read(folder) }
+        let clock = ContinuousClock(), end = clock.now + patience
+        while waits(folder), clock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+        // Nothing came: what is typed is then what it says, a message.
+        reading[folder] = nil
+        if lists[folder] == nil { lists[folder] = [] }
+    }
+}
+
+extension PickerState {
+    /// The prompt that a draft calls by its name, `/check-diff only cart.ts`, with the words behind it. A harness's command of
+    /// that name goes first, and a prompt that was just written into the field calls no other.
+    func called(in conversation: ChatSessionController) -> (prompt: KeptPrompt, words: String)? {
+        guard let typed = Self.call(conversation), let prompt = kept.list(conversation.folder).first(where: { $0.name == typed.name.lowercased() }) else { return nil }
+        return (prompt, typed.arguments)
+    }
+    private static func call(_ conversation: ChatSessionController) -> (name: String, arguments: String)? {
+        guard let typed = ChatSlashMenu.split(conversation.draft), !conversation.quotes || !KeptRule.quote.holds, !KeptPrompt.name(typed.name).isEmpty,
+              !KeptRule.harness.holds || !conversation.everyCommand.contains(where: { $0.named(typed.name) }) else { return nil }
+        return typed
+    }
+    /// Before what the field holds goes anywhere: a prompt that is called by its name is written into the field instead, and
+    /// nothing is sent. `again`: what was asked, once the prompts have been read. True when that is all for now.
+    func insertsCalled(in conversation: ChatSessionController, again: @escaping @MainActor () -> Void) -> Bool {
+        guard KeptRule.call.holds else { return false }
+        if let called = called(in: conversation) {
+            insert(called.prompt, called.words, into: conversation)
+            return true
+        }
+        guard kept.waits(conversation.folder), Self.call(conversation) != nil else { return false }
+        let draft = conversation.draft
+        Task {
+            await kept.settle(conversation.folder)
+            if conversation.draft == draft { again() }
+        }
+        return true
+    }
+    /// Writes a prompt into the field, in place of all that is there, with the words that were typed behind its name.
+    func insert(_ prompt: KeptPrompt, _ words: String = "", into conversation: ChatSessionController) {
+        guard let text = KeptShelf.read(prompt.file)?.text else {
+            conversation.draft = ChatCommand(name: prompt.name, description: "", kind: .kept).line(words)
+            say("The prompt /\(prompt.name) " + (FileManager.default.fileExists(atPath: prompt.file.path) ? "can’t be read any more." : "is no longer there."), in: conversation)
+            kept.read(conversation.folder)
+            return
+        }
+        ChatComposerKeys.write(PromptBlanks.filled(text, with: words), in: conversation)
+        AccessibilityNotification.Announcement("Prompt inserted, not sent.").post()
+    }
+    /// Under the chat, or on the project's page.
+    func say(_ words: String, in conversation: ChatSessionController) {
+        if conversation.page == nil { conversation.refuse(words) } else { notice = words }
     }
 }

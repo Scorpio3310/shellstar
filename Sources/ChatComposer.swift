@@ -67,7 +67,7 @@ struct ChatComposer: View {
 
     /// The `@` list, while an `@` is being typed at the end of the text and no `/` menu or panel shows.
     private var mentions: ChatMentionMenu? {
-        guard closedAt != conversation.draft, panel == nil, ChatSlashMenu.query(conversation.draft) == nil,
+        guard closedAt != conversation.draft, conversation.inserted != conversation.draft, panel == nil, ChatSlashMenu.query(conversation.draft) == nil,
               let (_, query) = ChatMentionMenu.query(conversation.draft) else { return nil }
         let index = files ?? ChatFileIndex.of(cached: chat.folder)
         let list = ChatMentionMenu(index: index ?? ChatFileIndex(), query: query)
@@ -77,8 +77,15 @@ struct ChatComposer: View {
     }
 
     private var menu: ChatSlashMenu? {
-        guard page?.terminal != true, closedAt != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
-        return ChatSlashMenu(commands: conversation.commands, query: query)
+        guard closedAt != conversation.draft, conversation.inserted != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
+        let kept = state.kept.list(chat.folder).map(\.command)
+        guard let page else { return ChatSlashMenu(commands: conversation.commands + kept, query: query) }
+        // A page lists no panels of the app's, and for a chat that opens in a terminal nothing of the harness's. One that has
+        // the name of a kept prompt stands before it here too.
+        let own = page.terminal ? [] : conversation.commands
+        let others = kept.isEmpty ? [] : conversation.everyCommand.filter { command in !own.contains { $0.id == command.id } && kept.contains { command.named($0.name) } }
+        let menu = ChatSlashMenu(commands: own + others + kept, query: query)
+        return page.terminal && (kept.isEmpty || menu.rows.isEmpty) ? nil : menu
     }
 
     /// The messages that wait, for the turn's end or for the engine, over the field.
@@ -183,11 +190,12 @@ struct ChatComposer: View {
                     chosen = ChatComposerKeys.moved(chosen, by: 1, count: count)
                     return .handled
                 }
-                // Tab puts the chosen command's name in the field, for the words that follow it.
+                // Tab puts the chosen command's name in the field, for the words that follow it. With no list it goes to the next
+                // place to fill in.
                 .onKeyPress(.tab, phases: .down) { _ in
                     guard !ChatComposerKeys.composing() else { return .ignored }
                     if let file = self.mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
-                    guard let row = self.menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
+                    guard let row = self.menu.flatMap({ row(chosen, of: $0) }) else { return ChatComposerKeys.toBlank() ? .handled : .ignored }
                     insert(row.command)
                     return .handled
                 }
@@ -237,7 +245,7 @@ struct ChatComposer: View {
                 .accessibilityLabel("Message to \(chat.harness.name)")
             if let page {
                 ChatComposerFoot(state: state, chat: chat, conversation: conversation, mode: conversation.capabilities.modes && !page.terminal ? conversation.permissionMode : nil,
-                                 running: false, sending: conversation.sending, page: page, later: state.canRunLater(chat), attach: attach, send: enter,
+                                 running: false, sending: inserts ? .insert : conversation.sending, page: page, later: !inserts && state.canRunLater(chat), attach: attach, send: press,
                                  runLater: { state.runLater(chat) })
                     .equatable()
             } else {
@@ -247,8 +255,8 @@ struct ChatComposer: View {
                                  mode: conversation.capabilities.modes ? conversation.permissionMode : nil,
                                  running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
                                  // The app's own do what they do at once, also while a turn runs, and the harness's wait for its end.
-                                 sending: conversation.sending.map { does in commanded.map { conversation.waits($0) ? .queue : .send } ?? does },
-                                 later: state.canRunLater(chat), attach: attach, send: enter, runLater: { state.runLater(chat) })
+                                 sending: conversation.sending.map { does in inserts ? .insert : commanded.map { conversation.waits($0) ? .queue : .send } ?? does },
+                                 later: !inserts && state.canRunLater(chat), attach: attach, send: press, runLater: { state.runLater(chat) })
                     .equatable()
             }
         }
@@ -270,8 +278,7 @@ struct ChatComposer: View {
                                         hover: point) { mention($0) }
                 } else if let menu {
                     ChatSlashMenuView(menu: menu, none: page == nil ? nil : "\(chat.harness.name) says its commands once it runs. Return sends this as it is.", selected: chosen, room: room, hover: point, choose: { index in
-                        guard let row = row(index, of: menu) else { return }
-                        if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
+                        if let row = row(index, of: menu) { take(row.command) }
                     })
                 }
             }
@@ -287,6 +294,7 @@ struct ChatComposer: View {
             if asks { focused = true }
             // A composer shown again with an @ being typed reads the files it lists.
             if mentions != nil { readFiles() }
+            state.kept.read(chat.folder)
         }
         // A chat is asked for by name: from its row, the bell, the menu bar or a notification.
         .onChange(of: state.terminals.focusRequests, initial: true) {
@@ -297,8 +305,12 @@ struct ChatComposer: View {
         .chatAttachments(state: state, conversation: conversation, focused: $focused)
         .onChange(of: menu?.query) { before, now in
             chosen = 0
-            if before == nil, now != nil { conversation.refreshCommands() }
+            if before == nil, now != nil { conversation.refreshCommands(); state.kept.read(chat.folder) }
         }
+        // Another project's page, in the same place; and a name that comes with its words at once, as from the clipboard, for
+        // which no list opens.
+        .onChange(of: chat.folder) { state.kept.read(chat.folder) }
+        .onChange(of: conversation.draft.hasPrefix("/")) { _, now in if now { state.kept.read(chat.folder) } }
         // The project's files are read when the `@` list opens, and again when it opens later.
         .onChange(of: mentions?.query) { before, now in
             chosen = 0
@@ -352,10 +364,23 @@ struct ChatComposer: View {
         if let file = mentions.flatMap({ row(chosen, of: $0) }) {
             mention(file)
         } else if let row = menu.flatMap({ row(chosen, of: $0) }) {
-            if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
+            take(row.command)
         } else {
             enter()
         }
+    }
+    /// A command chosen in the menu: it is run, or put in the field for the words it needs. A kept prompt is written there.
+    private func take(_ command: ChatCommand) {
+        if command.kind == .kept || command.needsArguments { insert(command) } else { perform(command, arguments: "") }
+    }
+    /// Return, or the button, writes a kept prompt into the field: the one chosen in the list, or the one that is named.
+    private var inserts: Bool {
+        if let row = menu.flatMap({ row(chosen, of: $0) }) { return row.command.kind == .kept }
+        return state.called(in: conversation) != nil
+    }
+    /// The button at the end does what Return does with a kept prompt.
+    private func press() {
+        if let row = menu.flatMap({ row(chosen, of: $0) }), row.command.kind == .kept { insert(row.command) } else { enter() }
     }
 
     private func row(_ index: Int, of menu: ChatSlashMenu) -> ChatSlashMenu.Row? {
@@ -387,9 +412,11 @@ struct ChatComposer: View {
         }
     }
 
-    /// The command's name in the field, for the words that follow it.
+    /// The command's name in the field, for the words that follow it; of a kept prompt its words.
     private func insert(_ command: ChatCommand) {
-        conversation.draft = "/" + command.name + " "
+        if command.kind == .kept {
+            if let prompt = state.kept.list(chat.folder).first(where: { $0.file.path == command.path }) { state.insert(prompt, into: conversation) }
+        } else { conversation.draft = "/" + command.name + " " }
         focused = true
     }
 
@@ -428,6 +455,8 @@ struct ChatComposer: View {
             act { try await conversation.tellUsage(command, arguments: words) }
         case .engine, .prompt, .skill:
             act { try await conversation.give(command, arguments: words) }
+        // Never run: it is written into the field (`insert`).
+        case .kept: break
         }
     }
 
@@ -479,6 +508,7 @@ struct ChatComposer: View {
     /// Sends the message, or queues it while a turn runs. A message that is a command of the menu's does what the
     /// command does, with the words after it: `/rename Cart fix`.
     private func enter() {
+        if state.insertsCalled(in: conversation, again: enter) { return }
         // A picture just pasted goes with it.
         if ChatAdding.busy(conversation) {
             Task { if await ChatAdding.done(conversation) { enter() } }
@@ -565,7 +595,8 @@ struct ChatComposerFoot: View, @MainActor Equatable {
     }
 
     var body: some View {
-        let parts = ChatChoices.parts(ChatChoicesSaid(state, chat: chat, conversation: conversation, page: page != nil), mode: mode)
+        // A page has no word at its end but for a prompt that Return writes into the field.
+        let parts = ChatChoices.parts(ChatChoicesSaid(state, chat: chat, conversation: conversation, page: page != nil), mode: mode, word: page == nil || sending == .insert)
         // How wide it is is read as the row is laid out, and it takes what it is offered, whatever is in it. A width that was
         // measured after the layout stayed what it had been for a moment while the smallest window was made.
         GeometryReader { place in
@@ -593,7 +624,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
                 // the turn they are for.
                 if running { ChatStopButton(quiet: sending != nil) { chat.interrupt() } }
                 if sending != nil || !running {
-                    ChatSendButton(sending: sending, name: chat.harness.name, short: page != nil || !room.word, later: later ? runLater : nil,
+                    ChatSendButton(sending: sending, name: chat.harness.name, short: page != nil && sending != .insert || !room.word, later: later ? runLater : nil,
                                    queue: sending?.answers == true || sending == .add ? { conversation.queue() } : nil, action: send)
                 }
             }
@@ -900,6 +931,39 @@ enum ChatComposerKeys {
             guard text.window?.firstResponder === text, text.string.hasPrefix(words), !text.hasMarkedText() else { return }
             text.insertText("", replacementRange: NSRange(location: 0, length: words.utf16.count))
         }
+    }
+    /// Writes a kept prompt into the field in place of what is there, with its first place to fill in chosen, or the cursor at its
+    /// end. As if it were typed, where the field has the keyboard: ⌘Z then brings back what stood there.
+    @MainActor static func write(_ words: String, in conversation: ChatSessionController) {
+        let chosen = PromptBlanks.ranges(in: words).first ?? NSRange(location: words.utf16.count, length: 0)
+        conversation.inserted = words
+        func choose(_ text: NSTextView) {
+            text.setSelectedRange(chosen)
+            text.scrollRangeToVisible(chosen)
+        }
+        if let text = writing(), text.isEditable, !text.hasMarkedText(), text.string == conversation.draft {
+            text.insertText(words, replacementRange: NSRange(location: 0, length: text.string.utf16.count))
+            if text.string == words {
+                if conversation.draft != words { conversation.draft = words }
+                return choose(text)
+            }
+        }
+        conversation.draft = words
+        // SwiftUI writes a draft into the field a moment later.
+        Task {
+            let clock = ContinuousClock(), end = clock.now + .seconds(1)
+            while clock.now < end, conversation.draft == words {
+                if let text = writing(), text.string == words { return choose(text) }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+    /// Chooses the next place to fill in of the text that is being written. False where it has none.
+    @MainActor static func toBlank() -> Bool {
+        guard let text = writing(), text.isEditable, let next = PromptBlanks.next(in: text.string, after: text.selectedRange()) else { return false }
+        text.setSelectedRange(next)
+        text.scrollRangeToVisible(next)
+        return true
     }
     /// A new line where the text is being written, or at its end when the field cannot say where that is.
     @MainActor static func newline(in draft: Binding<String>) {

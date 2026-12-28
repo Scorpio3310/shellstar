@@ -1361,6 +1361,8 @@ enum ChatComposerSend: Equatable, Sendable {
     case revise
     /// Answers a question with the words, in place of its choices.
     case answer
+    /// Writes the kept prompt that is named into the field, and sends nothing.
+    case insert
 
     /// Nil with nothing to send. `card`: the approval that what is written answers (`ChatSessionController.answering`).
     /// `question`: it answers a question (`ChatSessionController.questioned`).
@@ -1380,6 +1382,7 @@ enum ChatComposerSend: Equatable, Sendable {
         case .deny: "Deny with This"
         case .revise: "Keep Planning"
         case .answer: "Reply with This"
+        case .insert: "Insert"
         }
     }
     /// It answers a card that waits. The message can be queued on purpose then, to go once the turn has ended.
@@ -1393,6 +1396,7 @@ enum ChatComposerSend: Equatable, Sendable {
         case .deny: "Deny, and tell \(name) this instead (Return)"
         case .revise: "Keep planning, with this changed (Return)"
         case .answer: "Answer \(name) with this, in place of the choices (Return)"
+        case .insert: "Write the prompt into the field (Return). It isn’t sent."
         }
     }
 }

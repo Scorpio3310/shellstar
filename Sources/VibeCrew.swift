@@ -214,6 +214,7 @@ struct VibeCrew: Sendable {
         let mark = Data("projection_delta".utf8)
         for line in data.split(separator: UInt8(ascii: "\n")) {
             guard line.range(of: mark) != nil else {
+                if let asks = asks(line) { said.asks = asks; continue }
                 // When a request was made isn't in its record: it was after what stands before it.
                 if let (id, open) = request(line) { if open { said.asked = Asked(id: id, since: seen) } else if said.asked?.id == id { said.asked = nil } }
                 continue
@@ -241,6 +242,13 @@ struct VibeCrew: Sendable {
         return said
     }
     private static func time(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0 / 1_000) } }
+
+    /// A record that the person is asked (`callback_registered`), or that the answer is there (`callback_resolved`). The session's own
+    /// state goes on saying "running" meanwhile (3.2.4 and 3.2.9).
+    private static func asks(_ line: Data) -> Bool? {
+        let end = line.suffix(48)
+        return end.range(of: Data(#""type":"callback_registered""#.utf8)) != nil ? true : end.range(of: Data(#""type":"callback_resolved""#.utf8)) != nil ? false : nil
+    }
 
     /// A record that asks the model (`action_intent`, "completion"), or one that something Vibe was to do is over (`action_result`): the id,
     /// and whether it is still open. The second kind has whole outputs in it, and its id at its start.
@@ -279,7 +287,9 @@ struct VibeCrew: Sendable {
         }
         var said = read(Data(journal.ends().joined(separator: Data("\n".utf8))), after: current?.last ?? -1)
         if said.state == nil, let picture = current?.picture {
+            let asks = said.asks
             said.take(picture)
+            if said.state == .working, asks { said.asks = true }
             if let asked = said.asked, asked.since == nil { said.asked?.since = time((picture["latestTurn"] as? [String: Any])?["startedAt"]) }
         }
         // Who has asked the model is at work, also where nothing else says so.

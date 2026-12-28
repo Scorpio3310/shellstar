@@ -306,6 +306,18 @@ extension Tests {
         records.write("child-1", VibeRecords.state(#"{"activeTurnId":"c:turn:1","callbackId":"b","callbackKind":"approval","type":"blocked"}"#, #"{"status":"in_progress"}"#))
         news = crew.look()
         check(news.first?.asks == true && news.first?.state == .working, "Vibe's subagents: one that waits for an answer works and asks")
+        // As 3.2.4 and 3.2.9 write it: the state stays "running", and the question has records of its own.
+        records.write("child-1", VibeRecords.running)
+        check(crew.look().first?.asks == false, "Vibe's subagents: and has its answer")
+        let journal = records.root.appendingPathComponent("child-1/journal/0000000000000009.jsonl")
+        func note(_ type: String) {
+            let line = #"{"payload":{"callback_id":"approval-7c9c","kind":"approval"},"recovery_journal_record_version":1,"sequence":90,"type":"\#(type)"}"# + "\n"
+            try? ((try? Data(contentsOf: journal)) ?? Data()).appending(line).write(to: journal)
+        }
+        note("callback_registered")
+        check(crew.look().first?.asks == true && crew.agents[0].state == .working, "Vibe's subagents: a question by its own record: \(crew.agents[0])")
+        note("callback_resolved")
+        check(crew.look().first?.asks == false && crew.agents[0].state == .working, "Vibe's subagents: and its answer: \(crew.agents[0])")
         records.write("child-1", VibeRecords.says("Report: in cart.ts"), VibeRecords.done)
         // Vibe takes a picture of the session at its end, and begins a journal that stays empty.
         try? Data().write(to: records.root.appendingPathComponent("child-1/journal/0000000000000025.jsonl"))

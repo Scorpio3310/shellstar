@@ -144,6 +144,8 @@ extension Tests {
         check(!reply.ok && reply.text.contains("has no option called \"Austria\", and its list is open now.") && reply.text.contains("\"Slovenia\", \"Croatia\", \"Italy\""), "An option it has not is answered with those it has: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Croatia"))
         check(reply.ok && reply.text.contains("\"Country\" = \"Croatia\""), "And chosen from the list that is open then: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Size", text: "Small"))
+        check(reply.ok && reply.text.contains("radio \"Small\"") && !reply.text.contains("Gone:"), "Radio buttons filled alone: the one that is on now is told, and nothing is said to be gone: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Size", text: "Huge"))
         check(!reply.ok && reply.text.contains("Its options: \"Small\", \"Large\"."), "So are radio buttons: \(reply.text)")
     }

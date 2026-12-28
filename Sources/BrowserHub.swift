@@ -1285,7 +1285,8 @@ struct BrowserDoing: Sendable, Equatable {
         if Self.isRef(name) { return try Self.ref(name, say) }
         let match = try await tab.page.locate(name, field: field)
         if let found = match.found {
-            learn(tab, [found])
+            // A list of the page has the radio buttons and not their group: known as one of its controls, it would seem gone.
+            if found.role == "radiogroup" { remember(tab, [found]) } else { learn(tab, [found]) }
             return found.ref
         }
         remember(tab, match.some)

@@ -66,9 +66,15 @@ import SwiftUI
     @ObservationIgnored private let shelf: KeptShelf
     /// The sheet closes: something was kept, changed or thrown away, or nothing.
     @ObservationIgnored var close: @MainActor () -> Void = {}
+    /// The text as the sheet opened.
+    private var first: String
+    /// How it is left without its text, which is asked about where that was changed.
+    enum Leaving { case close, trash }
+    var leaving: Leaving?
 
     init(text: String, files: Int, project: String?, everywhere: [KeptPrompt], own: [KeptPrompt], owners: [String: String], shelf: KeptShelf) {
         self.text = text
+        first = text
         self.files = files
         self.project = project
         self.everywhere = everywhere
@@ -88,6 +94,7 @@ import SwiftUI
         self.shelf = shelf
         name = prompt.name
         text = read.text
+        first = read.text
         here = prompt.project != nil
         files = 0
     }
@@ -149,6 +156,19 @@ import SwiftUI
 
     // MARK: What it does
 
+    /// What was written in the text would go with the sheet.
+    var unsaved: Bool { KeptRule.asks.holds && !shut && KeptPrompt.clean(text) != KeptPrompt.clean(first) }
+    /// Cancel, Escape and Move to Trash.
+    func leave(_ how: Leaving = .close) { if unsaved { leaving = how } else { go(how) } }
+    func go(_ how: Leaving) {
+        leaving = nil
+        switch how {
+        case .close: close()
+        case .trash: moveToTrash()
+        }
+    }
+    static let question = "Discard what you changed?", discards = "The text you wrote here isn’t saved."
+
     /// Writes it. The sheet stays when it can't, and says why.
     @discardableResult func keep() -> Task<Void, Never>? {
         guard ready else { return nil }
@@ -193,6 +213,7 @@ import SwiftUI
             guard let read = await Task.detached(operation: { KeptShelf.read(prompt.file) }).value else { return fault = "The file can’t be read any more." }
             was = read
             text = read.text
+            first = read.text
             changed = false
             fault = nil
         }
@@ -273,6 +294,10 @@ struct KeepPromptSheet: View {
             HStack(spacing: 8) { buttons }.padding(16)
         }
         .onAppear { naming = !editor.shut }
+        .alert(KeepPromptEditor.question, isPresented: Binding(get: { editor.leaving != nil }, set: { if !$0 { editor.leaving = nil } }), presenting: editor.leaving) { how in
+            Button("Discard", role: .destructive) { editor.go(how) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text(KeepPromptEditor.discards) }
     }
 
     private func row(_ title: String, top: CGFloat = 0, @ViewBuilder _ value: () -> some View) -> some View {
@@ -324,11 +349,11 @@ struct KeepPromptSheet: View {
 
     @ViewBuilder private var buttons: some View {
         if let prompt = editor.prompt {
-            Button("Move to Trash") { editor.moveToTrash() }.disabled(editor.busy)
+            Button("Move to Trash") { editor.leave(.trash) }.disabled(editor.busy)
             Button("Show in Finder") { show(prompt) }
         }
         Spacer()
-        Button(editor.shut ? "Close" : "Cancel") { editor.close() }.keyboardShortcut(.cancelAction)
+        Button(editor.shut ? "Close" : "Cancel") { editor.leave() }.keyboardShortcut(.cancelAction)
         if !editor.shut {
             Button(editor.button) { editor.keep() }.keyboardShortcut(.defaultAction).disabled(!editor.ready)
                 // In the text Return is a new line.

@@ -49,6 +49,8 @@ enum KeptRule: String {
     case behind
     /// Run Later takes no letters of a name while a list is open.
     case later
+    /// The sheet asks before it closes over a text that was changed.
+    case asks
     #if TESTING
     private static let without = ProcessInfo.processInfo.environment["SHELLSTAR_TEST_WITHOUT"]
     var holds: Bool { Self.without != rawValue }

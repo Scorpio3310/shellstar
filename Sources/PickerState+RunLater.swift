@@ -251,6 +251,10 @@ extension PickerState {
 
     /// What to ask before the app quits. Nil when nothing would be cut off.
     var quitQuestion: String? {
+        guard prompting?.unsaved == true else { return quits }
+        return (quits.map { $0 + " " } ?? "Quit? ") + "What you changed in the prompt isn’t saved."
+    }
+    private var quits: String? {
         if later.running { return "Quit and stop Run Later? " + (later.list.waiting.isEmpty ? "The task at work ends." : "Its other tasks will not start by themselves.") }
         if let words = awayQuit() { return words }
         if let date = later.armed { return "Quit? Run Later starts at \(LaterClock().time(date)) only while \(appName) is open." }

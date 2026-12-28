@@ -446,6 +446,32 @@ extension Tests {
         check(link.shut && !link.ready && link.leads.hasSuffix("away.md"), "A link is shown with where it leads, and can't be saved: \(link.leads)")
         try desk.put("odd.md", "Fix it.\u{E0064}\u{E0065}\u{E006C}")
         check(edit("odd").was?.bare == true && edit("odd").text == "Fix it." && edit("look").was?.bare == false, "The sheet knows when something that doesn't show was left out")
+        // What was changed in the text is asked about before the sheet goes, and only that.
+        try desk.put("asked.md", "As it was")
+        for new in [true, false] {
+            let sheet = new ? editor("As it was") : edit("asked")
+            var closed = 0
+            sheet.close = { closed += 1 }
+            sheet.name = "another"
+            sheet.text += "\n"
+            check(!sheet.unsaved, "\(new): A name, or an empty line, is no text that would be lost")
+            sheet.text = "As it was, and more"
+            sheet.leave()
+            check(sheet.leaving == .close && closed == 0, "\(new): With other words in it Cancel asks, and the sheet stays")
+            sheet.leaving = nil
+            check(closed == 0 && sheet.text == "As it was, and more", "\(new): Cancel there leaves all as it is")
+            if !new {
+                sheet.leave(.trash)
+                check(sheet.leaving == .trash && desk.text("asked") == "As it was", "Move to Trash asks too, and moves nothing before the answer")
+                sheet.leaving = nil
+            }
+            sheet.leave()
+            sheet.go(.close)
+            check(closed == 1 && sheet.leaving == nil, "\(new): Discard closes it")
+            sheet.text = "As it was"
+            sheet.leave()
+            check(closed == 2 && sheet.leaving == nil, "\(new): Put back as it was there is nothing to ask")
+        }
         let gone = edit("odd")
         await gone.moveToTrash()?.value
         check(desk.text("odd") == nil && desk.trashed.contains { $0.hasSuffix("odd.md") }, "Move to Trash moves it")
@@ -794,6 +820,9 @@ extension Tests {
         check(state.title(.keepPrompt) == "Keep Unsent Message as a Prompt…", "With words in the field it keeps those")
         state.perform(.keepPrompt)
         check(await commandSoon { state.prompting?.text == "Explain ___ in plain words." && state.prompting?.files == 1 } && conversation.draft == "Explain ___ in plain words." && conversation.attachments.count == 1, "and leaves the field as it is")
+        check(state.quitQuestion?.contains("prompt") != true, "A sheet that nothing was changed in is no reason to ask before a quit: \(state.quitQuestion ?? "-")")
+        state.prompting?.text += " And say why."
+        check(state.quitQuestion?.hasSuffix("What you changed in the prompt isn’t saved.") == true, "One with other words is: \(state.quitQuestion ?? "-")")
         state.prompting?.close()
         conversation.attachments = []
         conversation.draft = ""
@@ -983,6 +1012,15 @@ extension Tests {
         let (other, its) = try await shown(edit)
         check(its.contains { $0.text == "Edit Prompt" } && ["Move to Trash", "Show in Finder", "Cancel"].allSatisfy { button in its.contains { $0.role == "AXButton" && $0.text == button && $0.enabled } }
               && its.first { $0.role == "AXButton" && $0.text == "Save" }?.enabled == false, "Edit Prompt has its own buttons, and Save is off: \(its.filter { $0.role == "AXButton" }.map(\.text))")
+        edit.text = "Look over the diff, and the checks."
+        try await settle(other)
+        _ = other.contentView?.performKeyEquivalent(with: key(53, "\u{1B}"))
+        let asked = edit.leaving
+        // Before the question itself comes up: these windows are never shown.
+        edit.leaving = nil
+        check(asked == .close && left == 0, "Escape asks before a changed text goes: \(String(describing: asked)), \(left)")
+        edit.text = "Look over the diff."
+        try await settle(other)
         _ = other.contentView?.performKeyEquivalent(with: key(53, "\u{1B}"))
         check(await commandSoon { left == 1 } && desk.text("look-over-diff") != nil, "Escape closes it, and nothing has changed")
         other.contentView = nil

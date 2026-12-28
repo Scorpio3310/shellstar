@@ -569,7 +569,7 @@ extension ChatSessionController {
     }
     /// Why there may be more than the lists have, each reason in a sentence. Empty where nothing is known to be missing.
     var least: [String] {
-        [blind.map(ChatChangesStrip.blind), undo.writing.map { ChatChangesStrip.writing($0.names) }].compactMap(\.self) + allChanges.least
+        [blind.map(ChatChangesStrip.blind), undo.overdue ? ChatChangesStrip.overdue : nil, undo.writing.map { ChatChangesStrip.writing($0.names) }].compactMap(\.self) + allChanges.least
     }
     /// Whether the chat ran commands, which may have changed something elsewhere that nobody saw.
     var ranCommands: Bool { turns.contains(where: ChatUndo.ran) }

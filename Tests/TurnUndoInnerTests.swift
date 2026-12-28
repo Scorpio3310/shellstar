@@ -327,7 +327,7 @@ extension Tests {
             try bench.git(["-C", "in", "reflog", "expire", "--expire=now", "--all"])
             try bench.git(["-C", "in", "gc", "-q", "--prune=now"])
             let again = TurnUndo(folder: bench.store.folder, place: bench.place, limits: bench.store.limits, tools: bench.tools), lines = try await again.lines(of: turn.id).get()
-            check(turn.inner!.flatMap(\.files).allSatisfy { if case .text? = lines[$0.path] { true } else { false } }, "kinds: \(kind.name): once the person's repository has cleaned up, the turn's lines are still there: \(lines.filter { if case .words = $0.value { true } else { false } })")
+            check(turn.inner?.isEmpty == false && (turn.inner ?? []).flatMap(\.files).allSatisfy { if case .text? = lines[$0.path] { true } else { false } }, "kinds: \(kind.name): once the person's repository has cleaned up, the turn's lines are still there: \(lines.filter { if case .words = $0.value { true } else { false } })")
             await again.warm()
             let next = try await again.warm() == nil ? bench.turn { try bench.write("in/a.txt", "4\n") } : nil
             check(files(next) == ["\(name)/a.txt"], "kinds: \(kind.name): and so are the next turn's: \(files(next))")
@@ -368,6 +368,7 @@ extension Tests {
         let first = try await bench.turn { try bench.write("web/a.txt", "2\n") }!
         for number in 3 ..< 8 { _ = try await bench.turn { try bench.write("web/a.txt", "\(number)\n") } }
         let inner = bench.place.appendingPathComponent("inner")
+        guard fm.fileExists(atPath: inner.path) else { return check(false, "tidy: the repositories inside have stores of their own") }
         func pictures() -> Int { (fm.enumerator(atPath: inner.path)?.allObjects as? [String] ?? []).count { $0.contains("refs/pictures/") } }
         let before = pictures()
         await bench.store.tidy(keeping: 2)

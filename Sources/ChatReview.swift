@@ -324,6 +324,8 @@ struct ChatChangesStrip: View {
     static func blind(_ reason: UndoReason) -> String { "What some commands changed isn’t counted: " + reason.because }
     /// In a chat that ran commands: nobody tells the app of a file that a script writes by a path of its own.
     static let elsewhere = "A script can change files elsewhere that \(appName) doesn’t see."
+    /// While a look at the folder is due and doesn't come, as on a busy Mac.
+    static let overdue = "The folder hasn’t been looked through since the last steps, so what they changed may be missing."
     static func writing(_ names: [String]) -> String {
         some(names) + (names.count == 1 ? " is still running, and may be changing files." : " are still running, and may be changing files.")
     }

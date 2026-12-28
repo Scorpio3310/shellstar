@@ -91,6 +91,29 @@ final class ChatUndo {
     /// The turn, for the next look: a step has ended since the last one began. And when that one may be.
     @ObservationIgnored private var wanted: (@MainActor () -> ChatTurn?)?
     @ObservationIgnored private var rested = ContinuousClock.now
+    /// A look that is due hasn't come for a while, as on a Mac that a model keeps busy: what the last steps changed may be missing.
+    private(set) var overdue = false
+    /// How long one may take before that is said. The usual look is there sooner, and the word would come and go at every step.
+    @ObservationIgnored var lag: Duration = .seconds(3)
+    @ObservationIgnored private var lagging: Task<Void, Never>?
+    /// A look is being taken.
+    @ObservationIgnored private var seeing = false
+    /// Whether what the steps changed is still to be looked for, in the middle of a turn or after its end. `fresh`: a look has just come.
+    private func owe(fresh: Bool = false) {
+        let owed = wanted != nil || seeing || !ending.isEmpty
+        if !owed || fresh && !overdue {
+            lagging?.cancel()
+            lagging = nil
+        }
+        if !owed, overdue { overdue = false }
+        guard owed, !overdue, lagging == nil else { return }
+        lagging = Task { [weak self, lag] in
+            try? await Task.sleep(for: lag)
+            guard !Task.isCancelled, let self else { return }
+            lagging = nil
+            overdue = true
+        }
+    }
     /// How many looks there were, for the checks.
     @ObservationIgnored private(set) var looks = 0
     /// How long after a look the next one may be taken.
@@ -98,7 +121,7 @@ final class ChatUndo {
     /// The answers for the turns that ended while the chat is open, and who waits for the ones to come.
     private var answers: [String: Answer] = [:]
     @ObservationIgnored private var waiters: [String: [CheckedContinuation<Answer, Never>]] = [:]
-    private(set) var ending = Set<String>()
+    private(set) var ending = Set<String>() { didSet { owe() } }
     /// How much of what the turns from before changed is being looked up. Until it is there, their files are not all known.
     var looking = 0
     /// The files that the harness said it made in a turn and that are not there any more: made and deleted again, they are no
@@ -272,13 +295,16 @@ final class ChatUndo {
     func glance(_ turn: @escaping @MainActor () -> ChatTurn?) {
         guard keeper.keeps, off == nil, let ticket = under else { return }
         wanted = turn
+        owe()
         guard glancing == nil else { return }
         glancing = Task { [weak self, store] in
             while let self, let asked = wanted, under === ticket {
                 if rested > .now { try? await Task.sleep(until: rested, clock: .continuous) }
                 guard under === ticket else { break }
                 wanted = nil
+                seeing = true
                 let began = ContinuousClock.now, found = await store.glance(ticket)
+                seeing = false
                 rested = .now + rest(.now - began)
                 looks += 1
                 guard under === ticket, let turn = asked(), turn.open else { break }
@@ -290,8 +316,10 @@ final class ChatUndo {
                     let gone = await Self.judged(Self.made([turn], folder), folder)
                     if under === ticket { pass([turn.id], gone) }
                 }
+                if case .seen = found { owe(fresh: true) } else { owe() }
             }
             self?.glancing = nil
+            self?.owe()
             // The next turn has begun meanwhile.
             if let self, let wanted, under != nil { glance(wanted) }
         }
@@ -302,6 +330,7 @@ final class ChatUndo {
 
     /// A turn has ended. The picture after it is asked for at once, before a message that waited for the end can go.
     func ended(_ turn: ChatTurn) {
+        defer { owe() }
         let began = going, alone = unasked
         going = nil
         unasked = nil

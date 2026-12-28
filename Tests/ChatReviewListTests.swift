@@ -27,6 +27,15 @@ extension Tests {
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }
+        /// The same for what a check itself is about: false when it doesn't come.
+        func comes(_ done: () -> Bool) async -> Bool {
+            let end = ContinuousClock.now + .seconds(60)
+            while !done() {
+                if ContinuousClock.now >= end { return false }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
         /// A turn: what the harness edits, each written and said, what a subagent of it does, and what its command does.
         @discardableResult func turn(_ edits: [DiffModel] = [], agent: [DiffModel] = [], _ command: () throws -> Void = {}) async throws -> String {
             number += 1
@@ -169,6 +178,7 @@ extension Tests {
         try await undoReviewPlaces(root)
         try await undoReviewOutside(root)
         try await undoReviewGlance(root)
+        try await undoReviewOverdue(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
     }
@@ -427,6 +437,54 @@ extension Tests {
               && ChatReviewSheet.others(["A", "B"])?.hasSuffix("may be theirs.") == true && ChatReviewSheet.others([]) == nil, "strip: in Undo's words")
     }
 
+    /// On a Mac that is kept busy the look at what a step changed comes late. Until it is there the line says "At least", in the middle
+    /// of a turn and at its end.
+    @MainActor private static func undoReviewOverdue(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review overdue"), bench = it.bench, chat = it.chat, engine = it.engine, store = it.keeper.store(bench.project)
+        for name in ["a.txt", "b.txt", "c.txt"] { try bench.write(name, "1\n") }
+        await store.warm()
+        chat.undo.rest = { _ in .milliseconds(20) }
+        chat.undo.lag = .milliseconds(150)
+        // Something else has the store, for as long as it takes.
+        let done = DispatchSemaphore(value: 0)
+        func hold() { store.schedule { _ in done.wait() } }
+        var number = 0
+        func step(_ work: () throws -> Void) async throws {
+            number += 1
+            await engine.say(.toolStarted(id: "s-\(number)", name: "Step", kind: .execute, title: "make"))
+            try work()
+            await engine.say(.toolFinished(id: "s-\(number)", output: "", failed: false))
+        }
+        try await chat.send("Go")
+        try await it.until { chat.openTurn != nil }
+        try await step { try bench.write("a.txt", "2\n") }
+        try await it.until { it.strip == ["a.txt"] && !chat.undo.overdue }
+        check(chat.least.isEmpty, "overdue: once the look is there nothing is said: \(chat.least)")
+
+        hold()
+        try await step { try bench.write("b.txt", "2\n") }
+        let said = await it.comes { chat.undo.overdue }
+        check(said && it.strip == ["a.txt"] && chat.least == [ChatChangesStrip.overdue], "overdue: while the look at a step is due, the line says that something may be missing: \(it.strip) \(chat.least)")
+        done.signal()
+        let there = await it.comes { it.strip == ["a.txt", "b.txt"] && !chat.undo.overdue }
+        check(there && chat.least.isEmpty, "overdue: and no longer once it has come: \(it.strip) \(chat.least)")
+
+        try await step { try bench.write("c.txt", "2\n") }
+        hold()
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+        let last = chat.turns.last?.id ?? "", late = await it.comes { chat.undo.overdue }
+        check(late && chat.least.contains(ChatChangesStrip.overdue), "overdue: nor is a turn's end silent while its last look is due: \(chat.least)")
+        done.signal()
+        _ = await chat.undo.result(of: last)
+        check(it.names == ["a.txt", "b.txt", "c.txt"] && !chat.undo.overdue && chat.least.isEmpty, "overdue: and with that one all of it is there: \(it.names) \(chat.least)")
+        // Without copies there is no look, and none is waited for.
+        it.keeper.keeps = false
+        try await it.turn { try bench.write("a.txt", "3\n") }
+        try? await Task.sleep(for: .milliseconds(300))
+        check(!chat.undo.overdue && chat.least == [ChatChangesStrip.blind(.off)], "overdue: nor without copies, which has a reason of its own: \(chat.least)")
+    }
+
     /// While a turn runs, the strip and Review have what its commands did too, with the numbers that its end will have.
     @MainActor private static func undoReviewGlance(_ root: URL) async throws {
         let it = try ReviewBench(root, "review glance"), bench = it.bench, chat = it.chat, engine = it.engine
@@ -455,7 +513,7 @@ extension Tests {
             try fm.removeItem(atPath: bench.path("b.txt"))
             try bench.write(".env", "KEY=another\n")
         }
-        try await it.until { it.strip.count == 4 }
+        guard await it.comes({ it.strip.count == 4 }) else { return check(false, "glance: a command's four files are in the strip while the turn runs: \(it.strip)") }
         check(it.strip == ["a.txt", "b.txt", "made/by command.txt", ".env"] && it.sum() == (4, 3, 2), "glance: a command's files are in the strip while the turn runs, changed, deleted and new, and what is never copied: \(it.strip) \(it.sum())")
         check(chat.standing == ChatChangesStrip.files(of: chat) && it.file("b.txt")?.deleted == true && it.file("made/by command.txt")?.created == true && chat.asides.map(\.shown) == [".env"],
               "glance: and in Review, with what is never copied by its name")
@@ -760,7 +818,7 @@ extension Tests {
         try "1\n".write(toFile: made + "/a.txt", atomically: false, encoding: .utf8)
         try bench.git(["init", "-q", made])
         let four = try await it.turn { try fm.moveItem(atPath: made, toPath: bench.path("new")); runs.withLock { $0 = ["python3"] } }
-        try await it.until { chat.undo.writing != nil }
+        guard await it.comes({ chat.undo.writing != nil }) else { return check(false, "places: what a turn left at work is followed") }
         check(chat.least == ["python3 is still running, and may be changing files.", "Something changed in new, a repository of its own, and which files isn’t known."] && !it.strip.isEmpty, "places: what is missing is said, each with its reason: \(chat.least)")
         check(it.card(four).rows.map(\.path) == ["new"] && it.card(four).foot?.hasSuffix("Changes in new, a repository of its own, are not undone.") == true, "places: and on the card: \(it.card(four).foot ?? "nothing")")
         try bench.write("late.txt", "x\n")
@@ -954,7 +1012,8 @@ extension Tests {
         check(it.file("film.bin")?.created == true && it.file("grows.csv")?.created == false && it.file("old.pem")?.deleted == true && it.file(".env")?.created == false, "uncopied: as what it is: new, changed or gone, also one that has grown too large")
         check(it.file(".env")?.words == UndoAside(shown: "", why: .secret).words && it.file("film.bin")?.words == UndoAside(shown: "", why: .large).words && chat.standing.allSatisfy { $0.path.hasSuffix("a.txt") || $0.hunks.isEmpty && $0.added == 0 },
               "uncopied: Review says why it has no lines: \(it.file(".env")?.words ?? "nothing")")
-        check(await chat.takeBack([it.file(".env")!]) == [".env stays as it is. " + UndoAside.stays] && bench.read(".env") == "KEY=another\n", "uncopied: and doesn't take it back")
+        guard let env = it.file(".env") else { return check(false, "uncopied: what is never copied is in Review: \(it.names)") }
+        check(await chat.takeBack([env]) == [".env stays as it is. " + UndoAside.stays] && bench.read(".env") == "KEY=another\n", "uncopied: and doesn't take it back")
         let again = try await it.again()
         check(again.standing.map(\.path) == chat.standing.map(\.path), "uncopied: after a new start it is the same")
         await chat.undo.undo(two, edits: [])
@@ -983,12 +1042,12 @@ extension Tests {
         // A program runs on, writes, and ends.
         runs.withLock { $0 = ["python3 build.py"] }
         let left = try await it.turn { try bench.write("a.txt", "3\n") }
-        try await it.until { chat.undo.writing != nil }
+        guard await it.comes({ chat.undo.writing != nil }) else { return check(false, "after: what a turn left at work is followed") }
         check(chat.undo.writing?.names == ["python3 build.py"] && maybe(chat).isEmpty, "after: what the turn left at work is known by its name")
         try bench.write("out/late.txt", "x\ny\n")
         try fm.removeItem(atPath: bench.path("mine.txt"))
         runs.withLock { $0 = [] }
-        try await it.until { chat.undo.writing == nil && !maybe(chat).isEmpty }
+        guard await it.comes({ chat.undo.writing == nil && !maybe(chat).isEmpty }) else { return check(false, "after: when it has ended, the folder is looked at once more") }
         check(maybe(chat) == ["mine.txt", "out/late.txt"] && it.names == ["a.txt", "b.txt"] && it.sum() == (2, 3, 3), "after: what changed until it ended is named apart, and doesn't count: \(maybe(chat)), \(it.names) \(it.sum())")
         let late = chat.allChanges.maybe.last
         check(late?.created == true && late?.added == 2 && late?.words == DiffModel.after && late?.stays == DiffModel.after && chat.allChanges.maybe.first?.deleted == true, "after: with what it was, and why it isn't sure")

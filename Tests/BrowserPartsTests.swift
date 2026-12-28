@@ -19,6 +19,7 @@ extension Tests {
         try await partsPorts(temp)
         try await partsManners(temp)
         try await partsSeveral(temp)
+        try await partsKeeps(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -320,6 +321,100 @@ extension Tests {
         let wrong = await bench.send(.click, BrowserArguments(ref: "Plain", how: "gently"))
         check(!wrong.ok && wrong.text.contains("how is double, right or hover"), "Another word is refused: \(wrong.text)")
         check(bench.steps.contains("Pointed at \"Report\"") && bench.steps.contains("Double-clicked \"Title\"") && bench.steps.contains("Right-clicked \"File\""), "The person reads each as what it was: \(bench.steps)")
+    }
+
+    /// A form's fields are looked at once more when all are filled: what a page took away again is said, and of a field with
+    /// suggestions the one with the same text is chosen, if there is exactly one.
+    static func partsKeeps(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func field(_ id: String, _ label: String, roles: Bool = true) -> String {
+            "<div><label>\(label) <input id=\(id)\(roles ? " role=combobox aria-expanded=false aria-controls=\(id)l" : "")></label><div id=\(id)l\(roles ? " role=listbox" : "") hidden></div></div>"
+        }
+        // Suggestions come a moment after the typing, and a field that is left keeps only what was chosen from them, as those of MUI do.
+        let script = """
+            const $ = id => document.getElementById(id), all = ['London', 'Londonderry', 'New London', 'Paris', 'Springfield', 'Springfield'];
+            window.hits = 0;
+            function wire(id, { roles = true, free = false, old = '' } = {}) {
+              const i = $(id), l = $(id + 'l'); let ok = old, t; i.value = old;
+              const show = on => { l.hidden = !on; if (roles) i.setAttribute('aria-expanded', String(on)) };
+              i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => {
+                l.replaceChildren(...all.filter(c => i.value && c.toLowerCase().includes(i.value.toLowerCase())).map(c => {
+                  const d = document.createElement('div'); d.textContent = c; if (roles) d.setAttribute('role', 'option'); else d.style.cursor = 'pointer';
+                  d.addEventListener('mousedown', e => { e.preventDefault(); i.value = ok = c; hits++; show(false) }); return d }));
+                show(l.children.length > 0) }, 120) });
+              i.addEventListener('blur', () => { clearTimeout(t); setTimeout(() => { show(false); if (!free && i.value !== ok) i.value = ok = old }, roles ? 100 : 30) });
+            }
+            """
+        bench.server.put("/trip", title: "Trip", field("city", "City") + field("from", "From") + field("plain", "Plain", roles: false) + "<button id=clear hidden>Clear</button>" + field("free", "Free")
+            + "<div><label>Tags <input id=tags></label><span id=chips></span></div><div><label>Amount <input id=amount></label></div>"
+            + "<div><label>Class <select id=class><option>Any<option>First</select></label> <label><input type=checkbox id=box> Meals</label></div>"
+            + "<div><label>Note <input id=note></label> <label>Reset <input id=reset></label></div>" + field("to", "To") + "<button id=send onclick=\"sent = 1\">Send</button><script>\(script)"
+            + "wire('city'); wire('from', { old: 'Paris' }); $('plain').addEventListener('input', () => { $('clear').hidden = !$('plain').value });"
+            + " wire('plain', { roles: false }); wire('free', { free: true }); wire('to');"
+            + "$('tags').addEventListener('blur', () => { if ($('tags').value) { const c = document.createElement('b'); c.textContent = $('tags').value; $('chips').append(c); $('tags').value = '' } });"
+            + "$('amount').addEventListener('blur', () => { if ($('amount').value) $('amount').value = '12.50' });"
+            + "$('reset').addEventListener('input', () => { $('class').selectedIndex = 0; $('box').checked = false })</script>")
+        await bench.open("/trip")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        func holds(_ id: String) async -> String { await engineValue(tab, "document.getElementById('\(id)').value") }
+        func fill(_ fields: [(String, String)]) async -> BrowserReply { await bench.send(.fill, BrowserArguments(fields: fields.map { .init(name: $0.0, value: $0.1) })) }
+
+        var reply = await fill([("City", "London"), ("Note", "a")])
+        var now = await holds("city")
+        check(reply.ok && now == "London" && reply.text.hasPrefix("Filled 2 fields.") && reply.text.contains("Chose \"London\" from the suggestions of \"City\"."),
+              "A field that keeps only a suggestion gets the one with the same text: \(now) \(reply.text)")
+        reply = await fill([("City", "Lon"), ("Note", "b")])
+        let note = await holds("note")
+        check(!reply.ok && note == "b" && reply.text.hasPrefix("Filled 1 of 2 fields.") && reply.text.contains("\"City\" did not keep \"Lon\": the page wants one of its suggestions: \"London\", \"Londonderry\", \"New London\""),
+              "With no such one the reply says that the field did not keep its text, and names them: \(reply.text)")
+        check(reply.text.contains("option \"Londonderry\" [e"), "And they show in the page, to be clicked: \(reply.text)")
+        var hits = await engineValue(tab, "String(hits)")
+        reply = await fill([("City", "Springfield"), ("Note", "c")])
+        var after = await engineValue(tab, "String(hits)")
+        check(!reply.ok && after == hits && reply.text.contains("suggestions: \"Springfield\", \"Springfield\""), "Of two with the same text none is chosen: \(reply.text)")
+        reply = await fill([("City", "Atlantis"), ("From", "Atlantis"), ("Note", "d")])
+        check(!reply.ok && reply.text.hasPrefix("Filled 1 of 3 fields.") && reply.text.contains("\"City\" is empty again.") && reply.text.contains("\"From\" is back at \"Paris\"."),
+              "Without suggestions the reply says what the fields hold: \(reply.text)")
+        reply = await fill([("From", "London"), ("Plain", "London"), ("Free", "Anywhere"), ("Note", "e")])
+        let from = await holds("from"), plain = await holds("plain"), free = await holds("free")
+        check(reply.ok && from == "London" && plain == "London" && free == "Anywhere" && reply.text.hasPrefix("Filled 4 fields.") && !reply.text.contains("\n\"Free\"") && !reply.text.contains("of \"Free\""),
+              "So it is with one that goes back to its old value, and with a list that says nothing of itself. One that takes any text is left alone: \(from), \(plain), \(free) \(reply.text)")
+
+        reply = await fill([("Plain", "Lon"), ("Note", "e")])
+        check(!reply.ok && reply.text.contains("suggestions: \"London\", \"Londonderry\", \"New London\"\n"), "What else comes with the text, as a button that empties the field, is no suggestion: \(reply.text)")
+
+        // The last one has the focus still, and would be emptied by the click on the form's button.
+        reply = await fill([("Note", "f"), ("To", "London")])
+        _ = await bench.send(.click, BrowserArguments(ref: "Send"))
+        try await Task.sleep(for: .milliseconds(250))
+        now = await holds("to")
+        check(reply.ok && now == "London" && reply.text.contains("Chose \"London\" from the suggestions of \"To\"."), "The last field keeps it too, when the form's button is clicked: \(now) \(reply.text)")
+        reply = await fill([("Note", "g"), ("To", "Lon")])
+        check(reply.ok && reply.text.contains("\"To\" shows suggestions, and the page may want one of them."), "And of one whose text is none of them the reply says that it shows some: \(reply.text)")
+
+        reply = await fill([("Note", "g"), ("To", "Atlantis")])
+        now = await holds("to")
+        check(!reply.ok && now.isEmpty && reply.text.hasPrefix("Filled 1 of 2 fields.") && reply.text.contains("\"To\" is empty again."), "One without suggestions for its text is left, to see what it keeps: \(now) \(reply.text)")
+        reply = await fill([("Free", "Elsewhere")])
+        let focus = await engineValue(tab, "document.activeElement.id")
+        now = await holds("free")
+        check(reply.ok && now == "Elsewhere" && focus == "free" && reply.text.hasPrefix("Filled 1 field."), "One that takes any text has the focus again afterwards: \(focus) \(reply.text)")
+        reply = await fill([("Tags", "red"), ("Note", "h")])
+        let chips = await engineValue(tab, "Array.from(document.getElementById('chips').children).map(c => c.textContent).join()")
+        check(reply.ok && chips == "red" && reply.text.contains("\"Tags\" is empty again, and \"red\" stands beside it now."), "A field for tags does not get a word twice: \(chips) \(reply.text)")
+        reply = await fill([("Amount", "12,5"), ("Note", "i")])
+        check(reply.ok && reply.text.contains("\"Amount\" holds something else than was given. Value now: \"12.50\""), "What the page writes in another way when the field is left is said: \(reply.text)")
+        reply = await fill([("Class", "First"), ("Meals", "true"), ("Reset", "x")])
+        check(!reply.ok && reply.text.hasPrefix("Filled 1 of 3 fields.") && reply.text.contains("\"Class\" is back at \"Any\".") && reply.text.contains("\"Meals\" is off again."), "A choice and a box that a later field undid are said too: \(reply.text)")
+
+        // In a search any words do, and a suggestion may lead away.
+        bench.server.put("/find", title: "Find", "<form role=search onsubmit='return false'><label>Pages <input id=note></label>" + field("words", "Words") + "</form><script>\(script)wire('words', { free: true })</script>")
+        await bench.open("/find")
+        reply = await fill([("Pages", "all"), ("Words", "London")])
+        hits = await engineValue(tab, "String(hits)")
+        after = await holds("words")
+        check(reply.ok && hits == "0" && after == "London" && !reply.text.contains("from the suggestions") && !reply.text.contains("may want"), "In a search no suggestion is chosen: \(reply.text)")
     }
 
     /// A list that takes several options is given several at once.

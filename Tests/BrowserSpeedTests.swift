@@ -124,6 +124,7 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     func wide() async throws -> PageWidth { try await clock.time("wide") { try await inner.wide() } }
     func viewed(_ look: PageLook) async throws -> PageViewed { try await clock.time("viewed") { try await inner.viewed(look) } }
     var unusedKey: Bool { inner.unusedKey }
+    func around(_ refs: [String], texts: [String]) async throws -> [PageSurroundings] { try await clock.time("target") { try await inner.around(refs, texts: texts) } }
     func toEnd(_ ref: String) async throws -> Bool { try await clock.time("target") { try await inner.toEnd(ref) } }
     func option(_ ref: String, value: String) async throws -> PageElement { try await clock.time("select") { try await inner.option(ref, value: value) } }
     func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { try await clock.time("scroller") { try await inner.scroller(ref, way: way) } }

@@ -1373,6 +1373,20 @@ extension PageScripts {
         const el = controlOf(resolve(a.ref)), lines = s => String(s == null ? '' : s).replace(/\r\n?/g, '\n');
         return typeof el.value === 'string' && lines(el.value) === lines(a.text);
       }
+      // Of each of these fields: whether it shows suggestions of the page's own and may want one of them, which in a search
+      // it does not, and how often the words around it, up to the next field, have the text it is given.
+      const ANY_FIELD = 'input:not([type=hidden]), select, textarea, [contenteditable]';
+      function around(a) {
+        return (a.refs || []).map((ref, i) => {
+          let el;
+          try { el = controlOf(resolve(ref)); } catch (_) { return { offers: false, named: 0 }; }
+          let box = el;
+          for (let n = up(el), k = 0; n && n.nodeType === 1 && k < 6 && n.querySelectorAll(ANY_FIELD).length < 2; n = up(n), k++) box = n;
+          const text = fold((a.texts || [])[i] || ''), named = text && box !== el ? fold(lines(box).join(' ')).split(text).length - 1 : 0;
+          const own = el.localName === 'select' || el.hasAttribute('list') || el.type === 'search' || !!el.closest('[role=search], search');
+          return { named, offers: !own && (roleOf(el) === 'combobox' || /^(list|both)$/.test(el.getAttribute('aria-autocomplete') || '') || el.getAttribute('aria-haspopup') === 'listbox') };
+        });
+      }
       // Puts the caret at the end of a field's text, where typing goes on. False where only a key can, as in a field for a
       // number or an email address, which takes no selection from a script.
       function toEnd(a) {
@@ -1951,7 +1965,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, before, proof, pictures, wide, locate, viewed, option, scroller, scrolled: () => held(false), shift };
+      const api = { snapshot, find, target, setValue, holds, around, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, before, proof, pictures, wide, locate, viewed, option, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

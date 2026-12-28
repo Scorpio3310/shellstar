@@ -279,6 +279,14 @@ struct PagePick: Codable, Sendable, Equatable {
     var title: String
 }
 
+/// What stands around a field of a form.
+struct PageSurroundings: Codable, Sendable, Equatable {
+    /// It shows suggestions of the page's own, and may want one of them.
+    var offers = false
+    /// How often the words around it have the text it is given.
+    var named = 0
+}
+
 /// Where to act on an element, worked out right before acting: the element has been scrolled into view.
 struct PageTarget: Codable, Sendable, Equatable {
     /// Its middle, in the viewport.
@@ -340,6 +348,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// Whether a field holds exactly this text.
     static func holds(_ tab: BrowserTab, ref: String, text: String) async throws -> Bool {
         try await call(evaluator(tab), "holds", Arguments(ref: ref, text: text), as: Bool.self)
+    }
+    /// What stands around each of these fields, with the text it is given.
+    static func around(_ tab: BrowserTab, refs: [String], texts: [String]) async throws -> [PageSurroundings] {
+        try await call(evaluator(tab), "around", Arguments(refs: refs, texts: texts), as: [PageSurroundings].self)
     }
     /// Puts the caret at the end of a field's text. False where only a key can.
     static func toEnd(_ tab: BrowserTab, ref: String) async throws -> Bool { try await call(evaluator(tab), "toEnd", Arguments(ref: ref), as: Bool.self) }
@@ -483,6 +495,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// What a call sends: every field the library may read, absent when nil.
     struct Arguments: Encodable {
         var ref: String? = nil
+        var refs: [String]? = nil
+        var texts: [String]? = nil
         var scope: String? = nil
         var role: String? = nil
         var name: String? = nil

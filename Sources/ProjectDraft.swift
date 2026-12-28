@@ -53,6 +53,7 @@ extension PickerState {
     /// change of one of them it is made again, and what was written goes with it.
     func settleDraft() {
         guard selected != nil, ChatSurface.offered(tool) else { return }
+        if waitsForFolder { return look() }
         let folder = path, before = drafts.chats[folder]
         let model = chosen?.id ?? modelID, engine = engine
         if let before, before.tool == tool, before.model == model, before.engine?.identity == engine.identity { return }
@@ -67,6 +68,9 @@ extension PickerState {
         if let left = before?.conversation { carry(from: left, to: conversation) }
         drafts.before.removeValue(forKey: folder)?.restore(into: conversation)
     }
+    /// Files were added to what was written there before the last quit, and the project's folder is away: put back now, the ones in it would
+    /// be lost.
+    private var waitsForFolder: Bool { drafts.before[path].map { !$0.whole } == true && !folder(path) }
     /// Moves what one composer holds to another, and the mode, where both are of one harness: another one's words do not
     /// name one of its modes. A picture that is still being made ready comes a moment later.
     private func carry(from left: ChatSessionController, to next: ChatSessionController) {

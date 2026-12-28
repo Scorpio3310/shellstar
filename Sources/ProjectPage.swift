@@ -124,7 +124,12 @@ struct ProjectPage: View {
     /// What the page's chat is made of.
     private struct Basis: Equatable {
         let path, tool, model, engine: String
-        @MainActor init(_ state: PickerState) { (path, tool, model, engine) = (state.path, state.tool, state.chosen?.id ?? state.modelID, state.engine.identity) }
+        /// Its folder is there: what waited for it can come back (`PickerState.settleDraft`).
+        let there: Bool
+        @MainActor init(_ state: PickerState) {
+            (path, tool, model, engine) = (state.path, state.tool, state.chosen?.id ?? state.modelID, state.engine.identity)
+            there = state.available(state.path)
+        }
     }
     /// What a look at the worktrees follows.
     private struct Trees: Equatable {

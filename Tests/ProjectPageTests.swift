@@ -23,6 +23,7 @@ extension Tests {
         try await pageChats(root)
         try await pagePlace(root)
         try await pageStands(root)
+        try await keptAway(root)
     }
 
     private static func soon(_ limit: Duration = .seconds(20), _ done: () async -> Bool) async -> Bool {

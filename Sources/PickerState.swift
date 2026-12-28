@@ -741,6 +741,9 @@ final class PickerState {
     /// What the settings file holds of the open chats. Nil until the chats of the last run have been
     /// listed again, so that nothing is written over them before.
     @ObservationIgnored private var keptChats: [KeptChat]?
+    /// Of them those whose folder wasn't there at the start, as with a disk that is away. No row shows them, and they stay written down
+    /// with all that their composers held until their conversation is opened again (`relist`) or a later start finds the folder.
+    @ObservationIgnored private var folderless: [KeptChat] = []
     /// The record of the conversations' own switches, once it was read (`switchRecord`).
     @ObservationIgnored var switchesRead: (of: [String: ChatSwitches], whole: Bool)?
     /// Whether the chats of the last run have been listed again, or found to be none.
@@ -1316,7 +1319,7 @@ final class PickerState {
         places.again()
         measure()
     }
-    private func look() {
+    func look() {
         guard !looking else { return }
         looking = true
         let paths = projects.map(\.path)
@@ -2698,18 +2701,25 @@ final class PickerState {
         let store = store, history = network.history, always = network.policy.blockNewChats, restores = restoresChats
         if !restores { keptChats = [] }
         Task {
-            // A folder on a volume that is gone has no chat to go on with.
-            let (kept, ran) = await Task.detached {
-                let kept = store.openChats().filter { folder($0.folder) }
+            // A folder on a volume that is gone has no chat to go on with. What the person left in one stays kept.
+            let (kept, gone, ran) = await Task.detached {
+                let all = store.openChats().map { (chat: $0, there: folder($0.folder)) }
+                let kept = all.filter { $0.there }.map { $0.chat }, gone = all.filter { !$0.there }.map { $0.chat }
                 // Rows of a version that kept no switches: before the first record is written, which is now.
                 let first = !fm.fileExists(atPath: store.file(Store.chatSwitches).path) && store.chatSwitches().whole
                 if first { try? store.record(chatSwitches: []) }
                 let ran = first ? PickerState.ran(kept, history, always: always) : nil
                 if ran?.used == true { try? store.note(olderChats: .now) }
-                return (kept, ran)
+                return (kept, gone, ran)
             }.value
             if ran?.used == true { olderSince = store.olderChats() }
             guard restores, keptChats == nil else { return }
+            folderless = gone.map { chat in
+                var chat = chat
+                // Whether an older version had it off the internet isn't known of it either.
+                if ran?.used == true, chat.blocked == nil { chat.older = true }
+                return chat
+            }
             revive(kept, ran: ran?.blocked ?? [], older: ran?.used == true)
             if ran?.untold == true { notice = Self.unsaidSwitches }
             keptChats = keepable()
@@ -2726,21 +2736,45 @@ final class PickerState {
     /// The chats the next start would offer: the ones that run, and the ones from last time that
     /// nobody has continued or closed yet. An update run is no conversation, and an ended chat was left, but for one in
     /// Chat mode: its program ending is no end of the chat, which goes on with the next message, and for one between its two modes. One the launcher could
-    /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`).
+    /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`). Before them stand those from last time
+    /// whose folder was away (`folderless`).
     func keepable() -> [KeptChat] {
         let open = terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil || $0.moving != nil) && !Self.untouched($0) && !Self.unstarted($0) }
-        return Self.mostKept(open, worth: { ($0.surface == .chat ? KeptComposer($0.conversation) : $0.heldComposer) != nil ? 2 : $0.dormant ? 0 : 1 }).map {
-            // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
-            KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session, engine: elsewhere($0),
-                     surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
-                     composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
-                     title: SidebarWords.given($0).map { TerminalText.plain($0, limit: 300) },
-                     mode: keptMode($0)?.rawValue,
-                     ultracode: $0.conversation.map(\.ultracodeChosen) ?? $0.leftChatView?.ultracode,
-                     turns: Self.lasting($0),
-                     blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan,
-                     older: network.older.contains($0.id) ? true : nil).mended
-        }.filter(\.sound)
+        let rows = folderless.map { (chat: $0, worth: $0.composer != nil ? 2 : 0) } + open.map {
+            (chat: row(of: $0), worth: ($0.surface == .chat ? KeptComposer($0.conversation) : $0.heldComposer) != nil ? 2 : $0.dormant ? 0 : 1)
+        }
+        return Self.mostKept(rows, worth: { $0.worth }).map { $0.chat }.filter(\.sound)
+    }
+    private func row(of chat: OpenChat) -> KeptChat {
+        // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
+        KeptChat(folder: chat.folder, harness: chat.tool, model: chat.model, session: chat.session, engine: elsewhere(chat),
+                 surface: chat.surface == .chat && chat.session != nil ? .chat : nil,
+                 composer: chat.surface == .chat ? chat.session != nil ? KeptComposer(chat.conversation) : nil : chat.heldComposer,
+                 title: SidebarWords.given(chat).map { TerminalText.plain($0, limit: 300) },
+                 mode: keptMode(chat)?.rawValue,
+                 ultracode: chat.conversation.map(\.ultracodeChosen) ?? chat.leftChatView?.ultracode,
+                 turns: Self.lasting(chat),
+                 blocked: own(of: chat).blocked, quiet: own(of: chat).quiet, kept: own(of: chat).kept, sites: own(of: chat).sites, lan: own(of: chat).lan,
+                 older: network.older.contains(chat.id) ? true : nil).mended
+    }
+    /// A conversation is opened again that the last run left open and no row shows, as its folder wasn't there at the start: its rows are
+    /// listed now as at any other start, with all that their composers held, and what opened it goes on in the one it is given. Nil: there
+    /// is none. While the folder is still away that is refused where a file of the composer's would be lost by it, as only those that are
+    /// there come back. `title`: what the list calls it that it was opened from. `inChat`: it is opened in the Chat view, wherever it was last.
+    func relist(_ harness: String, _ session: String, title: String = "", inChat: Bool = false) throws -> OpenChat? {
+        let mine = folderless.filter { $0.harness == harness && $0.session == session }
+        guard !mine.isEmpty else { return nil }
+        guard mine.allSatisfy({ folder($0.folder) || $0.composer?.whole ?? true }) else { throw LauncherError.missing }
+        let before = terminals.chats.count
+        revive(mine.map { chat in
+            var chat = chat
+            if inChat, ChatSurface.offered(harness) { chat.surface = .chat }
+            return chat
+        })
+        folderless.removeAll { $0.harness == harness && $0.session == session }
+        let rows = terminals.chats.dropFirst(before), name = title.isEmpty ? chats.first { $0.harness == harness && $0.id == session }?.title ?? "" : title
+        for row in rows { row.retitle(name) }
+        return rows.last { $0.holdsUnsent } ?? rows.last
     }
     /// The engine of a chat, where it isn't its project's.
     private func elsewhere(_ chat: OpenChat) -> String? {
@@ -2867,7 +2901,7 @@ final class PickerState {
         terminals.leaving = false
         later.stay()
         guard restoresChats, let kept = keptChats, terminals.chats.isEmpty else { return }
-        revive(kept)
+        revive(kept.filter { !folderless.contains($0) })
     }
     func setRestoresChats(_ on: Bool) {
         let previous = restoresChats
@@ -2880,6 +2914,7 @@ final class PickerState {
                 settingsNotice = ""
                 // Turned off, the file is gone. Turned on, the next look writes what is open now.
                 if keptChats != nil { keptChats = [] }
+                if !on { folderless = [] }
                 drafts.gone()
             } catch {
                 restoresChats = previous
@@ -3182,6 +3217,9 @@ final class PickerState {
     func continueLast() {
         guard !launching, seeking == nil else { return }
         let harness = harness, folder = path
+        // One from last time whose folder was away at the start is among them.
+        if knownLast(in: folder, harness: harness) == nil,
+           let last = folderless.last(where: { $0.folder == folder && $0.harness == harness.id && $0.session != nil })?.session { _ = try? relist(harness.id, last) }
         if let known = knownLast(in: folder, harness: harness) {
             if known.over && known.surface == .terminal { resume(in: known) } else { show(known, focus: true) }
             return
@@ -3234,6 +3272,9 @@ final class PickerState {
     /// open already is shown.
     func reopen(_ chat: Chat, agreed: Bool = false) {
         if screen != .projects { show(.projects) }
+        do {
+            if let row = try relist(chat.harness, chat.id, title: chat.title, inChat: true) { return show(row, focus: true) }
+        } catch { notice = LauncherError.missing.rawValue; return }
         if let open = terminals.chats.last(where: { $0.tool == chat.harness && $0.conversationID == chat.id && $0.surface == .chat }) {
             return show(open, focus: true)
         }
@@ -3406,6 +3447,11 @@ final class PickerState {
         let harness = tool.map { harness($0) } ?? harness
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
         guard harness.installed else { installRequest = harness; return }
+        // A chat from last time whose folder was away at the start goes on in its row, or is shown there in the Chat view.
+        if mode == ChatMode.resume.rawValue, let chat, replacing?.conversationID != chat, let row = try? relist(harness.id, chat, title: topic) {
+            guard row.surface == .terminal else { return show(row, focus: true) }
+            return launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: row, draft: draft, sure: sure, on: choice, agreed: agreed)
+        }
         // An older version left the conversation, and only the person knows whether it had Block Internet.
         if !sure, let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
             return askOlder(subject, harness: harness.name) { [self] in

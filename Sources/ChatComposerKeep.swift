@@ -232,6 +232,9 @@ struct KeptComposer: Codable, Equatable, Sendable {
         self.untold = untold.isEmpty ? nil : Array(untold)
     }
 
+    /// Whether all its files are there: `restore` brings back only those.
+    var whole: Bool { ([draft] + queued).allSatisfy { $0.files.allSatisfy { $0.path.isEmpty || fm.fileExists(atPath: $0.path) } } }
+
     /// What the person wrote and added, without what they took back in the Review sheet, which belongs to a conversation
     /// (`ChatLeft`). Nil when there is nothing.
     var words: KeptComposer? {

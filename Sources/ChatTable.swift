@@ -13,18 +13,21 @@ struct ChatTableView: View {
     var links: ChatLinks? = nil
     @Environment(\.chatScroll) private var scroll
     @State private var over = false
+    /// Tab has come to the table: the copy button is the next stop, which it is only while it can be seen.
+    @State private var entered = false
     @FocusState private var keyed: Bool
     @AccessibilityFocusState private var voiced: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous), shown = over || keyed || voiced
-        ChatTableText(content: content, markdown: markdown, conversation: conversation, links: links, scroll: scroll)
+        let shape = RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous), shown = over || entered || keyed || voiced
+        ChatTableText(content: content, markdown: markdown, conversation: conversation, links: links, scroll: scroll, entered: { entered = $0 })
             .overlay(alignment: .topTrailing) {
                 ChatCopyButton(text: "", label: "Copy Table") { ChatCopy.put(ChatTable.whole(content)) }
                     .focused($keyed).accessibilityFocused($voiced)
                     // Over words that scroll under it, it has the header's ground.
                     .background { if shown { RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).fill(ChatColumn.page).overlay(RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).fill(ChatColumn.inset)) } }
-                    .opacity(shown ? 1 : 0)
+                    // Not to be seen, but there: at 0 VoiceOver would not find it.
+                    .opacity(shown ? 1 : 0.001)
                     .padding(.top, 3).padding(.trailing, ChatTable.beside(content))
             }
             .clipShape(shape)
@@ -47,8 +50,8 @@ enum ChatTable {
     static let single: CGFloat = 5, several: CGFloat = 8, head: CGFloat = 6
     /// A column is never squeezed under its longest word, but no word asks for more than this.
     static let word: CGFloat = 140
-    /// What the copy button takes beside the last header's words.
-    static let button: CGFloat = 28
+    /// What the copy button takes of the last header's cell: its words keep out of there, on several lines too.
+    static let button: CGFloat = 20
 
     static func columns(_ content: ChatTableText.Content) -> Int { max(content.header.count, content.rows.map(\.count).max() ?? 0) }
     static func figure(_ cell: String) -> Bool {
@@ -67,7 +70,7 @@ enum ChatTable {
     /// How far the copy button stands from the frame's right edge: at it, or before the last header's words where those stand there.
     static func beside(_ content: ChatTableText.Content) -> CGFloat {
         guard let last = content.header.last, content.header.count == columns(content), ChatTableView.figures(content.rows, content.header.count - 1) else { return 3 }
-        return side + ceil(ChatProse.inline(last, font: headFont(content.size), colour: .labelColor).size().width) + 4
+        return close + ceil(ChatProse.inline(last, font: headFont(content.size), colour: .labelColor).size().width) + 5
     }
 
     // MARK: Copied
@@ -233,6 +236,7 @@ struct ChatTableText: NSViewRepresentable {
     var conversation: (@MainActor () -> String)?
     var links: ChatLinks?
     var scroll: ChatScroll?
+    var entered: (@MainActor (Bool) -> Void)?
 
     func makeCoordinator() -> ChatProseText.Coordinator { ChatProseText.Coordinator() }
     func makeNSView(context: Context) -> ChatTableScroll {
@@ -246,6 +250,7 @@ struct ChatTableText: NSViewRepresentable {
         text.conversation = conversation
         text.links = links
         context.coordinator.links = links
+        text.entered = entered
         text.away = { [weak scroll] in scroll?.pinned == false }
         text.show(content)
         if let chosen = content.mark?.current, chosen >= content.first { DispatchQueue.main.async { [weak text] in text?.reveal() } }
@@ -281,10 +286,17 @@ final class ChatTableScroll: NSScrollView {
         return CGSize(width: min(size.width, text.room ?? size.width), height: size.height)
     }
     var wide: Bool { text.frame.width > contentView.bounds.width + 1 }
-    // A scroll view gives the text in it its own width.
+    /// A scroll view gives the text in it its own width, and so goes back to the text's start. Here both stay, and who has scrolled to
+    /// the end stays at the end.
     override func tile() {
+        let was = contentView.bounds.minX, end = was > 1 && was >= text.frame.width - contentView.bounds.width - 1
         super.tile()
-        if let size = text.measured, text.frame.size != size { text.setFrameSize(size) }
+        guard let size = text.measured else { return }
+        if text.frame.size != size { text.setFrameSize(size) }
+        let most = max(0, size.width - contentView.bounds.width), now = end ? most : min(was, most)
+        guard abs(contentView.bounds.minX - now) > 0.1 else { return }
+        contentView.scroll(to: NSPoint(x: now, y: 0))
+        reflectScrolledClipView(contentView)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -322,6 +334,8 @@ final class ChatTableTextView: ChatProseTextView {
     private var stale = 0
     /// Whether the reader has gone away from the column's end.
     var away: () -> Bool = { false }
+    /// Told when the keyboard comes to the table by a key, not by a click, and when it leaves.
+    var entered: (@MainActor (Bool) -> Void)?
     /// How many rows were made and how often the columns changed, for the checks.
     private(set) var made = 0, shifted = 0
 
@@ -349,6 +363,18 @@ final class ChatTableTextView: ChatProseTextView {
     }
     // TextKit begins a table where a line's words begin; the frame begins there.
     override var textContainerOrigin: NSPoint { NSPoint(x: -Self.edge, y: 0) }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        if NSApp.currentEvent?.type == .keyDown { DispatchQueue.main.async { [weak self] in self?.entered?(true) } }
+        return true
+    }
+    // Told a moment later, so that the button is still there as Tab goes on to it.
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        DispatchQueue.main.async { [weak self] in self?.entered?(false) }
+        return true
+    }
 
     // MARK: Its words
 
@@ -385,7 +411,7 @@ final class ChatTableTextView: ChatProseTextView {
             for (column, words) in row.words.enumerated() {
                 let cell = NSMutableAttributedString(attributedString: words)
                 cell.append(NSAttributedString(string: "\n", attributes: [.font: font(at, new), .foregroundColor: NSColor.labelColor]))
-                cell.addAttribute(.paragraphStyle, value: style(row.blocks[column], right: right[column], head: at == 0, size: new.size), range: NSRange(location: 0, length: cell.length))
+                cell.addAttribute(.paragraphStyle, value: style(row.blocks[column], right: right[column], head: at == 0, last: column == count - 1, size: new.size), range: NSRange(location: 0, length: cell.length))
                 text.append(cell)
             }
             lines.append(row)
@@ -399,13 +425,16 @@ final class ChatTableTextView: ChatProseTextView {
     private func font(_ row: Int, _ content: ChatTableText.Content) -> NSFont { row == 0 ? ChatTable.headFont(content.size) : .systemFont(ofSize: content.size) }
     private var styles: [ObjectIdentifier: NSParagraphStyle] = [:]
     /// One for each cell, always the same one: text that has it stays as it is laid out.
-    private func style(_ block: NSTextTableBlock, right: Bool, head: Bool, size: CGFloat) -> NSParagraphStyle {
+    private func style(_ block: NSTextTableBlock, right: Bool, head: Bool, last: Bool, size: CGFloat) -> NSParagraphStyle {
         if let known = styles[ObjectIdentifier(block)], (known.alignment == .right) == right { return known }
         let style = NSMutableParagraphStyle(), (height, spacing) = ChatProse.line(head ? ChatTable.headFont(size) : .systemFont(ofSize: size))
         style.textBlocks = [block]
         style.minimumLineHeight = height
         style.lineSpacing = head ? 0 : spacing
         if right { style.alignment = .right }
+        if head, last {
+            if right { (style.firstLineHeadIndent, style.headIndent) = (ChatTable.button, ChatTable.button) } else { style.tailIndent = -ChatTable.button }
+        }
         styles[ObjectIdentifier(block)] = style
         return style
     }
@@ -418,7 +447,6 @@ final class ChatTableTextView: ChatProseTextView {
             return ChatProse.inline(column < cells.count ? cells[column] : "", font: font, colour: colour, folder: content.folder) as NSAttributedString
         }
         var line = Row(cells: cells, words: words, whole: words.map(Self.width), blocks: blocks)
-        // The copy button has its place beside the last header's words.
         if row == 0, let last = line.whole.indices.last { line.whole[last] += ChatTable.button }
         line.air = was?.air ?? -1
         return line
@@ -460,7 +488,12 @@ final class ChatTableTextView: ChatProseTextView {
         let beside = room < ChatTable.narrow ? ChatTable.close : ChatTable.side, count = right.count, inner = room - 2 * beside * CGFloat(count)
         var needs = (0 ..< count).map { column in ChatTableColumns.Need(whole: lines.reduce(0) { max($0, $1.whole[column]) }, least: 0) }
         if needs.reduce(0, { $0 + $1.whole }) > inner {
-            for at in lines.indices where lines[at].least == nil { lines[at].least = least(lines[at]) }
+            for at in lines.indices where lines[at].least == nil {
+                var words = least(lines[at])
+                // A header over figures stays on one line: the button is before its words.
+                if at == 0, let last = words.indices.last { words[last] = right[last] ? lines[at].whole[last] : words[last] + ChatTable.button }
+                lines[at].least = words
+            }
             for column in needs.indices { needs[column].least = lines.reduce(0) { max($0, $1.least?[column] ?? 0) } }
         }
         // The reader looks at the middle of it, scrolled up from the end: there no line may move.

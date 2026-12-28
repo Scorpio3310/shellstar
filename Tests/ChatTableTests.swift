@@ -11,6 +11,9 @@ extension Tests {
         chatTableWritten()
         chatTableCopied()
         chatTableWide()
+        chatTableAtItsEnd()
+        chatTableButton()
+        chatTableInOtherRoom()
         chatTableSpoken()
         chatTableOdd()
         try await chatTableInColumn()
@@ -211,6 +214,102 @@ extension Tests {
               "The copy button covers no header's words, nor those of figures at the right")
     }
 
+    /// Scrolled to its end, a wide table shows its last column whole and the room after it, and fades at the left alone.
+    @MainActor private static func chatTableAtItsEnd() {
+        let lasts: [(name: String, header: String, cells: [String])] = [
+            ("code", "payment_provider", ["`bank-transfer`", "`card`"]), ("bold words", "State", ["**not delivered**", "**paid**"]), ("links", "Page", ["[orders/2027-03](https://shop.example/a)", "[x](https://shop.example)"]),
+            ("figures", "Total", ["1,234.50", "7"]), ("plain words", "Remark", ["unmistakably", "no"]), ("code of more than one line", "Key", ["`customer_reference_of_the_shop`", "y"]),
+        ]
+        let wide = MadeTables.export
+        for (name, header, cells) in lasts {
+            let content = ChatTableText.Content(header: wide.header.dropLast() + [header], rows: wide.rows.enumerated().map { $1.dropLast() + [cells[$0 % cells.count]] })
+            var wrong: [String] = []
+            for room in [320, 366, 480, 565, 680] as [CGFloat] {
+                for (look, scrollers) in [(NSAppearance.Name.aqua, NSScroller.Style.overlay), (.aqua, .legacy), (.darkAqua, .overlay), (.darkAqua, .legacy)] {
+                    let (view, scroll, size) = table(content, room: room), clip = scroll.contentView
+                    let side = room < ChatTable.narrow ? ChatTable.close : ChatTable.side
+                    (scroll.scrollerStyle, scroll.appearance) = (scrollers, NSAppearance(named: look))
+                    scroll.frame = NSRect(origin: .zero, size: size)
+                    scroll.layoutSubtreeIfNeeded()
+                    let start = tableFades(scroll)
+                    clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: NSPoint(x: 5_000, y: 0), size: clip.bounds.size)).origin)
+                    let end = tableFades(scroll)
+                    if clip.bounds.width != room || start != [false, true] || end != [true, false] { wrong.append("\(Int(room)): fades \(start) \(end), \(clip.bounds.width) wide") }
+                    guard let rep = scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds) else { return check(false, "A picture has room") }
+                    scroll.cacheDisplay(in: scroll.bounds, to: rep)
+                    for row in 1 ... 2 {
+                        let words = ChatTable.plain(cells[row - 1]), from = (view.string as NSString).range(of: "\n" + words + "\n").location + 1
+                        let glyphs = view.layoutManager!.glyphRange(forCharacterRange: NSRange(location: from, length: (words as NSString).length), actualCharacterRange: nil)
+                        // Where the words end as they are laid out, in what is seen, and where their last letter was drawn.
+                        var laid: CGFloat = 0
+                        view.layoutManager!.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in laid = max(laid, used.maxX - ChatProse.codeEdge + view.textContainerOrigin.x - clip.bounds.minX) }
+                        let drawn = tableInk(rep, room, from: view.tops[row] + 2, to: view.tops[row + 1] - 2)
+                        if laid > room - side + 0.5 || drawn > room - side + 0.5 || drawn < laid - 6 { wrong.append("\(Int(room)), row \(row): laid out to \(laid), drawn to \(drawn)") }
+                    }
+                }
+            }
+            check(wrong.isEmpty, "At the end of the scroll a last column of \(name) is whole, with its room: \(wrong.prefix(4))")
+        }
+    }
+    /// The copy button stands over the last header's cell: never over its words, however narrow the column is.
+    @MainActor private static func chatTableButton() {
+        let wide = MadeTables.export
+        for (header, cells) in [("payment_provider", ["`bank-transfer`"]), ("Way the customer has paid for the whole order", ["card"]), ("Kind", ["a cell with a good many words in it, so that the column is long"]), ("Total", ["1,234.50"]), ("Total of all the orders", ["7"])] {
+            for (name, content) in [("wide", ChatTableText.Content(header: wide.header.dropLast() + [header], rows: wide.rows.map { $0.dropLast() + cells })), ("small", ChatTableText.Content(header: ["A", header], rows: [["x"] + cells, ["y"] + cells]))] {
+                for room in [320, 480, 680] as [CGFloat] {
+                    let (view, _, _) = table(content, room: room), string = view.string as NSString, words = string.range(of: "\n" + header + "\n")
+                    let glyphs = view.layoutManager!.glyphRange(forCharacterRange: NSRange(location: words.location + 1, length: (header as NSString).length), actualCharacterRange: nil)
+                    var lines: [CGRect] = []
+                    view.layoutManager!.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in lines.append(used) }
+                    // The button is 24 points wide.
+                    let right = view.frame.width - ChatTable.beside(content), left = right - 24, column = view.frame.width - (view.columns.widths.last ?? 0) - 2 * (room < ChatTable.narrow ? ChatTable.close : ChatTable.side), first = lines.first ?? .zero, from = first.minX + ChatProse.codeEdge + view.textContainerOrigin.x, to = first.maxX - ChatProse.codeEdge + view.textContainerOrigin.x
+                    check(!lines.isEmpty && (to <= left || from >= right) && left >= column, "The copy button is beside \(header) in a \(name) table of \(Int(room)) points: \(left)–\(right), the words \(from)–\(to) on \(lines.count) lines")
+                }
+            }
+        }
+    }
+    /// Whether it fades at the left and at the right.
+    @MainActor private static func tableFades(_ scroll: ChatTableScroll) -> [Bool] {
+        guard let colours = (scroll.contentView.layer?.mask as? CAGradientLayer)?.colors as? [CGColor], let first = colours.first, let last = colours.last else { return [false, false] }
+        return [first.alpha < 0.9, last.alpha < 0.9]
+    }
+    /// The right end of the letters between two heights. Code's ground is too faint to count.
+    private static func tableInk(_ rep: NSBitmapImageRep, _ width: CGFloat, from top: CGFloat, to bottom: CGFloat) -> CGFloat {
+        let scale = CGFloat(rep.pixelsWide) / width
+        for x in stride(from: rep.pixelsWide - 1, through: 0, by: -1) where (Int(top * scale) ..< Int(bottom * scale)).contains(where: { (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.35 }) { return CGFloat(x + 1) / scale }
+        return 0
+    }
+
+    /// The window is made wider and narrower: who has scrolled to the end stays there, and any other place stays too.
+    @MainActor private static func chatTableInOtherRoom() {
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        func tables(_ view: NSView) -> [ChatTableTextView] { ((view as? ChatTableTextView).map { [$0] } ?? []) + view.subviews.flatMap(tables) }
+        func show(_ width: CGFloat) -> (view: ChatTableTextView, scroll: ChatTableScroll)? {
+            host.rootView = AnyView(ChatMarkdownView(text: MadeTables.codes).frame(width: width))
+            window.setContentSize(NSSize(width: width, height: 400))
+            host.layoutSubtreeIfNeeded()
+            return tables(host).first.flatMap { view in (view.enclosingScrollView as? ChatTableScroll).map { (view, $0) } }
+        }
+        for (name, place) in [("the end", 5_000), ("the middle", 90), ("the start", 0)] as [(String, CGFloat)] {
+            guard let first = show(680) else { return check(false, "A wide table is there") }
+            let clip = first.scroll.contentView
+            clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: NSPoint(x: place, y: 0), size: clip.bounds.size)).origin)
+            var places: [String] = [], right = true
+            for width in [565, 680, 366, 600, 640] as [CGFloat] {
+                guard let now = show(width) else { return check(false, "It is still there") }
+                let most = now.view.frame.width - now.scroll.contentView.bounds.width, x = now.scroll.contentView.bounds.minX
+                right = right && now.view === first.view && most > 100 && abs(x - (place > most ? most : place)) < 1
+                right = right && tableFades(now.scroll) == [place > 0, place < 5_000]
+                places.append("\(Int(width)): \(Int(x)) of \(Int(most))")
+            }
+            check(right, "In another room a table stays scrolled to \(name): \(places)")
+        }
+    }
+
     // MARK: For VoiceOver
 
     @MainActor private static func chatTableSpoken() {
@@ -280,6 +379,28 @@ extension Tests {
         host.layoutSubtreeIfNeeded()
         let quiet = tables(host).first?.textStorage, at = (quiet?.string as NSString?)?.range(of: "Tab 1").location ?? 0
         check((quiet?.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize == 11 && quiet?.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor == ChatInk.secondaryColor, "A table in a thought is as quiet as its words")
-        try await Task.sleep(for: .milliseconds(50))
+        // SwiftUI builds its tree of elements once something asks for it, as VoiceOver does. The copy button is in it, though it isn't to be seen.
+        func asked(_ on: Bool) { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface") }
+        asked(true)
+        defer { asked(false) }
+        func labels(_ object: NSObject, depth: Int = 0) -> [String] {
+            guard depth < 60 else { return [] }
+            let node = unsafeBitCast(object, to: TableAccessibility.self)
+            let children = object.responds(to: #selector(TableAccessibility.accessibilityChildren)) ? (node.accessibilityChildren?() ?? []).compactMap { $0 as? NSObject } : []
+            return [object.responds(to: #selector(TableAccessibility.accessibilityLabel)) ? node.accessibilityLabel?() ?? "" : ""] + children.flatMap { labels($0, depth: depth + 1) }
+        }
+        var found: [String] = []
+        for _ in 0 ..< 40 where found.filter({ $0 == "Copy Table" }).count != 2 {
+            _ = height(MadeTables.answer, live: false)
+            try await Task.sleep(for: .milliseconds(50))
+            found = labels(window)
+        }
+        check(found.filter { $0 == "Copy Table" }.count == 2, "VoiceOver finds the copy button of each table: \(found.filter { !$0.isEmpty })")
     }
+}
+
+/// What the check asks of an element of the accessibility tree that SwiftUI builds.
+@objc private protocol TableAccessibility {
+    @objc optional func accessibilityChildren() -> [Any]?
+    @objc optional func accessibilityLabel() -> String?
 }

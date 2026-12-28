@@ -471,6 +471,10 @@ final class EngineDoor: Sendable, Equatable {
                 return say(403, "\(appName) lets this chat ask \(setup.name) for the model's answers only: \(record.method) \(record.path) is not one.")
             }
 
+            // By a number of this Mac's in a network, that number can be another computer's once the Mac is in another one.
+            guard ChatNetwork.here(setup.host) else {
+                return say(502, "\(setup.name) is set up at \(setup.host), which is not this Mac any more, so nothing was sent there.")
+            }
             // One model's entry names a model as a question to it does.
             if !setup.routes.contains(route), setup.blocked(), let why = setup.away(EngineDoor.entered(path)) { return say(403, why) }
 
@@ -565,6 +569,7 @@ final class EngineDoor: Sendable, Equatable {
         /// A connection to the engine. By the name of this Mac it may listen at either of its two addresses.
         static func reach(_ host: String, _ port: Int, patience: Double) -> Int32? {
             let host = NetEngine.bare(host)
+            guard ChatNetwork.here(host) else { return nil }
             for place in ChatNetwork.numeric(host) ? [host == "0.0.0.0" ? "127.0.0.1" : host] : ["127.0.0.1", "::1"] {
                 if let fd = Wire.connect(place, port, patience: patience) { return fd }
             }

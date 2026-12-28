@@ -329,6 +329,8 @@ extension Tests {
         quiet.end()
         try? await Task.sleep(for: .milliseconds(500))
         check(heard.withLock { $0.count } == 1, "One that the app closes is not said to have fallen")
+        let moved = try opened(engine.port) { $0.host = "192.0.2.7"; $0.limits.connect = 0.5 }, elsewhere = await send(moved, "/v1/messages", body)
+        check(elsewhere.status == 502 && elsewhere.text.contains("which is not this Mac any more, so nothing was sent there"), "An engine by a number that this Mac has no more is not looked for on another computer: \(elsewhere)")
         let gone = try opened(1), missing = await send(gone, "/v1/messages", body)
         check(missing.status == 502 && missing.text.contains("oMLX does not answer"), "An engine that isn't there is said to be: \(missing)")
     }

@@ -95,6 +95,18 @@ extension PickerState {
         guard keeper.source.looks else { return }
         await keeper.look(keepingPlaces, records: viewChatRecord(), anyway: anyway)
     }
+    /// What the line on the page is about. It waits while the app says something of the last step there: one line at a time, so
+    /// that the chats under it stay where they are.
+    var keepingLine: ClaudeKeeping.Going? { screen == .projects && !notice.isEmpty ? nil : keeper.line }
+    /// The words after keeping. While a project's own number still takes chats they go by themselves: the line has to come back.
+    func sayKept(_ words: String, for time: Duration = .seconds(10)) {
+        notice = words
+        guard words == ClaudeKeeping.keptButTheirs else { return }
+        Task {
+            try? await Task.sleep(for: time)
+            if notice == words { notice = "" }
+        }
+    }
     /// Keep Chats in the sheet: the only way to the line in Claude Code's settings.
     func keepClaudeChats() async -> ClaudeKeeping.Written {
         let file = keeper.source.places().user

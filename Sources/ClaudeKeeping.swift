@@ -123,7 +123,7 @@ enum ClaudeKeeping {
     /// reason for a line. A project's lower one is, as it takes the others' chats too. `own` has only those (`lower`).
     static func limits(_ state: State, _ own: [Own]) -> [Limit] {
         guard general(state) != nil else { return [] }
-        let theirs = own.first.map { least in [Limit(days: least.days, by: own.filter { $0.days == least.days }.map(\.place))] } ?? []
+        let theirs = Dictionary(grouping: own, by: \.days).sorted { $0.key < $1.key }.map { Limit(days: $0.key, by: $0.value.map(\.place)) }
         return (state == .standard ? [Limit()] : []) + theirs
     }
 
@@ -176,6 +176,8 @@ enum ClaudeKeeping {
         var all: [One]
         /// The number they go by.
         var limit = Limit()
+        /// All that the projects' own settings have, the lowest first.
+        var theirs: [Limit] = []
         /// When the first is past Claude Code's own days as well, and any run of it takes it. Nil where it goes by those already.
         var turn: Date? = nil
 
@@ -183,6 +185,17 @@ enum ClaudeKeeping {
         private func goes(_ one: One) -> Date { ClaudeKeeping.goes(one.time, limit) }
         /// Those that the next sweep takes, where that number holds.
         func past(_ now: Date) -> [One] { all.filter { goes($0) <= now } }
+        /// The same for somebody who stands in a project: what a chat begun there takes comes before what one elsewhere does.
+        func on(_ shown: String, _ now: Date) -> Going {
+            guard !limit.by.isEmpty, let mine = theirs.first(where: { $0.by.contains { $0.folder == shown } }) else { return self }
+            var made = self
+            if mine.days != limit.days {
+                made.all = all.filter { ClaudeKeeping.goes($0.time, mine) <= now }
+                guard !made.all.isEmpty else { return self }
+            }
+            made.limit = Limit(days: mine.days, by: mine.by.filter { $0.folder == shown })
+            return made
+        }
         /// Whether its first one is still as it was read. One that was gone on with goes later, and one that is gone doesn't.
         var stands: Bool {
             var info = stat()
@@ -223,7 +236,7 @@ enum ClaudeKeeping {
                 found.removeAll { !soon(goes($0.one.time, all), now, calendar) }
             } else { turn = past }
         }
-        return Going(title: first.title, place: first.place, file: first.file, all: found.map(\.one), limit: limit, turn: turn)
+        return Going(title: first.title, place: first.place, file: first.file, all: found.map(\.one), limit: limit, theirs: limits.filter { !$0.by.isEmpty }.sorted { $0.days < $1.days }, turn: turn)
     }
     private static func goes(_ time: Date, _ limit: Limit) -> Date { time.addingTimeInterval(TimeInterval(limit.days) * day) }
     private static func soon(_ goes: Date, _ now: Date, _ calendar: Calendar) -> Bool {
@@ -452,7 +465,7 @@ extension ClaudeKeeping {
 
     /// The line on a project's page: the chat that goes first, of all projects, and when. `shown` is the page's folder.
     static func line(_ going: Going, shown: String, now: Date, calendar: Calendar = .current) -> String {
-        let past = going.past(now).count
+        let going = going.on(shown, now), past = going.past(now).count
         if past > 1 { return "Claude Code deletes \(past) chats the next time it runs\(place(going.limit, shown: shown))." }
         let what = "Claude Code deletes \(quoted(going.title))" + (going.place.folder == shown ? "" : " in \(going.place.name)")
         if past == 1 { return what + " the next time it runs\(place(going.limit, shown: shown, said: going.place.folder))." }
@@ -464,9 +477,9 @@ extension ClaudeKeeping {
         own(going.limit.by.map { ($0.name, going.limit.days) }, still: false) ?? "Claude Code deletes a chat \(standard) days after its last use, the next time it runs."
     }
 
-    /// The sheet's sentence of how many go, and when. `it`: Claude Code by its name, where no sentence before has it.
-    static func count(_ going: Going, now: Date, calendar: Calendar = .current, it: String = "it") -> String {
-        let past = going.past(now), all = past.isEmpty ? going.all : past
+    /// The sheet's sentence of how many go, and when, as the line on the page it was opened from has it. `it`: Claude Code by its name, where no sentence before has it.
+    static func count(_ going: Going, shown: String = "", now: Date, calendar: Calendar = .current, it: String = "it") -> String {
+        let going = going.on(shown, now), past = going.past(now), all = past.isEmpty ? going.all : past
         let projects = Set(all.map(\.folder)).count
         let who = all.count == 1 ? quoted(going.title) : "\(all.count) chats" + (projects > 1 ? " in \(projects) projects" : "")
         let verb = all.count == 1 ? " goes" : " go"

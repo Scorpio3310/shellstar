@@ -110,7 +110,7 @@ struct ProjectPage: View {
         .sheet(isPresented: $keeping) { FenceSheet(state: state) }
         .sheet(isPresented: $networking) { NetworkSheet(state: state, path: project.path) }
         // Words of the last step, as the line itself has gone then.
-        .sheet(isPresented: $saving) { KeepChatsSheet(state: state) { state.notice = $0 } }
+        .sheet(isPresented: $saving) { KeepChatsSheet(state: state, shown: project.path) { state.sayKept($0) } }
         // At once, and on: days pass on a page that stays open.
         .task(id: project.path) {
             while !Task.isCancelled {
@@ -199,7 +199,7 @@ struct ProjectPage: View {
                     .lineLimit(4).fixedSize(horizontal: false, vertical: true)
             }
             if state.screen == .projects { Feedback(state: state) }
-            if let going = state.keeper.line {
+            if let going = state.keepingLine {
                 KeepChatsLine(going: state.named(going), folder: project.path, now: state.keeper.now, calendar: state.keeper.source.calendar) { saving = true }
             }
             if let note = state.harnessNote(state.upgrade), !note.warns {

@@ -13,7 +13,7 @@ struct KeepChatsLine: View {
     var body: some View {
         ProjectLine {
             Text(verbatim: ClaudeKeeping.line(going, shown: folder, now: now, calendar: calendar))
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).help(ClaudeKeeping.help(going))
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).help(ClaudeKeeping.help(going.on(folder, now)))
             Button("Keep Chats…", action: keep).buttonStyle(.plain).foregroundStyle(Color.primary).fixedSize()
                 .help("Shows the line it would add to Claude Code's settings")
         }
@@ -26,6 +26,8 @@ struct KeepChatsLine: View {
 /// into no project's settings.
 struct KeepChatsSheet: View {
     let state: PickerState
+    /// The project whose page it was opened from. None in Settings.
+    var shown = ""
     /// Kept: the sheet has closed, and these are the words for it. From Settings the row says it, and nothing else has to.
     var kept: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
@@ -37,8 +39,8 @@ struct KeepChatsSheet: View {
     @State private var file: ClaudeKeeping.File
 
     /// `written` is for the pictures: the sheet begins without a word of what went wrong.
-    init(state: PickerState, written: ClaudeKeeping.Written? = nil, size: Int64? = nil, own: String? = nil, kept: @escaping (String) -> Void = { _ in }) {
-        (self.state, self.kept) = (state, kept)
+    init(state: PickerState, shown: String = "", written: ClaudeKeeping.Written? = nil, size: Int64? = nil, own: String? = nil, kept: @escaping (String) -> Void = { _ in }) {
+        (self.state, self.shown, self.kept) = (state, shown, kept)
         _written = State(initialValue: written)
         _size = State(initialValue: size)
         _own = State(initialValue: own)
@@ -71,17 +73,20 @@ struct KeepChatsSheet: View {
 
     /// The projects with a lower number, while that is all there is left to do. Not while Keep Chats writes, nor over what came of it.
     private var theirs: [ClaudeKeeping.Own] {
-        if case .set? = keeper.state, written == nil, !writing { keeper.own } else { [] }
+        guard case .set? = keeper.state, written == nil, !writing else { return [] }
+        // The one that the line names comes first.
+        let named = keeper.going?.on(shown, keeper.now).limit.by ?? []
+        return keeper.own.filter { named.contains($0.place) } + keeper.own.filter { !named.contains($0.place) }
     }
     private func counted(_ first: String?) -> String {
-        ((first.map { [$0] } ?? []) + (keeper.going.map { [ClaudeKeeping.count(state.named($0), now: keeper.now, calendar: keeper.source.calendar, it: first == nil ? "Claude Code" : "it")] } ?? [])).joined(separator: " ")
+        ((first.map { [$0] } ?? []) + (keeper.going.map { [ClaudeKeeping.count(state.named($0), shown: shown, now: keeper.now, calendar: keeper.source.calendar, it: first == nil ? "Claude Code" : "it")] } ?? [])).joined(separator: " ")
     }
 
     @ViewBuilder private var others: some View {
         if keeper.going != nil { Text(verbatim: counted(nil)).fixedSize(horizontal: false, vertical: true) }
         Text(verbatim: (ClaudeKeeping.own(theirs.map { ($0.place.name, $0.days) }, still: false) ?? "")
              + " \(appName) writes into no project's settings: raise the number there, or take the line out.").fixedSize(horizontal: false, vertical: true)
-        // The lowest first. More than a few would be a list to scroll, and Show File shows the first.
+        // More than a few would be a list to scroll, and Show File shows the first.
         ForEach(theirs.prefix(3), id: \.file) { line($0.days, in: shortened($0.file.path), "\(ClaudeKeeping.span($0.days))") }
         if case .set(let days)? = keeper.state {
             Text("Claude Code's own settings say \(ClaudeKeeping.span(days)). A project's go before them.")

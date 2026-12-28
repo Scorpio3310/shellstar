@@ -468,6 +468,9 @@ final class PickerState {
     /// where the person was in this run (GoTo.swift). The checks give a list with folders of their own.
     @ObservationIgnored var roll = ChatRoll.standard()
     @ObservationIgnored let shelf = ChatShelf()
+    @ObservationIgnored var trail: [GoToPlace] = []
+    /// Opens ⌘K's panel, with these words in it. The app sets it.
+    @ObservationIgnored var openGoTo: (String) -> Void = { _ in }
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
     /// Run Later. Read from its file the first time it is asked for, and nothing in it starts by itself.
@@ -4357,7 +4360,7 @@ final class PickerState {
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)
         case .editor: return present && available(target) && editor != nil
-        case .openFolder, .terminal, .find, .sidebar, .statusBar, .reload, .settings, .close, .defaultText, .runLater: return true
+        case .openFolder, .terminal, .find, .sidebar, .statusBar, .reload, .settings, .close, .defaultText, .runLater, .goTo: return true
         // From match to match in the chat shown: in its terminal always, where the last words looked for anywhere stand,
         // as in other Mac apps, and in the Chat view while its find bar is open.
         case .findNext, .findPrevious: return chat.map { $0.conversation?.find.shown ?? true } == true
@@ -4418,6 +4421,7 @@ final class PickerState {
         case .openFolder: chooseFolder()
         case .terminal: openTerminal()
         case .runLater: show(.later)
+        case .goTo: openGoTo("")
         case .sendLater: if let chat = laterChat { runLater(chat) }
         case .changeModel: show(.models)
         case .changeRuns: if let chat { chat.conversation?.panels.open = .model } else { drafts.panel = .model }

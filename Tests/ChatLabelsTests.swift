@@ -114,6 +114,7 @@ import SwiftUI
 extension Tests {
     static func chatLabels(_ temp: URL) async throws {
         try labelRecord(temp)
+        try await labelLists(temp)
         try await labelNames(temp)
         try await labelContinue(temp)
         try await labelGone(temp)
@@ -163,6 +164,93 @@ extension Tests {
         do { try store.record(chatLabels: long) } catch Store.LabelFault.full { refused = true }
         check(refused && store.chatLabels().list.count == Store.mostChatLabels, "labels: nor is more written than is read")
         check(ChatLabel.tidy("  Two\nlines\u{202E} ") == "Two lines" && ChatLabel.tidy(" \n") == nil && ChatLabel.tidy(String(repeating: "x", count: 400))?.count == 300, "labels: a name is one line of plain text")
+    }
+
+    // MARK: In every list, and in no harness's file
+
+    private static func labelLists(_ temp: URL) async throws {
+        let desk = try await LabelDesk(temp, "lists"), state = desk.state, world = desk.world
+        check(await desk.searches(), "labels: the search inside chats has its index")
+        let before = desk.bytes()
+        check(before.count > 12, "labels: the made-up home has the files of all harnesses: \(before.count)")
+        // One chat of each of the ten harnesses gets a name, and a pin, and is hidden.
+        var all: [(chat: Chat, folder: String)] = []
+        for folder in [world.shop, SearchWorld.live] {
+            await desk.open(folder)
+            all += state.chats.map { ($0, folder) }
+        }
+        check(Set(all.map(\.chat.harness)) == Histories.readable, "labels: a chat of each of the ten harnesses is in a list: \(all.map(\.chat.harness).sorted())")
+        for (chat, folder) in all {
+            state.setName("My \(chat.harness)", of: desk.note(chat, in: folder))
+            state.pin(desk.note(chat, in: folder), true)
+        }
+        await state.settled()
+        let named = Dictionary(uniqueKeysWithValues: all.map { ($0.chat.key, "My \($0.chat.harness)") })
+        await desk.roll()
+        func rolled() -> [String: String] {
+            Dictionary(state.earlierEntries().map { entry in if case .earlier(let chat, let name, _) = entry.row.what { (chat.id, name) } else { ("", "") } }) { first, _ in first }
+        }
+        for folder in [world.shop, SearchWorld.live] {
+            await desk.open(folder)
+            check(!state.chats.isEmpty && state.chats.allSatisfy { $0.name == named[$0.key] && $0.pinned && $0.title != $0.name }, "labels: the page has the names, and the harness's beside them: \(state.chats.map(\.name))")
+            state.show(.chats)
+            check(state.screen == .chats && Set(state.chatOptions.map(\.name)) == Set(state.chats.map(\.name)) && state.shelf.made(state).groups.map(\.title) == ["Pinned"], "labels: so has Show All: \(state.chatOptions.map(\.name))")
+            state.show(.projects)
+        }
+        check(rolled() == named, "labels: so has Go To…: \(rolled())")
+        state.search = "canned"
+        check(await desk.soon { state.inside.answer?.typed == "canned" && state.inside.hits.count == 5 }, "labels: the words said are found")
+        check(state.inside.hits.allSatisfy { $0.name == named[$0.id] }, "labels: and In Chats has the names: \(state.inside.hits.map(\.name))")
+        let found = state.inside.answer?.chats ?? 0
+
+        // Hidden, one is in none of them, and none counts it.
+        guard let one = all.first(where: { $0.chat.harness == "vibe" }) else { return check(false, "labels: a chat of Vibe's") }
+        await desk.open(one.folder)
+        let count = state.chats.count
+        guard let shown = state.chats.first(where: { $0.key == one.chat.key }) else { return check(false, "labels: it is on the page") }
+        state.hide(desk.note(shown, in: one.folder))
+        check(state.chats.count == count - 1 && !state.chats.contains { $0.key == one.chat.key }, "labels: hidden, a chat leaves the page at once")
+        check(state.notice == "“My vibe” is hidden. Mistral Vibe still has it." && state.offersUndo && state.undoManager.canUndo && state.undoManager.undoActionName == "Hide Chat", "labels: a line says so, with Undo: \(state.notice)")
+        check(rolled()[one.chat.key] == nil && rolled().count == named.count - 1, "labels: Go To… no longer finds it")
+        state.search = ""
+        state.search = "canned"
+        check(await desk.soon { state.inside.answer?.typed == "canned" && state.inside.answer?.chats == found - 1 }, "labels: nor does the search inside chats, and its number is one less: \(state.inside.answer?.chats ?? -1) of \(found)")
+        await state.inside.showAll()
+        check(state.inside.all?.hits.isEmpty == false && state.inside.all?.hits.contains { $0.id == one.chat.key } == false, "labels: nor its Show All")
+        state.inside.closeAll()
+        state.search = ""
+        check(ChatResumePanel.shown(sample, "claude", leaving: sample[0].id, hidden: ["claude/" + sample[2].id]).map(\.id) == [sample[1].id, sample[3].id], "labels: the /resume panel leaves out what is hidden as well")
+        await desk.open(one.folder)
+        state.perform(.resume)
+        check(!state.chatOptions.contains { $0.key == one.chat.key } && state.shelf.made(state).hidden == 1, "labels: Show All leaves it out, and has a way to it")
+        state.shelf.showsHidden = true
+        let there = state.chatOptions.first { $0.key == one.chat.key }
+        check(there?.hidden == true && there?.name == "My vibe" && there?.pinned == true, "labels: under Show Hidden it stands with its name and its pin")
+        // Shown again.
+        state.showAgain(desk.note(there!, in: one.folder))
+        state.shelf.showsHidden = false
+        check(state.chatOptions.contains { $0.key == one.chat.key && $0.name == "My vibe" && $0.pinned } && state.shelf.made(state).hidden == 0, "labels: Show Again puts it back as it was")
+        state.show(.projects)
+        check(state.chats.count == count && !state.offersUndo, "labels: on the page as well, and there is nothing left to undo")
+        // Undo, by the link and by the menu.
+        state.hide(desk.note(shown, in: one.folder))
+        state.undo()
+        check(state.chats.first { $0.key == one.chat.key }.map { $0.name == "My vibe" && $0.pinned } == true && state.notice.isEmpty, "labels: Undo brings it back with its name and its pin")
+        state.hide(desk.note(shown, in: one.folder))
+        state.undoManager.undo()
+        check(state.chats.contains { $0.key == one.chat.key }, "labels: Edit › Undo does too")
+
+        // Hidden all of them, and the harnesses' own files are as they were.
+        for (chat, folder) in all { state.hide(desk.note(chat, in: folder)) }
+        await state.settled()
+        check(state.earlierEntries().isEmpty && state.chats.isEmpty, "labels: all hidden, no list has one")
+        let after = desk.bytes(), changed = Set(before.keys).symmetricDifference(after.keys).union(before.filter { after[$0.key] != $0.value }.keys)
+        // A look at a database may leave SQLite's own two files beside it, and changes nothing in it.
+        check(changed.filter { !$0.hasSuffix("-shm") && !$0.hasSuffix("-wal") }.isEmpty, "labels: after every rename, pin and hiding each harness's files are byte for byte as before: \(changed)")
+        // And again in another run of the app.
+        let again = PickerState(store: desk.store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        check(again.labels.noted(all.map(\.chat)).allSatisfy { $0.hidden && $0.pinned && $0.name == named[$0.key] }, "labels: the next run has all of it")
+        await desk.end()
     }
 
     // MARK: Names

@@ -8,6 +8,10 @@ import WebKit
 extension Tests {
     static func goTo(_ temp: URL) async throws {
         goToWords()
+        try await goToOrder(temp)
+        try await goToTrail(temp)
+        try await goToLater(temp)
+        try await goToThere(temp)
         try await goToRoll(temp)
         try await goToShelf(temp)
         try goToFolders(temp)
@@ -23,6 +27,19 @@ extension Tests {
         await desk.roll()
         return desk
     }
+    private static func names(_ rows: [GoToRow]) -> [String] {
+        rows.map { row in
+            switch row.what {
+            case .project(let project): "project " + project.name
+            case .open(let chat): "open " + SidebarWords.title(chat)
+            case .command(let command): "command " + command.title
+            case .earlier(_, let name, _): name
+            case .inside(let words): "inside " + words
+            case .openFolder: "folder"
+            }
+        }
+    }
+
     // MARK: Words
 
     private static func goToWords() {
@@ -36,6 +53,208 @@ extension Tests {
         check(wrong.isEmpty, "goto: what fits, and how well: \(wrong.map { "\($0.0) in \($0.1): \(fit($0.0, $0.1, $0.2).map(String.init) ?? "nothing")" })")
         check(fit("loop login", "Login loop") == 3 && fit("login loop", "Login loop") == 1, "goto: two words in either order find the same")
         check(GoToQuestion("  ") == nil && GoToQuestion("") == nil, "goto: spaces alone ask nothing")
+    }
+
+    // MARK: Order
+
+    private static func goToOrder(_ temp: URL) async throws {
+        let desk = try await desk(temp, "order", shop: ["Why is the cart slow?", "Add a discount code", "Commit messages in the shop"], notes: ["The shop's notes", "Shopping list", "Moja rešitev"])
+        let state = desk.state, world = desk.world
+        let asks = OpenChat.still(folder: world.shop, model: large, phase: .running, title: "Mend the login", attention: true, call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm test"))
+        let calm = OpenChat.still(folder: world.shop, model: large, phase: .running, title: "Compare two pages"), seen = OpenChat.still(folder: world.shop, model: large, phase: .running, title: "Cache the list")
+        for chat in [asks, calm, seen] { state.terminals.add(chat) }
+        state.show(calm)
+        state.trailed(sure: true)
+        func found(_ typed: String, _ commands: [GoToCommand] = []) -> [String] { GoToQuestion(typed).map { names(GoTo.find($0, in: state.goToEntries(commands)).rows) } ?? [] }
+        let shop = found("shop")
+        check(shop == ["project shop", "Shopping list", "The shop's notes", "Commit messages in the shop", "open Mend the login", "open Compare two pages", "open Cache the list", "Why is the cart slow?", "Add a discount code"],
+              "goto: a project comes first, then the names that have the word, then its open chats, those that need the person and the one seen last before the others, and its earlier ones by date: \(shop)")
+        check(found("resitev") == ["Moja rešitev"] && found("cart why") == ["Why is the cart slow?"] && found("cart coupon").isEmpty, "goto: accents and the order of the words make no difference, and a word that is nowhere finds nothing")
+        let bar = NSMenu(), menu = NSMenu(title: "Chat"), target = GoToMenuTarget()
+        bar.addItem(withTitle: "Chat", action: nil, keyEquivalent: "").submenu = menu
+        menu.autoenablesItems = false
+        for (title, on) in [("Commit…", true), ("Compare…", true), ("Merge Back…", false)] {
+            let item = menu.addItem(withTitle: title, action: #selector(GoToMenuTarget.hit(_:)), keyEquivalent: "")
+            (item.target, item.isEnabled) = (target, on)
+        }
+        // And the window itself, as macOS puts it into the Window menu.
+        let listed = GoToWindow()
+        menu.addItem(withTitle: "shop (~/Sites/shop)", action: #selector(NSWindow.makeKeyAndOrderFront(_:)), keyEquivalent: "").target = listed
+        let commands = GoToCommand.all(in: bar)
+        check(commands.map(\.title) == ["Commit…", "Compare…", "Merge Back…"], "goto: the windows that macOS lists in the menu are no commands: \(commands.map(\.title))")
+        check(found("com", commands) == ["open Compare two pages", "command Commit…", "command Compare…", "Commit messages in the shop"], "goto: equally good, open chats come before commands and those before earlier chats: \(found("com", commands))")
+        check(found("comm", commands).first == "command Commit…" && found("commit", commands) == ["command Commit…", "Commit messages in the shop"], "goto: the name that is what was typed comes before the ones that begin with it")
+        check(found("merge", commands).isEmpty, "goto: a command that can't be used is no row")
+
+        // By the person's name and by the harness's; pinned before the newer ones.
+        guard let old = state.roll.chats.first(where: { $0.chat.title == "Commit messages in the shop" }) else { return check(false, "goto: the chat to name") }
+        state.setName("The rule we keep", of: NotedChat(old.chat, folder: old.folder))
+        check(found("rule") == ["The rule we keep"] && found("commit messages") == ["The rule we keep"], "goto: a chat the person named is found by that name and by its harness's: \(found("commit messages"))")
+        state.pin(NotedChat(state.labels.noted([old.chat])[0], folder: old.folder), true)
+        check(Array(found("yes shop").prefix(1)).isEmpty && found("claude shop").filter { !$0.hasPrefix("open") } == ["The rule we keep", "Why is the cart slow?", "The shop's notes", "Add a discount code", "Shopping list"],
+              "goto: among equals the pinned one is before the newer: \(found("claude shop"))")
+        state.hide(NotedChat(state.labels.noted([old.chat])[0], folder: old.folder))
+        check(found("rule").isEmpty && found("commit").isEmpty, "goto: a hidden one is not found by either name")
+        withExtendedLifetime(target) {}
+        await desk.end()
+    }
+
+    // MARK: Before a letter
+
+    private static func goToTrail(_ temp: URL) async throws {
+        let desk = try await desk(temp, "trail", shop: ["One"]), state = desk.state, world = desk.world
+        let first = OpenChat.still(folder: world.shop, model: large, phase: .running, title: "First"), second = OpenChat.still(folder: world.notes, model: large, phase: .running, title: "Second")
+        state.trail = []
+        for chat in [first, second] { state.terminals.add(chat) }
+        await desk.open(world.shop)
+        state.trail = []
+        let fresh = names(state.goToPlaces())
+        check(fresh.prefix(2).sorted() == ["open First", "open Second"] && !fresh.contains("project shop") && fresh.contains("project notes") && fresh.count <= GoTo.places, "goto: after a fresh start the open chats, then the projects, without the one on show: \(fresh)")
+        let model = GoToModel(state)
+        state.trailed(sure: true)
+        state.show(first)
+        _ = await desk.soon { state.trail.first == .chat(first.id) }
+        state.show(second)
+        _ = await desk.soon { state.trail.first == .chat(second.id) }
+        model.open(commands: [])
+        check(names(model.rows) == ["open First", "project shop"] && model.chosen == model.rows.first?.id, "goto: where the person was, the newest first and chosen: \(names(model.rows))")
+        model.go()
+        check(state.terminals.shown === first, "goto: Return goes back to the chat before")
+        model.open(commands: [])
+        check(names(model.rows).first == "open Second", "goto: from there the other is first: \(names(model.rows))")
+        model.go()
+        check(state.terminals.shown === second, "goto: so ⌘K and Return, twice, are back where they began")
+        // Arrows in the sidebar pass a chat, and it counts as soon as the panel opens.
+        state.terminals.show(first)
+        model.open(commands: [])
+        check(names(model.rows).first == "open Second" && state.trail.first == .chat(first.id), "goto: the place on show is noted as the panel opens")
+        state.terminals.close(second)
+        model.open(commands: [])
+        check(!names(model.rows).contains("open Second"), "goto: a chat that was closed is no place any more")
+        model.typed = "x"
+        model.open(commands: [])
+        check(model.typed.isEmpty, "goto: it opens empty each time")
+        await desk.end()
+    }
+
+    // MARK: What comes later, and nothing
+
+    private static func goToLater(_ temp: URL) async throws {
+        let desk = try await desk(temp, "later", shop: (0 ..< 214).map { "Coupon number \($0)" }), state = desk.state, world = desk.world, model = GoToModel(state)
+        model.open(commands: [])
+        model.typed = "coupon"
+        check(model.rows.count == 50 && model.of == 214 && model.foot == "50 of 214", "goto: at most fifty rows, and the foot says of how many: \(model.rows.count), \(model.foot ?? "nothing")")
+        for _ in 0 ..< 60 { model.move(1) }
+        check(model.chosen == model.rows.last?.id, "goto: the arrows stop at the end")
+        for _ in 0 ..< 60 { model.move(-1) }
+        check(model.chosen == model.rows.first?.id, "goto: and at the beginning")
+
+        // Found later for the same letters: under what stands, and the chosen row stays.
+        model.typed = "number 21"
+        model.move(2)
+        let before = model.rows.map(\.id), chosen = model.chosen
+        try world.claude(900, [.person("Number 21 is new"), .model("Yes.")], time: Date().timeIntervalSince1970 - 60)
+        state.roll.look(again: true)
+        await state.roll.settled()
+        model.more()
+        check(Array(model.rows.map(\.id).prefix(before.count)) == before && names(model.rows).last == "Number 21 is new" && model.chosen == chosen, "goto: what is found later stands under the rows there, and the chosen one stays: \(names(model.rows))")
+        model.typed = "number 21 "
+        model.typed = "number 21"
+        check(names(model.rows).first == "Number 21 is new", "goto: the next letter sorts anew")
+
+        // Nothing.
+        model.typed = "voucher"
+        check(model.rows.isEmpty && model.nothing == "Nothing is called “voucher”." && model.chosen == nil, "goto: nothing is called so: \(model.nothing ?? "-")")
+        state.roll.look(again: true)
+        model.more()
+        check(state.roll.busy && model.nothing == "Nothing yet.", "goto: that is not said while earlier chats are being read: \(model.nothing ?? "-")")
+        await state.roll.settled()
+        model.more()
+        check(model.nothing == "Nothing is called “voucher”.", "goto: but once they are")
+        let bar = NSMenu(), menu = NSMenu(title: "Chat"), target = GoToMenuTarget()
+        bar.addItem(withTitle: "Chat", action: nil, keyEquivalent: "").submenu = menu
+        menu.autoenablesItems = false
+        let merge = menu.addItem(withTitle: "Merge Back…", action: #selector(GoToMenuTarget.hit(_:)), keyEquivalent: "")
+        (merge.target, merge.isEnabled) = (target, false)
+        model.open("merge", commands: GoToCommand.all(in: bar))
+        check(model.rows.isEmpty && model.nothing == "“Merge Back…” is in the Chat menu, but can’t be used right now.", "goto: a command that can't be used says so where nothing else is found: \(model.nothing ?? "-")")
+        try world.claude(901, [.person("Merge the two lists"), .model("Yes.")])
+        state.roll.look(again: true)
+        await state.roll.settled()
+        model.more()
+        check(names(model.rows) == ["Merge the two lists"] && model.nothing == nil, "goto: and not where something is: \(names(model.rows))")
+        withExtendedLifetime(target) {}
+
+        // The words that were said, only where that search is on.
+        check(await desk.searches(), "goto: the search inside chats is on")
+        model.open("voucher", commands: [])
+        await state.roll.settled()
+        model.more()
+        check(names(model.rows) == ["inside voucher"] && model.nothing == "Nothing is called “voucher”.", "goto: with Search Inside Chats on it offers to look there: \(names(model.rows))")
+        model.go()
+        check(state.search == "voucher" && state.searching, "goto: and puts the words into the sidebar's search")
+        await desk.end()
+    }
+
+    // MARK: Going there
+
+    private static func goToThere(_ temp: URL) async throws {
+        let desk = try await desk(temp, "there", shop: ["Round the totals", "Cookie is gone"], notes: ["Plan the week"]), state = desk.state, world = desk.world, model = GoToModel(state)
+        var closed = 0
+        model.close = { closed += 1 }
+        await desk.open(world.shop)
+        state.search = "not"
+        model.open("week", commands: [])
+        model.go()
+        check(await desk.soon { state.terminals.shown != nil }, "goto: Return opens an earlier chat")
+        guard let chat = state.terminals.shown, let conversation = chat.conversation else { return check(false, "goto: in the Chat view") }
+        _ = await desk.soon { conversation.loaded && !conversation.turns.isEmpty }
+        check(chat.surface == .chat && chat.conversationID == SearchWorld.id(1001) && state.path == world.notes && conversation.turns.count == 1 && conversation.phase == .resting, "goto: as it was left, in its project, with its turns read")
+        check(desk.started.get() == 0 && desk.handed.get().isEmpty && chat.process == nil && !state.terminals.chats.contains(where: \.running), "goto: and nothing was started: no engine, no harness, no shell")
+        check(closed == 1 && state.search.isEmpty, "goto: the panel went, and what was typed in the sidebar's search")
+        model.open("week", commands: [])
+        check(names(model.rows) == ["open Plan the week"], "goto: open, it is found once, as an open one: \(names(model.rows))")
+
+        // ⌘Return: the project of a chat, and nothing on the others.
+        model.go(project: true)
+        check(state.terminals.shown == nil && state.path == world.notes && closed == 2, "goto: ⌘Return on a chat shows its project")
+        model.open("totals", commands: [])
+        model.go(project: true)
+        check(state.path == world.shop && state.terminals.shown == nil && state.terminals.chats.count == 1, "goto: on an earlier one too, and it isn't opened")
+        let target = GoToMenuTarget(), bar = NSMenu(), menu = NSMenu(title: "File")
+        bar.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = menu
+        let item = menu.addItem(withTitle: "Zebra…", action: #selector(GoToMenuTarget.hit(_:)), keyEquivalent: "")
+        item.target = target
+        model.open("zebra", commands: GoToCommand.all(in: bar))
+        model.go(project: true)
+        check(target.hits == 0 && closed == 3, "goto: on a command ⌘Return does nothing")
+        model.go()
+        check(target.hits == 1 && closed == 4, "goto: Return chooses it, once the panel has gone")
+        target.can = false
+        model.open("zebra", commands: GoToCommand.all(in: bar))
+        check(model.rows.isEmpty, "goto: a command says itself whether it can")
+        target.can = true
+        model.open("zebra", commands: GoToCommand.all(in: bar))
+        target.can = false
+        model.go()
+        check(target.hits == 1, "goto: and is asked once more before it acts")
+        model.open("notes", commands: [])
+        model.go()
+        check(state.path == world.notes && state.drafts.focus == world.notes, "goto: a project is its page, with the cursor in the field")
+
+        // A chat that is gone from its harness's records.
+        await state.roll.settled()
+        model.open("cookie", commands: [])
+        try fm.removeItem(at: world.transcript(2, world.shop))
+        let count = state.terminals.chats.count, before = closed
+        model.go()
+        model.go()
+        check(await desk.soon { model.foot == "That chat is gone. Claude Code doesn’t have it any more." } && state.terminals.chats.count == count && closed == before, "goto: a chat that is gone isn't opened, and it is said: \(model.foot ?? "nothing")")
+        model.more()
+        check(!names(model.rows).contains("Cookie is gone"), "goto: its row goes")
+        model.typed = "co"
+        check(model.foot?.hasPrefix("That chat") != true, "goto: and the line with the next letter")
+        await desk.end()
     }
 
     // MARK: The list of all chats
@@ -68,7 +287,10 @@ extension Tests {
         try Data("no database".utf8).write(to: all.world.places.acp.opencode)
         all.state.roll.look(again: true)
         await all.state.roll.settled()
-        check(all.state.roll.unsure == ["opencode"] && all.state.roll.chats.contains { $0.chat.harness == "opencode" }, "goto: a database that can't be read is said, and what was known of it stays")
+        let model = GoToModel(all.state)
+        model.open("chat", commands: [])
+        await all.state.roll.settled()
+        check(all.state.roll.unsure == ["opencode"] && model.foot == "OpenCode’s chats can’t be read right now." && all.state.roll.chats.contains { $0.chat.harness == "opencode" }, "goto: a database that can't be read is said, and what was known of it stays: \(model.foot ?? "nothing")")
         await all.end()
 
         // More than a page's list holds, and those of a worktree.
@@ -107,9 +329,11 @@ extension Tests {
         check(many.count == 5_000 && taken < 10, "goto: five thousand chats take less than ten megabytes: \(taken)")
 
         // Their titles are in memory alone.
+        let goto = GoToModel(state)
+        goto.open("zanzibar", commands: [])
         await state.settled()
         let copies = copies(of: "anzibar", in: world.root)
-        check(copies.isEmpty, "goto: no file of the app's has a chat's title for it: \(copies)")
+        check(goto.of == 59 && copies.isEmpty, "goto: no file of the app's has a chat's title for it: \(goto.of), \(copies)")
         await desk.end()
     }
 
@@ -189,4 +413,11 @@ extension Tests {
         task.waitUntilExit()
         check(said == "16 1 /tmp/folder-150 /tmp/folder-220 /tmp/folder-206", "goto: the Terminal menu still shows the pinned one and fifteen: \(said)")
     }
+}
+
+/// Where a check's menu sends its items.
+@MainActor final class GoToMenuTarget: NSObject, NSMenuItemValidation {
+    var hits = 0, last: Int?, can = true
+    @objc func hit(_ sender: NSMenuItem) { (hits, last) = (hits + 1, sender.tag) }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { can }
 }

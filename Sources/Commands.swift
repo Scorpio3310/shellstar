@@ -16,6 +16,7 @@ enum Command: Int, CaseIterable {
     case commit, mergeBack, removeWorktree
     case changeRuns, changeHarness
     case runLater, sendLater
+    case goTo
 
     var title: String {
         switch self {
@@ -65,6 +66,7 @@ enum Command: Int, CaseIterable {
         case .removeWorktree: "Remove Worktree…"
         case .runLater: "Run Later…"
         case .sendLater: "Run Later"
+        case .goTo: "Go To…"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -112,7 +114,7 @@ enum Command: Int, CaseIterable {
         // Beside the Return that sends it.
         case .sendLater: ("\r", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .runLater: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .runLater, .goTo: nil
         }
     }
 }

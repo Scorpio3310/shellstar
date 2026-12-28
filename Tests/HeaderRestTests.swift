@@ -134,6 +134,41 @@ extension Tests {
             } else { check(false, "The toolbar's view is found") }
             _ = try await rest()
         }
+        func changed() { NotificationCenter.default.post(name: NSToolbar.didRemoveItemNotification, object: window.toolbar) }
+        // What macOS leaves behind while the sidebar slides: an item with an old width, and a bar for a detail area that is another by now.
+        pane.show(.network)
+        _ = try await rest()
+        func odd() -> Bool { HeaderRoom.Probe.odd(window, CGRect(x: SidebarRoom.sidebar.ideal + (HeaderRoom.wide ? 8 : 0), y: 0, width: 1000, height: 700)) }
+        let items = HeaderRoom.Probe.bar(window).compactMap(\.view), widest = items.max { $0.frame.width < $1.frame.width }, whole = widest?.frame.size ?? .zero, fresh = odd()
+        widest?.setFrameSize(NSSize(width: whole.width - 40, height: whole.height))
+        check(!fresh && odd(), "An item that kept a width it no longer wants is seen, and at rest there is none: \(items.map { "\($0.frame.width) \($0.fittingSize.width)" })")
+        widest?.setFrameSize(whole)
+        /// An item of the bar, moved as macOS moves it.
+        func moved(_ kind: ToolbarMarker.Kind, _ by: CGFloat) -> Bool {
+            guard let view = ToolbarMarker.item(window, kind)?.view else { return false }
+            var viewer = view
+            while let up = viewer.superview, NSStringFromClass(type(of: up)) != "NSToolbarView", up !== window.contentView?.superview { viewer = up }
+            let was = viewer.frame.origin
+            viewer.setFrameOrigin(NSPoint(x: was.x + by, y: was.y))
+            defer { viewer.setFrameOrigin(was) }
+            return odd()
+        }
+        check(!odd() && moved(.pages, -30) && !odd(), "So is one that lies over the next")
+        check(moved(.title, -23) && !odd(), "And a name over the sidebar")
+        func probe(_ view: NSView?) -> HeaderRoom.Probe? { view.flatMap { view in view as? HeaderRoom.Probe ?? view.subviews.lazy.compactMap { probe($0) }.first } }
+        for late in [false, true] {
+            _ = try await rest()
+            guard let probe = probe(window.contentView) else { check(false, "The bar's probe is in the window"); break }
+            let right = probe.known
+            var told: CGRect?
+            if late { changed(); try await Task.sleep(for: .milliseconds(200)) }
+            probe.correct = { told = $0 }
+            probe.known.size.width -= 113
+            if !late { changed() }
+            for _ in 0 ..< 40 where told == nil { try await Task.sleep(for: .milliseconds(50)) }
+            check(told.map { abs($0.width - right.width) < 1 && abs($0.minX - right.minX) < 1 } == true, "A bar reckoned with an old width of the chat's area\(late ? ", which nothing tells of," : "") is told the true one: \(told ?? .zero), \(right)")
+        }
+        _ = try await rest()
         // The browser over the chat, and back: the bar in one row, and parted again.
         pane.show(.browser)
         var lie: [String] = []
@@ -158,7 +193,7 @@ extension Tests {
             state.columns = .all
             _ = try await rest()
         }
-        sidebarGrows()
+        try await sidebarRest()
         // No room for all of it, whatever gives way.
         let count = NotificationCenter.default
         var made = 0
@@ -174,13 +209,34 @@ extension Tests {
         check(made == before && late == 0, "In a window too narrow for all of it, it is tried a few times and then left: \(before) items made, then \(made - before)")
     }
 
-    /// A window that grows for the sidebar when it comes in.
-    private static func sidebarGrows() {
+    /// A window that grows: for the sidebar when it comes in, and with the sidebar left alone while it grows for a pane.
+    private static func sidebarRest() async throws {
         let screen = CGRect(x: 0, y: 0, width: 1485, height: 900), narrow = CGRect(x: 200, y: 100, width: LauncherLayout.minimum.width, height: 600), margin: CGFloat = HeaderRoom.wide ? 8 : 0
         let grown = SidebarRoom.grown(narrow, open: true, within: screen), edge = SidebarRoom.grown(narrow.offsetBy(dx: 427, dy: 0), open: true, within: screen)
         check(grown == CGRect(x: 200, y: 100, width: narrow.width + SidebarRoom.sidebar.ideal + margin, height: 600) && edge.width == grown.width && edge.maxX == screen.maxX,
               "A window too narrow for the sidebar beside an open pane grows by the sidebar as it comes in, and stays on its screen: \(grown), \(edge)")
         check(SidebarRoom.grown(narrow, open: false, within: screen) == narrow && SidebarRoom.grown(CGRect(x: 0, y: 0, width: 1000, height: 600), open: true, within: screen).width == 1000
               && SidebarRoom.grown(narrow, open: true, within: CGRect(x: 0, y: 0, width: 800, height: 600)).width == 800, "It stays as it is where both have room, and is never wider than the screen")
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 300), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let probe = SidebarRoom.Probe()
+        window.contentView = probe
+        var steps: [SidebarRoom.Step] = []
+        probe.update(SidebarRoom(open: false, shown: true, gaveWay: false) { steps.append($0) })
+        // A Mac with a lot to do: the window has its room only long after the pane was opened.
+        probe.makeRoom = { window, _ in window.setContentSize(CGSize(width: 1300, height: 300)) }
+        probe.update(SidebarRoom(open: true, shown: true, gaveWay: false) { steps.append($0) })
+        usleep(700_000)
+        NotificationCenter.default.post(name: NSWindow.didResizeNotification, object: window)
+        try await Task.sleep(for: .milliseconds(300))
+        check(steps.isEmpty && window.frame.width == 1300, "The window makes its room for the pane first, and only then is it seen whether the sidebar has any: \(steps)")
+        // One that finds none.
+        probe.makeRoom = { _, _ in }
+        probe.update(SidebarRoom(open: false, shown: true, gaveWay: false) { steps.append($0) })
+        window.setContentSize(CGSize(width: 700, height: 300))
+        probe.update(SidebarRoom(open: true, shown: true, gaveWay: false) { steps.append($0) })
+        for _ in 0 ..< 40 where steps.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        check(steps.first == .collapse, "Where there is no room to be had, the sidebar gives way: \(steps)")
     }
 }

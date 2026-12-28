@@ -180,19 +180,21 @@ struct BrowserRoom: NSViewRepresentable {
             make()
         }
         func make() {
-            guard !made, detail > 0, let window, window.isVisible, !window.styleMask.contains(.fullScreen),
-                  let screen = window.screen ?? NSScreen.main else { return }
+            guard !made, detail > 0, let window, window.isVisible, !window.styleMask.contains(.fullScreen) else { return }
             made = true
+            // Not in the middle of SwiftUI's update of the view that asked.
+            let detail = detail
+            DispatchQueue.main.async { Self.grow(window, detail) }
+        }
+        /// Makes the room, and is done when the window has it.
+        static func grow(_ window: NSWindow, _ detail: CGFloat) {
+            guard detail > 0, window.isVisible, !window.styleMask.contains(.fullScreen), let screen = window.screen ?? NSScreen.main else { return }
             let first = !UserDefaults.standard.bool(forKey: Self.key)
             UserDefaults.standard.set(true, forKey: Self.key)
             var width = window.frame.width + max(0, BrowserSplit.least - detail)
             if first { width = max(width, LauncherLayout.browsing.width) }
             let frame = LauncherLayout.widened(window.frame, to: width, within: screen.visibleFrame)
-            guard frame != window.frame else { return }
-            // Not in the middle of SwiftUI's update of the view that asked.
-            DispatchQueue.main.async {
-                window.setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-            }
+            if frame != window.frame { window.setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) }
         }
     }
 
@@ -257,6 +259,11 @@ struct SidebarRoom: NSViewRepresentable {
         /// The sidebar in AppKit's split view, which says that it comes in before it takes any room, and long before SwiftUI does.
         private weak var side: NSSplitViewItem?
         private var coming: NSKeyValueObservation?
+        /// The pane was opened, and the window has not grown for it yet. How long that takes nobody knows: decided before it is
+        /// done, the sidebar went and came back, and the bar stayed as it was laid out for the moment in between.
+        private var making = false
+        /// Makes the window's room for the pane. The checks hand in their own.
+        var makeRoom: @MainActor (NSWindow, CGFloat) -> Void = BrowserRoom.Room.grow
         /// Until when a sidebar just shown is left for the window to grow for it.
         private var growing: ContinuousClock.Instant?
         static let grace = Duration.milliseconds(500)
@@ -295,6 +302,15 @@ struct SidebarRoom: NSViewRepresentable {
             let showing = shown == false && room.shown, opening = self.room?.open == false && room.open
             shown = room.shown
             self.room = room
+            if opening, let window {
+                making = true
+                DispatchQueue.main.async { [weak self, weak window] in
+                    guard let self else { return }
+                    if let window { makeRoom(window, bounds.width) }
+                    (making, growing) = (false, nil)
+                    check()
+                }
+            }
             if showing || opening {
                 growing = .now + Self.grace
                 Task { [weak self] in
@@ -309,7 +325,7 @@ struct SidebarRoom: NSViewRepresentable {
             guard let room, let window else { return }
             let width = window.contentRect(forFrameRect: window.frame).width
             guard let step = SidebarRoom.step(width: width, open: room.open, shown: room.shown, gaveWay: room.gaveWay) else { return }
-            if step == .collapse, let growing, growing > .now { return }
+            if step == .collapse, making || growing.map({ $0 > .now }) ?? false { return }
             // Not in the middle of SwiftUI's update of the view that asked.
             DispatchQueue.main.async { room.act(step) }
         }

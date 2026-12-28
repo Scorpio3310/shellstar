@@ -48,6 +48,8 @@ struct HeaderRoom: NSViewRepresentable {
         var again = 0
     }
     @Binding var found: Found
+    /// Where the detail area is, as the bar was reckoned with.
+    @Binding var detail: CGRect
     /// What changes the bar besides the window's size and the sidebar's.
     var key: String
 
@@ -67,8 +69,10 @@ struct HeaderRoom: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ probe: Probe, context: Context) {
-        let found = $found
+        let found = $found, detail = $detail
         probe.report = { if found.wrappedValue != $0 { found.wrappedValue = $0 } }
+        probe.correct = { detail.wrappedValue = $0 }
+        probe.known = self.detail
         if probe.key != key {
             probe.key = key
             probe.changed(anew: true)
@@ -77,18 +81,22 @@ struct HeaderRoom: NSViewRepresentable {
 
     final class Probe: NSView {
         var report: (Found) -> Void = { _ in }
+        /// Where the detail area is, as SwiftUI told it last, and how to say where it really is.
+        var known = CGRect.zero, correct: (CGRect) -> Void = { _ in }
         var key = ""
         private var watching: [NSObjectProtocol] = []
         /// The toolbar whose items are watched. A window gets its toolbar after its content.
         private weak var watched: NSToolbar?
         private var pending = false, closed = false
         private var found = Found(), width: CGFloat = 0
-        /// How many times in a row an item was in the menu.
-        private var crowded = 0
+        /// How many times in a row an item was in the menu, and the bar was laid out for another width.
+        private var crowded = 0, behind = 0
         /// How many times the bar was laid out again from here since the window or what the bar has changed. What this many haven't
         /// brought right they won't, and without an end it would go on for ever: items made again are a change too.
         private var rounds = 0
         static let most = 14
+        /// One more look, when all has come to rest.
+        private var last: Timer?
 
         override func isAccessibilityElement() -> Bool { false }
 
@@ -132,9 +140,10 @@ struct HeaderRoom: NSViewRepresentable {
         }
         /// On the run loop rather than the main queue, so that it happens during a live resize too, and while the window
         /// is drawn for a picture.
-        private func soon(after delay: TimeInterval, _ work: @escaping @MainActor @Sendable (Probe) -> Void) {
+        @discardableResult private func soon(after delay: TimeInterval, _ work: @escaping @MainActor @Sendable (Probe) -> Void) -> Timer {
             let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in MainActor.assumeIsolated { if let self { work(self) } } }
             RunLoop.main.add(timer, forMode: .common)
+            return timer
         }
 
         private func look(tries: Int) {
@@ -157,17 +166,27 @@ struct HeaderRoom: NSViewRepresentable {
                 found.start = (place.minX + Self.gone(window)).rounded(.up)
             }
             crowded = hidden.isEmpty ? 0 : crowded + 1
+            // While the sidebar slides or the window grows, macOS can leave the bar as it was before: laid out for a detail area that is
+            // another by now, or with items that lie over each other or over the sidebar.
+            let area = convert(bounds, to: nil), off = Self.apart(area, known)
+            behind = off || Self.odd(window, area) ? behind + 1 : 0
             let free = rounds < Self.most
             // By the second look every item has been told its width for this window. New ones that don't fit either need more room.
-            if crowded == 2, free { (found.again, rounds) = (found.again + 1, rounds + 1) }
+            if crowded == 2 || behind == 3, free { (found.again, rounds) = (found.again + 1, rounds + 1) }
+            if behind == 3, off { correct(CGRect(x: area.minX, y: known.minY, width: area.width, height: known.height)) }
             if crowded >= 6 { (found.less, crowded) = (min(found.less + 40, 240), 0) }
+            if behind >= 6 { behind = 0 }
             report(found)
+            last?.invalidate()
             // Another start or less room is another bar, and has its own time to come right.
             if found.start != before.start || found.less != before.less {
                 if free { rounds += 1; soon(after: 0.1) { $0.look(tries: 10) } }
-            } else if !hidden.isEmpty, free {
-                later()
+            } else if !hidden.isEmpty || behind > 0 {
+                if free { later() }
+            } else if tries > 0 {
+                last = soon(after: 0.4) { $0.look(tries: 0) }
             }
+            if tries == 0, behind > 0, free { soon(after: 0.1) { $0.look(tries: 5) } }
         }
         /// Where one of the bar's items is in the window. In full screen the toolbar is in a window of its own, over this one.
         static func place(_ view: NSView, in window: NSWindow) -> CGRect? {
@@ -181,6 +200,16 @@ struct HeaderRoom: NSViewRepresentable {
         static func width(_ view: NSView) -> CGFloat { view.frame.width > 0 ? min(view.frame.width, view.fittingSize.width) : view.fittingSize.width }
         /// What they would take that stand before the name and are in the menu.
         static func gone(_ window: NSWindow) -> CGFloat { before(window).filter(away).compactMap(\.view).reduce(0) { $0 + width($1) + HeaderPlan.between } }
+        /// Whether two places of the detail area are not the same.
+        static func apart(_ one: CGRect, _ other: CGRect) -> Bool { abs(one.minX - other.minX) > 1 || abs(one.width - other.width) > 1 }
+        /// Whether the bar isn't laid out as it should be: an item has another width than it wants, lies over the next one, or the name
+        /// over the sidebar, which ends where the detail area begins.
+        static func odd(_ window: NSWindow, _ area: CGRect) -> Bool {
+            let views = bar(window).compactMap(\.view).filter { $0.window != nil }, places = views.compactMap { place($0, in: window) }
+            if views.contains(where: { abs($0.frame.width - $0.fittingSize.width) > 1 }) { return true }
+            if zip(places, places.dropFirst()).contains(where: { $1.minX < $0.maxX - 1 }) { return true }
+            return area.minX > SidebarRoom.sidebar.least / 2 && (places.first?.minX ?? area.minX) < area.minX - 1
+        }
         /// All that stands before the name.
         static func before(_ window: NSWindow) -> [NSToolbarItem] {
             guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let end = toolbar.items.firstIndex(of: name) else { return [] }

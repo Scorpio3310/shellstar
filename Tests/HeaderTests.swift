@@ -982,7 +982,7 @@ extension Tests {
         return (count, reach)
     }
     /// The line between the chat and its pane, in the window.
-    private static func divider(_ window: NSWindow) -> CGRect? {
+    static func divider(_ window: NSWindow) -> CGRect? {
         elements(window).first { $0.text == "Browser Width" }.map { window.convertFromScreen($0.frame) }
     }
 

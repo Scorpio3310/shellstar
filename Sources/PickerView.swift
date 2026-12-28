@@ -160,7 +160,7 @@ struct PickerView: View {
     private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == state.reviewed }?.conversation }
     private func headerRoom(_ chat: OpenChat) -> some View {
         // The name and what stands beside it change what there is to lay out.
-        HeaderRoom(found: $found,
+        HeaderRoom(found: $found, detail: $detail,
                    key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly ? state.callers : -1) \(paneRoom)")
     }
 

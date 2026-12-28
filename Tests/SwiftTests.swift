@@ -325,6 +325,8 @@ struct Tests {
             print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
             exit(0)
         }
+        // Tests/live/bar.sh, in a virtual machine: no check, but the bar on the screen, which says itself how it stands.
+        if let folder = BarLive.folder { BarLive.start(folder) }
         // Before any check: none of them comes to the screen.
         ScreenGuard.set()
         // Tests/BrowserHarness/run.sh, in a virtual machine: a real harness with the browser. Before the checks' own

@@ -157,7 +157,7 @@ Every project has its own [engine](docs/guide.md#engines), [harness](docs/guide.
 
 ### Models, memory and the status bar
 
-The model list (⌘K) shows every model with its size, and which one needs more than the engine may take. The status bar under a chat says in words how full the context is, how fast the model writes, how much memory it takes, and how busy the Mac is. Where [an engine](docs/guide.md#engines) on your Mac doesn't say, Shellstar measures the memory and counts the speed itself, with an **≈** before it.
+The model list (⇧⌥⌘K) shows every model with its size, and which one needs more than the engine may take. The status bar under a chat says in words how full the context is, how fast the model writes, how much memory it takes, and how busy the Mac is. Where [an engine](docs/guide.md#engines) on your Mac doesn't say, Shellstar measures the memory and counts the speed itself, with an **≈** before it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/models-dark.png">

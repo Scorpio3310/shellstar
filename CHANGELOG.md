@@ -23,6 +23,8 @@
 - **What a command changed outside the project counts too,** by its name, in every harness: a file that the command names, or one in a folder that it names or runs in. What may as well be another program's work stands apart, under **May Be by This Chat**, and in no number. Shellstar looks nowhere else: the guide says what it asks macOS.
 - **"At least 6 files"** stands there where something is known to be missing, such as while a program that a turn started still runs. Point at it for the reason. "edits only" and "not copied" are gone.
 - **A new Mac without a model gets a suggestion.** The welcome page names one that fits its memory, with its maker, its size and the month it was suggested, and **Get It…** says how oMLX or Ollama gets it. Nothing is downloaded until you start it there.
+- **⌘K takes you anywhere.** Type a few letters of a project, a chat or a command and press Return. It finds earlier chats of all your projects too, and with nothing typed it brings you back to where you were. The model list is now at ⇧⌥⌘K, and ⌥⌘K still opens the model's panel.
+- **Order among old chats.** Right-click an earlier chat to rename it, pin it or hide it. The harness's own files stay as they are. **Show All** can list every project, by day and month.
 
 ### Mended
 
@@ -59,6 +61,8 @@
 - **The folded line of a turn counts the steps that failed as the rows under it do.** Five of six failed in the browser, and it said one.
 - **The match chosen with ⌘F can be seen where text was selected.** The selection hid it.
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two, `<br>` breaks its line, and `:-:` sets a column to the middle.
+- A name you gave a chat with `/rename` stays when it is closed, in every harness.
+- Shellstar remembers 200 folders, no longer 15, and **Show All** has the chats in a project's worktrees too.
 
 ## 1.0.3
 

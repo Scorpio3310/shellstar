@@ -744,7 +744,7 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
-        if !crew.left.isEmpty || opening != nil { return endCrew(turn) }
+        if !crew.left.isEmpty || opens { return endCrew(turn) }
         let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
             if let again {
@@ -1099,6 +1099,8 @@ actor AcpEngine: ChatEngine {
     /// ends it, so one that has gone quiet is over.
     private func overdue(_ stopped: String) async {
         guard turn == stopped, !ended, !stopping else { return }
+        // One of Vibe's subagents that began as the turn was stopped.
+        if !crew.left.isEmpty || opens { return endCrew(stopped) }
         if !prompts.values.contains(stopped), !busy(stopped), ContinuousClock.now - heardAt >= grace / 2 { return close(.cancelled) }
         let name = Harness.named(harness).name
         emit(.notice(id: nil, ChatNote(level: .warning, text: "\(name) did not stop the turn, so its program was ended. The next message goes on with the conversation.")))
@@ -1711,6 +1713,11 @@ actor AcpEngine: ChatEngine {
     /// Whether the turn stays open though its reply is over: subagents of it work on, or may, until their records have been read.
     private func holds(_ stop: ChatTurn.Stop) -> Bool {
         if endsCrew { return true }
+        // One that began after the person's Stop goes with the program, as those before it do.
+        if let turn, turn == stopped, !crew.left.isEmpty || opens {
+            endCrew(turn)
+            return true
+        }
         guard harness == "vibe", !crew.left.isEmpty else { return false }
         held = stop
         endSegment()

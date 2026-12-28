@@ -1105,6 +1105,24 @@ extension Tests {
                 : named == ["Agent one0: [cmd touch asked-a.txt] Do this of 1", "Agent one1: [cmd touch asked-b.txt] Do this of 2"]
             run.say("who asks", right && run.file("asked-a.txt") != nil && run.file("asked-b.txt") != nil, "\(named) \(how(asks))")
             await run.end(asks)
+
+            // Two begin at once, and one asks before Vibe has said who either is. Stop ends both: neither asks the person or the model again.
+            let both = run.chat(permission: .ask)
+            do { try await both.send("[agents chain together-a.txt together-b.txt & chain together-c.txt together-d.txt] Use subagents") } catch { print("LIVE agents: \(error)") }
+            func open(_ chat: ChatSessionController) -> [String] {
+                chat.turns.flatMap(\.items).compactMap { if case .approval(let approval) = $0.content, approval.pending { chat.asker(of: $0.id) ?? "nobody" } else { nil } }
+            }
+            let two = await run.until(.seconds(40)) { !open(both).isEmpty && rows(both) == ["running", "running"] }, askers = open(both), before = how(both)
+            await both.stop()
+            let over = await run.until(.seconds(20)) { !both.busy }
+            try? await Task.sleep(for: .seconds(1))
+            let calls = run.calls
+            try? await Task.sleep(for: .seconds(6))
+            run.say("Stop while two begin and one asks", two && over && askers == ["An agent asks"] && run.calls == calls && open(both).isEmpty && !both.busy && both.turns.map(\.stop) == [.cancelled],
+                    "two \(two) \(askers), \(run.calls - calls) calls after it, open \(open(both)), before: \(before), after: \(how(both)) \(both.turns.map { $0.stop.map { "\($0)" } ?? "open" })")
+            let next = await run.turn(both, "Say hello")
+            run.say("and the chat goes on", next.ended && run.last(both).contains("Hello"), run.last(both))
+            await run.end(both)
         }
 
         if !codex {

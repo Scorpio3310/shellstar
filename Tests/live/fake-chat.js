@@ -149,16 +149,17 @@ function plan(body) {
       if (results > 1 || !t) return done(t ? 'Tried ' + results + ' times' : 'There is no shell tool');
       return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: arg, fill: ['description'] })) }];
     }
-    // Several subagents at once, each with the words between two bars for its own prompt: "[agents cmd touch x | cmd touch y]".
+    // Several subagents at once, each with the words between two bars for its own prompt: "[agents cmd touch x | cmd touch y]". With "&" for the
+    // bars Mistral Vibe's program starts the next one without waiting for the one before.
     case 'agents': {
-      const each = arg.split(' | ').map((words) => '[' + words + '] Do this');
+      const together = arg.includes(' & '), each = arg.split(together ? ' & ' : ' | ').map((words) => '[' + words + '] Do this');
       // What a subagent was refused, as it can't ask, the main agent does itself.
       const left = each.length === results && /rule which prevents you|no way to ask the person/.test(last) && find(list, SHELL);
       if (left) return [{ kind: 'call', name: left.name, call, arguments: JSON.stringify(args(left, { command: arg.split(' | ').pop().replace(/^\w+ /, ''), fill: ['description'] })) }];
       if (results) return [{ kind: 'text', text: 'The subagents are at work.' }];
       const script = find(list, ['run_typescript']);
       // Mistral Vibe starts them in a program of the model's.
-      if (script) return [{ kind: 'call', name: script.name, call, arguments: JSON.stringify({ code: 'async function main() {\n' + each.map((message, i) => '  await tools.agents.spawn(' + JSON.stringify({ name: 'one' + i, message, instructions: 'Do as you are told.' }) + ');').join('\n') + '\n  return "started";\n}' }) }];
+      if (script) return [{ kind: 'call', name: script.name, call, arguments: JSON.stringify({ code: 'async function main() {\n' + (together ? '  await Promise.all([\n' : '') + each.map((message, i) => (together ? '  ' : '  await ') + 'tools.agents.spawn(' + JSON.stringify({ name: 'one' + i, message, instructions: 'Do as you are told.' }) + (together ? '),' : ');')).join('\n') + (together ? '\n  ]);' : '') + '\n  return "started";\n}' }) }];
       const t = find(list, ['task', 'subagent', 'agent', 'delegate_task', 'delegate']);
       if (!t) return [{ kind: 'text', text: 'There is no tool for subagents among: ' + list.map((t) => t.name).join(', ') }];
       return each.map((words, i) => ({ kind: 'call', name: t.name, call: call + 'abcdefgh'[i], arguments: JSON.stringify(args(t, { over: { prompt: words, description: 'Part ' + (i + 1), subagent_type: 'general' } })) }));

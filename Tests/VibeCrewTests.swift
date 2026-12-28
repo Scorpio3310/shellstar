@@ -100,6 +100,7 @@ extension Tests {
         try await vibeCrewAsksAlike()
         try await vibeCrewAsksAsMain()
         try await vibeCrewAsksLate()
+        try await vibeCrewStopsTogether()
         try await vibeCrewTraps()
         try await vibeCrewLeft()
         try await vibeCrewLeftByStop()
@@ -340,6 +341,48 @@ extension Tests {
         let new = try await asked(94, "new", "touch three")
         check(new?.parent == "spawn-2" && new?.asker == nil, "acp: the one that begins is known by its own record: \(new.map { "\($0)" } ?? "none")")
         await engine.stop()
+    }
+
+    /// Two begin at once and both ask before Vibe has said who they are: neither question has a name, and Stop ends both with Vibe's
+    /// program. So it does with those that begin only as the turn is stopped.
+    static func vibeCrewStopsTogether() async throws {
+        for late in [false, true] {
+            let records = VibeRecords(), prompts = VibeLog<AcpJSON>(), made = VibeLog<ChatStart>(), calls = ["spawn-1", "spawn-2"]
+            defer { records.gone() }
+            let first = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, said in
+                switch method {
+                case "session/prompt":
+                    _ = prompts.add(said)
+                    program.words("I split this.")
+                    guard !late else { return true }
+                    for call in calls { begins(program, call) }
+                    for (number, call) in calls.enumerated() { asks(program, 92 + number, call, "make " + call) }
+                case "session/cancel":
+                    // For Vibe each has begun with that, and works on.
+                    for (number, call) in calls.enumerated() {
+                        if late { begins(program, call) }
+                        begins(program, call, "child-\(number + 1)")
+                    }
+                    if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"cancelled"}"#) }
+                default: return false
+                }
+                return true
+            }
+            let second = MadeProgram.acp(AcpScript.asking("vibe")) { _, _, _ in false }
+            let engine = AcpEngine(harness: "vibe", vibe: records.root) { start, _ in made.add(start) == 1 ? first.agent : second.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            var chat = await watch.wait { late ? $0.acpTexts == ["I split this."] : waiting($0).count == 2 }
+            if !late {
+                let two = waiting(chat)
+                check(two.map(\.asker) == [.unknown, .unknown] && two.allSatisfy { $0.parent == nil } && Set(two.map(\.row)).count == 2, "acp: two of Vibe's subagents that ask as they begin: no card says a name that isn't sure: \(two)")
+            }
+            await engine.interrupt()
+            chat = await watch.wait(.seconds(9)) { $0.openTurn == nil }
+            check(first.stops == 1 && made.all.count > 1 && chat.turns.map(\.stop) == [.cancelled] && !chat.agents.all.contains(where: \.live) && waiting(chat).isEmpty,
+                  "acp: Stop ends \(late ? "those that begin as it comes" : "both") with Vibe's program: ended \(first.stops), programs \(made.all.count), \(chat.turns.map { $0.stop.map { "\($0)" } ?? "open" }) \(chat.agents.all.map(\.state))")
+            await engine.stop()
+        }
     }
 
     /// A conversation read from Vibe's records: each subagent's end is in its own journal, and none is at work.

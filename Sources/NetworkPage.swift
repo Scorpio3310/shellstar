@@ -240,9 +240,8 @@ struct NetworkPage: View {
                 sites(hub, still.sites(stands), blocked: blocked)
                     .padding(.horizontal, Self.card).padding(.bottom, 16)
                 // Prompts that leave come first: they are what the headline speaks of.
-                ForEach(place == nil ? [NetPart.stopped, .out] : [.out, .stopped], id: \.self) { part in
-                    let shown = still.rows(places, of: part)
-                    if !shown.rows.isEmpty { card(part, shown.rows, new: shown.new, hub: hub, rules: rules, stands: stands) { still.renew(now) } }
+                ForEach(still.cards(places, place == nil ? [.stopped, .out] : [.out, .stopped]), id: \.part) { shown in
+                    card(shown.part, shown.rows, new: shown.new, hub: hub, rules: rules, stands: stands) { still.renew(now) }
                 }
                 let here = still.rows(places, of: .here).rows
                 if !here.isEmpty { folded(here, hub: hub, rules: rules, stands: stands) }

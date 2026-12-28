@@ -294,6 +294,16 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         check(still.sites([]).isEmpty, "Taken off the list itself it goes at once")
         still.renew(.init(places: more, sites: []))
         check(still.rows(more, of: .stopped).rows.count == 3 && still.rows(more, of: .stopped).new == 0, "Asked for, the new ones are shown at once")
+        // What the headline counts at once has a row, or is said to wait.
+        func cards(_ stood: [NetPlace], _ now: [NetPlace]) -> [String] {
+            let page = NetStill()
+            page.hold(.init(places: stood, sites: [stands[0]]))
+            return page.cards(now, [.stopped, .out]).map { "\($0.part): \($0.rows.map(\.name).joined(separator: ", ")), \($0.new) new" }
+        }
+        let out = rows([("c.example", .closed)]), both = rows([("c.example", .closed), ("a.example", .blocked)])
+        check(cards([], out) == ["out: c.example, 0 new"] && cards([], both) == ["stopped: a.example, 0 new", "out: c.example, 0 new"], "Where no row stood the first one comes at once, also with the pointer on the page: \(cards([], out)), \(cards([], both))")
+        check(cards(out, both) == ["out: c.example, 1 new"] && cards(rows([("a.example", .blocked)]), both.reversed()) == ["stopped: a.example, 0 new", "out: c.example, 0 new"],
+              "and where a card would push another under the pointer that one says that it waits: \(cards(out, both))")
         still.release(after: .zero)
         let end = Date(timeIntervalSinceNow: 3)
         while still.kept != nil, Date() < end { try await Task.sleep(for: .milliseconds(10)) }

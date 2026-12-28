@@ -498,7 +498,9 @@ extension Tests {
         // program made it, are taken before the newer.
         let close = [ToolCall(name: "Bash", id: "n", command: "npm view", from: start.addingTimeInterval(50), to: start.addingTimeInterval(51.6)),
                      ToolCall(name: "Bash", id: "g", command: "git ls-remote", from: start.addingTimeInterval(51.7), to: start.addingTimeInterval(53))]
-        // What a harness started by itself stays its own, whatever command runs later.
+        // What a harness started by itself stays its own, whatever command runs meanwhile or later.
+        let plugins = NetworkHub.label(flow(15, "github.com", at: 12, chain: ["claude", "git", "git-remote-http"], cause: .harness("plugins")), calls: calls)
+        check(plugins.cause == .harness("plugins") && plugins.detail != "npm install", "Its own plugins, fetched while a command ran, are not the command's: \(plugins.cause)")
         let later = NetworkHub(), whose = UUID(), then = Date(timeIntervalSinceNow: -60)
         later.set(whose, NetSwitches())
         func made(_ id: Int64, _ host: String, _ chain: [String], _ cause: NetCause) -> NetFlow {

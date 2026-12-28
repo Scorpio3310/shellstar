@@ -252,6 +252,23 @@ struct NetChoices: Equatable {
         }
         return (rows, now.count - stood.count { known[$0.id] != nil })
     }
+    struct Card { var part: NetPart, rows: [NetPlace], new: Int }
+    /// The cards of these parts, one under the other. The headline counts what is new at once, so it is never the only one that says so: a
+    /// part of which nothing stood shows where no other card stands under it, and else its new ones wait at the card that does.
+    func cards(_ all: [NetPlace], _ parts: [NetPart]) -> [Card] {
+        var cards: [Card] = [], waiting = 0
+        for (index, part) in parts.enumerated() {
+            let shown = rows(all, of: part), under = parts[(index + 1)...]
+            if !shown.rows.isEmpty {
+                cards.append(Card(part: part, rows: shown.rows, new: shown.new + waiting))
+                waiting = 0
+            } else if kept?.places.contains(where: { under.contains($0.part) }) == true { waiting += shown.new } else {
+                let now = all.filter { $0.part == part }
+                if !now.isEmpty { cards.append(Card(part: part, rows: now, new: 0)) }
+            }
+        }
+        return cards
+    }
     /// The person's sites, none more and none fewer: one taken back at a row stays until then, as blocked as everything else.
     func sites(_ all: [SiteStand]) -> [SiteStand] {
         guard let kept else { return all }

@@ -117,6 +117,9 @@ struct UndoLimits: Sendable {
     var file: Int64 = 20_000_000
     /// So many files and folders of a repository inside the project are gone through to see whether it changed.
     var repository = 20_000
+    /// So many repositories inside the project have pictures of their own, and so many inside one another.
+    var repositories = 30
+    var depth = 3
     /// The first picture of a folder, and any later one. Nobody waits for them, and a Mac that runs a model is a busy one:
     /// this only ends a git that hangs.
     var first: Duration = .seconds(180)
@@ -172,6 +175,9 @@ struct UndoNotes: Codable, Equatable, Sendable {
         var print: String
         /// How far it was gone through, where it is too large for all of it: nobody can say of the rest that it did not change.
         var most: Int?
+        /// Of a repository: its own picture, and what its head was on.
+        var picture: String?
+        var head: UndoHead?
     }
     /// The files and the folders whose permission bits are not the usual ones.
     var files: [Perms] = []
@@ -366,6 +372,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var aside: [UndoAside] = []
     /// The repositories in the project that were too large to go through whole. In what was looked at nothing changed.
     var unread: [String]?
+    /// What it changed in repositories inside the project, which an undo leaves. `count` and `files` are without these.
+    var inner: [UndoInner]?
     /// Files and folders that git ignores and that came with it, the first few: none of the lists has them.
     var ignored: [String]?
     /// What the harness said it changed in it, wherever that is.
@@ -389,6 +397,10 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var told: [String]?
     var back: [String]?
 
+    /// Not every file in a repository inside is named here.
+    var shortened: Bool { inner?.contains { $0.count > $0.files.count } == true }
+    /// How many files it changed, wherever they are in the project's folder: also the ones that no undo puts back.
+    var total: Int { count + (inner ?? []).reduce(0) { $0 + $1.count } + aside.count(where: \.file) }
     /// The turn left the repository on another commit of the same branch.
     var committed: Bool { headAfter?.commit != nil && headBefore?.commit != headAfter?.commit && !switched }
     /// It left it on another branch, with other files. A new branch on the same commit has the same files.
@@ -516,6 +528,16 @@ actor TurnUndo {
     /// What runs is such a look, and the picture before the turn, read once for all of its looks.
     private var glancing = false
     private var ground: UndoScene?
+    /// The store of the project around it, for one of a repository inside. It does everything on that one's queue, and only when that one
+    /// asks for it.
+    nonisolated private unowned let outer: TurnUndo?
+    nonisolated private let depth: Int
+    /// The stores of the repositories inside, and of which of them the newest picture was taken anew.
+    private var inner: [UndoPath: TurnUndo] = [:]
+    private var portrayed = Set<UndoPath>()
+    /// The person's own repository, where there is one here, and whether its list of files was taken over.
+    private var lender: UndoLender?
+    private var lent = false
 
     /// What is written down beside the pictures.
     private struct Book: Codable {
@@ -580,12 +602,14 @@ actor TurnUndo {
     private var strangers: [String: Bool] = [:]
     private var lock: Int32 = -1
 
-    init(folder: String, place: URL, limits: UndoLimits = UndoLimits(), tools: UndoTools = UndoTools()) {
+    init(folder: String, place: URL, limits: UndoLimits = UndoLimits(), tools: UndoTools = UndoTools(), inside outer: TurnUndo? = nil) {
         self.folder = folder
         self.place = place
         self.limits = limits
         self.tools = tools
-        queue = DispatchSerialQueue(label: "shellstar.undo", qos: .userInitiated)
+        self.outer = outer
+        depth = outer.map { $0.depth + 1 } ?? 0
+        queue = outer?.queue ?? DispatchSerialQueue(label: "shellstar.undo", qos: .userInitiated)
     }
 
     /// Does `work` after everything asked for before it, whoever asks: tasks of their own would not keep the order.
@@ -692,7 +716,7 @@ actor TurnUndo {
     }
     private static let glances = Mutex(false)
     /// Something else waits, and has waited long enough.
-    nonisolated private var pressed: Bool { glances.withLock { $0.on && $0.until.map { $0 <= .now } == true } }
+    nonisolated private var pressed: Bool { outer?.pressed ?? glances.withLock { $0.on && $0.until.map { $0 <= .now } == true } }
     private func glanced(_ id: UUID) -> UndoGlance {
         guard there, let start = starts[id], start.missing == nil, let before = start.picture, book?.whole == true, book?.off == nil,
               tools.free(place.path) >= limits.free else { return .blind }
@@ -708,7 +732,7 @@ actor TurnUndo {
                 var turn = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
                 (turn.before, turn.after, turn.prefix) = (before, picture, prefix)
                 guard let ground else { return .busy }
-                try sum(&turn, ground, try scene(picture), most: .max)
+                try sum(&turn, ground, try scene(picture), most: .max, inner: .look)
                 return .seen(turn)
             }
         } catch {
@@ -760,7 +784,7 @@ actor TurnUndo {
                 }
             }
         }
-        return true
+        return portrayed.allSatisfy { path in child(path).assumeIsolated { (try? $0.untouched(since: moment)) ?? false } }
     }
 
     // MARK: A turn under way, for the next start
@@ -828,7 +852,7 @@ actor TurnUndo {
     private static func unknown(_ turn: UndoTurn, _ reason: UndoReason) -> UndoTurn {
         var turn = turn
         turn.missing = reason
-        (turn.before, turn.after, turn.files, turn.count, turn.added, turn.removed, turn.aside, turn.unread, turn.prior) = ("", "", [], 0, nil, nil, [], nil, nil)
+        (turn.before, turn.after, turn.files, turn.count, turn.added, turn.removed, turn.aside, turn.unread, turn.prior, turn.inner) = ("", "", [], 0, nil, nil, [], nil, nil, nil)
         return turn
     }
 
@@ -933,7 +957,7 @@ actor TurnUndo {
             let prior = try self.prior(from: before, to: after, went)
             turn.prior = prior.isEmpty ? nil : prior
         }
-        try sum(&turn, before, after)
+        try sum(&turn, before, after, inner: .keep(went))
         return turn.count > 0 || !turn.aside.isEmpty
     }
 
@@ -952,9 +976,9 @@ actor TurnUndo {
                 } else { now = try take(.background) }
                 var turn = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
                 (turn.before, turn.after, turn.prefix) = (end.picture, now, prefix)
-                if end.picture != now { try sum(&turn, try scene(end.picture), try scene(now), most: .max) }
-                let others = Set((book?.turns ?? []).filter { $0.id != id && $0.ended > end.at }.flatMap(\.files).map(\.path))
-                let files = Array(turn.files.filter { !others.contains($0.path) }.prefix(limits.shown))
+                if end.picture != now { try sum(&turn, try scene(end.picture), try scene(now), most: .max, inner: .look) }
+                let others = Set((book?.turns ?? []).filter { $0.id != id && $0.ended > end.at }.flatMap { $0.files + ($0.inner ?? []).flatMap(\.files) }.map(\.path))
+                let files = Array((turn.files + (turn.inner ?? []).flatMap(\.files)).filter { !others.contains($0.path) }.prefix(limits.shown))
                 guard !files.isEmpty else { return [] }
                 update { book in
                     if let index = book.turns.firstIndex(where: { $0.id == id }) { book.turns[index].later = files } else if let index = book.still?.firstIndex(where: { $0.id == id }) { book.still?[index].later = files }
@@ -1045,11 +1069,40 @@ actor TurnUndo {
         } catch { return .failure(error) }
     }
 
+    /// Every file it changed in the repositories inside the project.
+    func inners(of id: UUID) -> [UndoInner] {
+        guard let turn = try? opened().turns.first(where: { $0.id == id }), let some = turn.inner else { return [] }
+        return some.map { one in
+            guard one.count > one.files.count else { return one }
+            let (own, deeper) = child(one.via).assumeIsolated { (try? $0.files(of: id).get(), $0.inners(of: id)) }
+            var one = one
+            if let all = one.path == one.via ? own : deeper.first(where: { $0.path.inside(one.via) == one.path })?.files { one.files = all.map { Self.inside(one.via, $0, turn) } }
+            return one
+        }
+    }
+    /// A file of a repository inside, by its names here.
+    private static func inside(_ repository: UndoPath, _ file: UndoFile, _ turn: UndoTurn) -> UndoFile {
+        var file = file
+        file.path = file.path.inside(repository)
+        file.shown = turn.shown(repository) + "/" + file.shown
+        file.renamed = file.renamed.map { turn.shown(repository) + "/" + $0 }
+        file.tied = file.tied.map { $0.inside(repository) }
+        return file
+    }
+    /// The repository inside whose store has a file of the turn's.
+    private static func via(_ path: UndoPath, _ turn: UndoTurn) -> UndoPath? { turn.inner?.lazy.map(\.via).first(where: path.below) }
+
     /// What the turn changed in one of its files, as git writes a change down. Empty for one that is not text.
     func difference(_ id: UUID, _ path: UndoPath) -> Result<String, UndoReason> {
         do throws(UndoReason) {
             return .success(try held { () throws(UndoReason) in
                 guard let turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
+                if let via = Self.via(path, turn), let own = path.from(via) {
+                    switch child(via).assumeIsolated({ $0.difference(id, own) }) {
+                    case .success(let text): return text
+                    case .failure(let reason): throw reason
+                    }
+                }
                 let said = try git(["diff-tree", "-p", "-r", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", turn.before + ":files", turn.after + ":files", "--", path.text],
                                    until: .now + limits.later)
                 return String(decoding: said.prefix(2_000_000), as: UTF8.self)
@@ -1089,6 +1142,11 @@ actor TurnUndo {
                     let parts = Self.parts(said)
                     for (index, path) in batch.enumerated() { lines[path] = parts.count == batch.count ? .text(parts[index]) : .words(UndoLines.unread) }
                 }
+                for one in turn.inner ?? [] { for file in one.files { lines[file.path] = .words(UndoLines.unread) } }
+                for via in Set((turn.inner ?? []).map(\.via)) {
+                    guard case .success(let own) = child(via).assumeIsolated({ $0.lines(of: id) }) else { continue }
+                    for (path, line) in own { lines[path.inside(via)] = line }
+                }
                 return lines
             })
         } catch { return .failure(error) }
@@ -1119,7 +1177,19 @@ actor TurnUndo {
                     return read
                 }
                 let turns = Dictionary(try opened().turns.map { ($0.id, $0) }) { first, _ in first }
-                for file in files {
+                // Those in a repository inside go back from its own pictures.
+                let inside = Dictionary(grouping: files) { file in file.turns.lazy.compactMap { turns[$0].flatMap { Self.via(file.path, $0) } }.first }
+                for case (let via?, let some) in inside {
+                    switch child(via).assumeIsolated({ $0.takeBack(some.map { UndoBack(path: $0.path.from(via) ?? $0.path, turns: $0.turns) }) }) {
+                    case .success(let part):
+                        taken.done += part.done.map { $0.inside(via) }
+                        taken.stayed += part.stayed.map { $0.inside(via) }
+                        taken.failed += part.failed.map { ($0.path.inside(via), via.text + "/" + $0.words) }
+                    case .failure(let reason): taken.failed += some.map { ($0.path, reason.words) }
+                    }
+                }
+                let apart = taken.done
+                for file in inside[nil] ?? [] {
                     let steps = file.turns.compactMap { turns[$0] }.filter { $0.missing == nil && $0.undone == nil && !$0.switched }
                     // What one turn left has to be what the next one found.
                     var whole = steps.count == file.turns.count && !steps.isEmpty
@@ -1146,7 +1216,7 @@ actor TurnUndo {
                     }
                     open.removeAll { stopped.contains($0.path) }
                 }
-                taken.done = open.map(\.path)
+                taken.done = apart + open.map(\.path)
                 return taken
             })
         } catch { return .failure(error) }
@@ -1900,12 +1970,13 @@ actor TurnUndo {
                 look.files.formIntersection(kept)
             }
         }
+        try portray(&look, purpose, deadline)
         look.finish()
         seen = (look.visited + look.notes.bare, look.files.union(look.notes.marks.map(\.path)), gone)
         if gone.isEmpty, come.isEmpty, look.notes == lastNotes, let last = book?.last { return last }
 
         let firmly = purpose == .message ? [] : Self.firmly
-        let tree = try id(try git(firmly + ["write-tree"], until: deadline, quiet: quiet))
+        let tree = try id(try git(firmly + ["write-tree"] + borrows, until: deadline, quiet: quiet))
         let coder = JSONEncoder()
         coder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let data = try? coder.encode(look.notes) else { throw .failed }
@@ -1916,6 +1987,165 @@ actor TurnUndo {
         lastNotes = look.notes
         return picture
     }
+    /// What the person's own repository has is not in the store, and no reason not to take a picture.
+    private var borrows: [String] { lender == nil ? [] : ["--missing-ok"] }
+
+    /// A picture of every repository inside, each by its own store. One that is as it was when it was last looked at keeps the picture it
+    /// had, so that nothing is started for it. A repository without one is only known to have changed, or not (`print`).
+    private func portray(_ look: inout Look, _ purpose: Purpose, _ deadline: ContinuousClock.Instant) throws(UndoReason) {
+        portrayed = []
+        guard depth < limits.depth, look.notes.marks.contains(where: { $0.why == .repository }) else { return }
+        let before = Dictionary(((lastNotes ?? book?.last.flatMap { notes(of: $0) })?.marks ?? []).map { ($0.path, $0) }) { $1 }
+        // One that has pictures already keeps its place when others come.
+        let places = look.notes.marks.indices.filter { look.notes.marks[$0].why == .repository }.sorted {
+            let (a, b) = (look.notes.marks[$0].path, look.notes.marks[$1].path), (old, other) = (before[a]?.picture != nil, before[b]?.picture != nil)
+            return old == other ? a < b : old
+        }
+        for (count, index) in places.enumerated() {
+            let mark = look.notes.marks[index]
+            if let last = before[mark.path], last.picture != nil, last.print == mark.print, last.most == mark.most, mark.most == nil || purpose == .undo {
+                (look.notes.marks[index].picture, look.notes.marks[index].head) = (last.picture, last.head)
+                continue
+            }
+            // What an undo puts back is not in there.
+            guard purpose != .undo, count < limits.repositories else { continue }
+            switch child(mark.path).assumeIsolated({ $0.portrait(purpose, deadline) }) {
+            case .success(let own):
+                (look.notes.marks[index].picture, look.notes.marks[index].head) = (own.picture, own.head)
+                portrayed.insert(mark.path)
+            case .failure(let reason): if purpose == .glance, reason == .late { throw reason }
+            }
+        }
+    }
+    private struct Portrait: Sendable {
+        var picture: String
+        var head: UndoHead?
+    }
+    /// For the store around it: this repository as it is now.
+    private func portrait(_ purpose: Purpose, _ deadline: ContinuousClock.Instant) -> Result<Portrait, UndoReason> {
+        glancing = purpose == .glance
+        defer { glancing = false }
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                guard purpose == .glance else { return Portrait(picture: try take(purpose), head: head()) }
+                if let off = try opened().off { throw off }
+                let picture = try shoot(.glance, [], deadline), head = head()
+                if book?.last != picture || book?.head != head || book?.whole != true { update { $0.last = picture; $0.head = head; $0.whole = true } }
+                return Portrait(picture: picture, head: head)
+            })
+        } catch {
+            if purpose == .glance { lastNotes = nil }
+            return .failure(error)
+        }
+    }
+    private func child(_ path: UndoPath) -> TurnUndo {
+        if let known = inner[path] { return known }
+        try? fm.createDirectory(at: place.appendingPathComponent("inner"), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let made = TurnUndo(folder: Self.real(top + "/" + path.text), place: place.appendingPathComponent("inner/" + UndoKeeper.name(path.text)), limits: limits, tools: tools, inside: self)
+        inner[path] = made
+        return made
+    }
+    private func notes(of picture: String) -> UndoNotes? {
+        let said = run(["cat-file", "blob", picture + ":notes"], until: .now + limits.undo)
+        return said.done ? try? JSONDecoder().decode(UndoNotes.self, from: Data(said.output)) : nil
+    }
+
+    /// For the store around it: what lies between two pictures of this repository. `keep`: a turn is over, and Review may ask for it.
+    private func between(_ turn: UndoTurn, keep: Bool, went: UndoMoment?, most: Int?) -> UndoTurn? {
+        try? held { () throws(UndoReason) in
+            _ = try opened()
+            var turn = turn
+            let before = try scene(turn.before), after = try scene(turn.after)
+            if let went {
+                let prior = try self.prior(from: before, to: after, went)
+                turn.prior = prior.isEmpty ? nil : prior
+            }
+            if keep { takeOver(before, after) }
+            try sum(&turn, before, after, most: most, inner: keep ? .keep(went) : .look)
+            if keep {
+                update { book in
+                    book.turns.removeAll { $0.id == turn.id }
+                    book.turns.append(turn)
+                }
+            }
+            return turn
+        }
+    }
+
+    // MARK: What a repository inside lends
+
+    /// Before the first picture: the person's own list of files, as far as each is on the disk as git has it. A file whose size is
+    /// another than that of its contents there went through a filter or got other line ends, as one of Git LFS did: it is
+    /// copied as it is, and so is one of which git was told not to look, or that is in a conflict.
+    private func borrow(_ deadline: ContinuousClock.Instant) {
+        guard let lender else { return }
+        let lists = lender.lists()
+        guard !lists.isEmpty else { return }
+        for (name, data) in lists { guard write(Array(data), to: store.appendingPathComponent(name)) else { return unlist() } }
+        // A list may have folders in place of files that aren't on the disk. To name those files git would write down the folders again,
+        // and take them for its own where they are lent.
+        let sparse = lists[0].data.range(of: Data("sdir".utf8)) != nil
+        let listed = run(["ls-files", "-v", "-s"] + (sparse ? ["--sparse"] : []) + ["-z"], until: deadline, quiet: true)
+        guard listed.done, let disk = try? UndoFolder(top) else { return unlist() }
+        var files: [(path: UndoPath, blob: UndoBlob, mode: String)] = [], other = Set<UndoPath>()
+        for line in listed.output.split(separator: 0) {
+            // "H 100644 <digest> 0\t<path>"
+            guard let tab = line.firstIndex(of: 0x09) else { return unlist() }
+            let parts = line[..<tab].split(separator: 0x20), path = UndoPath(line[(tab + 1)...])
+            guard parts.count == 4 else { return unlist() }
+            let mode = String(decoding: parts[1], as: UTF8.self)
+            if parts[0].elementsEqual("H".utf8), parts[3].elementsEqual("0".utf8), ["100644", "100755", "120000"].contains(mode), let blob = UndoBlob(parts[2]) {
+                files.append((path, blob, mode))
+            } else { other.insert(path) }
+        }
+        let sizes = stored(Set(files.map(\.blob)), lent: true, until: deadline)
+        for (path, blob, _) in files where !other.contains(path) {
+            if let size = sizes[blob], let info = disk.look(path), info.st_size == size { continue }
+            other.insert(path)
+        }
+        var made = true
+        if sparse {
+            // Such a list is written anew, without the folders. Its files are all read once then.
+            unlist()
+            var rows: [UInt8] = []
+            for (path, blob, mode) in files where !other.contains(path) {
+                rows += Array("\(mode) \(blob.hex) 0\t".utf8)
+                rows += path.bytes
+                rows.append(0)
+            }
+            made = run(["update-index", "-z", "--index-info"], top: nil, input: rows, until: deadline, quiet: true).done
+        } else if !other.isEmpty { made = run(["update-index", "--force-remove", "-z", "--stdin"], top: nil, input: Self.lines(other), until: deadline, quiet: true).done }
+        // The list says of folders that git has them already, which is true there and not here.
+        guard made, run(["write-tree", "--missing-ok", "--ignore-cache-tree"], until: deadline, quiet: true).done else { return unlist() }
+        unlist(shared: true)
+    }
+    private func unlist(shared: Bool = false) {
+        for name in (try? fm.contentsOfDirectory(atPath: store.path)) ?? [] where name == "index" && !shared || name.hasPrefix("sharedindex.") { unlink(store.appendingPathComponent(name).path) }
+    }
+    /// Of these contents the ones that are in the store, or also those that are lent, with their sizes.
+    private func stored(_ blobs: Set<UndoBlob>, lent: Bool, until deadline: ContinuousClock.Instant) -> [UndoBlob: Int64] {
+        guard !blobs.isEmpty else { return [:] }
+        var sizes: [UndoBlob: Int64] = [:]
+        for line in run(["cat-file", "--batch-check"], input: Array(blobs.map { $0.hex + "\n" }.joined().utf8), until: deadline, lent: lent).output.split(separator: 0x0A) {
+            let parts = line.split(separator: 0x20)
+            if parts.count == 3, let blob = UndoBlob(parts[0]), let size = Int64(String(decoding: parts[2], as: UTF8.self)) { sizes[blob] = size }
+        }
+        return sizes
+    }
+    /// What the files that a turn changed held before it and after it, taken into the store: the person's repository may clean up any day.
+    private func takeOver(_ before: UndoScene, _ after: UndoScene) {
+        guard lender != nil, let folds = try? folds() else { return }
+        let deadline = ContinuousClock.now + limits.undo
+        let states = Set(changes(from: after, to: before, folds: folds).moves.flatMap { [$0.then, $0.now].compactMap { $0?.blob } })
+        let missing = states.subtracting(stored(states, lent: false, until: deadline).keys)
+        var left = limits.pack, wanted: [UndoBlob] = []
+        for (blob, size) in stored(missing, lent: true, until: deadline) where size <= limits.file && size <= left { wanted.append(blob); left -= size }
+        guard !wanted.isEmpty else { return }
+        // One command that reads there and writes to its output, and one that writes here.
+        let pack = run(["pack-objects", "--stdout", "-q", "--window=0"], input: Array(wanted.map { $0.hex + "\n" }.joined().utf8), until: deadline, lent: true)
+        if pack.done { _ = run(["unpack-objects", "-q"], input: pack.output, until: deadline) }
+    }
+
     private static let firmly = ["-c", "core.fsync=loose-object,pack,pack-metadata", "-c", "core.fsyncMethod=batch"]
     private static let rules = Array(".gitignore".utf8)
 
@@ -2054,8 +2284,14 @@ actor TurnUndo {
 
     // MARK: What a turn changed
 
+    /// What is asked of the repositories inside, as the files of a turn are gone through: nothing, what changed there, or that with a place
+    /// for the turn in their own stores. `keep` has the moment at which the message went, where the first picture is an older one.
+    private enum Inner {
+        case no, look
+        case keep(UndoMoment?)
+    }
     /// The files a turn changed with their counts, and what it changed that is never undone.
-    private func sum(_ turn: inout UndoTurn, _ before: UndoScene, _ after: UndoScene, most: Int? = nil) throws(UndoReason) {
+    private func sum(_ turn: inout UndoTurn, _ before: UndoScene, _ after: UndoScene, most: Int? = nil, inner asked: Inner = .no) throws(UndoReason) {
         var moves = changes(from: after, to: before, folds: try folds()).moves
         if let prior = turn.prior.map(Set.init) { moves.removeAll { prior.contains($0.path) } }
         turn.count = moves.count
@@ -2064,9 +2300,26 @@ actor TurnUndo {
         turn.files = Array(files.prefix(most ?? limits.shown))
         (turn.added, turn.removed) = (files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.removed ?? 0) })
         let old = Dictionary(before.notes.marks.map { ($0.path, $0) }) { $1 }, new = Dictionary(after.notes.marks.map { ($0.path, $0) }) { $1 }
-        var aside: [UndoAside] = [], unread: [String] = []
+        var aside: [UndoAside] = [], unread: [String] = [], inner: [UndoInner] = [], passed: [String] = []
         for path in Set(old.keys).union(new.keys).sorted() {
             guard let mark = new[path] ?? old[path] else { continue }
+            if let a = old[path], let b = new[path], let was = a.picture, let now = b.picture {
+                // A commit alone, or what git ignores there, changes no file.
+                guard was != now else { continue }
+                guard let part = share(of: turn, path, a, b, asked, most: most) else { aside.append(UndoAside(shown: named.shown(path), why: .repository)); continue }
+                let name = named.shown(path)
+                if part.count > 0 {
+                    inner.append(UndoInner(path: path, shown: name, via: path, files: part.files.map { Self.inside(path, $0, named) }, count: part.count, added: part.added ?? 0, removed: part.removed ?? 0))
+                }
+                for one in part.inner ?? [] {
+                    inner.append(UndoInner(path: one.path.inside(path), shown: name + "/" + one.shown, via: path, files: one.files.map { Self.inside(path, $0, named) }, count: one.count, added: one.added, removed: one.removed))
+                }
+                if part.count > 0 || !part.aside.isEmpty { aside.append(UndoAside(shown: name, why: .repository)) }
+                aside += part.aside.map { UndoAside(shown: name + "/" + $0.shown, why: $0.why, kind: $0.kind) }
+                unread += (part.unread ?? []).map { name + "/" + $0 }
+                passed += (part.ignored ?? []).map { name + "/" + $0 }
+                continue
+            }
             // Gone through to another point than before, it can't be compared; to the same one, what is behind that is not known.
             let far = old[path]?.most, near = new[path]?.most
             if old[path] != nil, new[path] != nil, far != near || old[path] == new[path] {
@@ -2079,8 +2332,23 @@ actor TurnUndo {
             }
         }
         (turn.aside, turn.unread) = (aside, unread.isEmpty ? nil : unread)
-        let ignored = Set(after.notes.apart).subtracting(before.notes.apart).filter { new[$0] == nil }.sorted().prefix(20).map(named.shown)
+        if case .no = asked {} else { turn.inner = inner.isEmpty ? nil : inner }
+        let ignored = Set(after.notes.apart).subtracting(before.notes.apart).filter { new[$0] == nil }.sorted().prefix(20).map(named.shown) + passed
         turn.ignored = ignored.isEmpty ? nil : Array(ignored)
+    }
+    /// A turn's part in a repository inside, from that one's store. Nil when it is not asked for, or not known.
+    private func share(of turn: UndoTurn, _ path: UndoPath, _ a: UndoNotes.Mark, _ b: UndoNotes.Mark, _ asked: Inner, most: Int?) -> UndoTurn? {
+        guard let was = a.picture, let now = b.picture else { return nil }
+        let keep: Bool, went: UndoMoment?
+        switch asked {
+        case .no: return nil
+        case .look: (keep, went) = (false, nil)
+        case .keep(let moment): (keep, went) = (true, moment)
+        }
+        var part = Self.unknown(turn, .gone)
+        (part.missing, part.said, part.later, part.undone, part.others) = (nil, nil, nil, nil, [])
+        (part.before, part.after, part.prefix, part.headBefore, part.headAfter) = (was, now, nil, a.head, b.head)
+        return child(path).assumeIsolated { [part] in $0.between(part, keep: keep, went: went, most: most) }
     }
 
     /// The lines added and removed in each file between two pictures. Files that are not text have none.
@@ -2144,7 +2412,8 @@ actor TurnUndo {
         var (top, prefix) = (folder, UndoPath?.none), data: URL?
         if let found = Git.place(for: folder) {
             let outer = Self.real(found.top.path)
-            if outer == folder { data = found.data } else if !Self.around(Self.real(tools.home), outer), folder.hasPrefix(outer + "/") {
+            // A repository inside whose own data is away is a plain folder.
+            if outer == folder { data = found.data } else if self.outer == nil, !Self.around(Self.real(tools.home), outer), folder.hasPrefix(outer + "/") {
                 // A folder that the repository around it ignores is no part of it.
                 let inner = UndoPath(folder.utf8.dropFirst(outer.utf8.count + 1))
                 if strangers[outer] == nil {
@@ -2163,6 +2432,10 @@ actor TurnUndo {
         if self.data != data || excludes.map({ ContinuousClock.now - $0.found > .seconds(60) }) ?? true { excludes = (personal(data, deadline), .now) }
         self.data = data
         try exclude(data)
+        guard self.outer != nil else { return }
+        lender = data.flatMap { UndoLender($0, common: Self.common($0)) }
+        if !lent, book?.whole != true { borrow(deadline) }
+        lent = true
     }
     /// The project's own list, beside its .gitignore files; in a folder without git what tools fill.
     private func exclude(_ data: URL?) throws(UndoReason) {
@@ -2239,20 +2512,25 @@ actor TurnUndo {
     private var environment: [String: String] {
         BenchSandbox.gitEnvironment().merging(["GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1", "HOME": place.path]) { $1 }
     }
+    /// `lent`: what the person's own repository holds is read as well, where there is one here. Never for a command that writes
+    /// (`UndoLender`).
     private func run(_ arguments: [String], top: String? = nil, input: [UInt8] = [], until deadline: ContinuousClock.Instant, quiet: Bool = false,
-                     stop: () -> Bool = { false }) -> UndoProcess.Answer {
+                     lent: Bool? = nil, stop: () -> Bool = { false }) -> UndoProcess.Answer {
         guard let tool else { return UndoProcess.Answer() }
+        var environment = environment
+        if let lender, lent ?? (arguments.first.map(Self.reads.contains) == true) { environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = lender.variable }
         // What looks at the copies alone does it beside them: it is not to fail, and the copies not to seem broken, because
         // the project's folder is away.
-        let top = top ?? (arguments.first.map(Self.inner.contains) == true ? place.path : self.top)
+        let top = top ?? (arguments.first.map(Self.within.contains) == true ? place.path : self.top)
         // What is said here outranks every setting, also one that something wrote into the store's own.
         return UndoProcess.run(tool, ["--git-dir=" + store.path, "--work-tree=" + top] + BenchSandbox.gitSettings
                                + ["-c", "core.bare=false", "-c", "core.excludesFile=" + (excludes?.path ?? "/dev/null"), "-c", "core.ignoreCase=false",
-                                  "-c", "core.precomposeUnicode=false", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"] + arguments,
+                                  "-c", "core.precomposeUnicode=false", "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "core.splitIndex=false"] + arguments,
                                environment: environment, directory: top, input: input, deadline: deadline, quiet: quiet, holding: lock,
                                stop: { stop() || glancing && pressed })
     }
-    private static let inner: Set = ["cat-file", "ls-tree", "diff-tree", "write-tree", "prune", "gc"]
+    private static let within: Set = ["cat-file", "ls-tree", "diff-tree", "write-tree", "prune", "gc", "pack-objects", "unpack-objects"]
+    private static let reads: Set = ["cat-file", "ls-tree", "diff-tree"]
     private func run(_ arguments: [String], input: [UInt8], until deadline: ContinuousClock.Instant, quiet: Bool) throws(UndoReason) -> UndoProcess.Answer {
         let answer = run(arguments, top: nil, input: input, until: deadline, quiet: quiet)
         guard answer.end == .exited else { throw .late }
@@ -2330,7 +2608,7 @@ actor TurnUndo {
     /// Whether the store can be used at all: its list of files is readable, and so is the last picture.
     private func sound() -> Bool {
         let deadline = ContinuousClock.now + limits.undo
-        guard run(["ls-files", "-s"], top: place.path, until: deadline).done, run(["write-tree"], until: deadline).done else { return false }
+        guard run(["ls-files", "-s"], top: place.path, until: deadline).done, run(["write-tree"] + borrows, until: deadline).done else { return false }
         guard let last = book?.last else { return true }
         return run(["ls-tree", "-r", last], until: deadline).done
     }
@@ -2471,7 +2749,7 @@ actor TurnUndo {
         // Out of the way in one step, so that nothing half deleted is ever read.
         let old = place.deletingLastPathComponent().appendingPathComponent(".old-" + UUID().uuidString)
         if (try? fm.createDirectory(at: old, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil {
-            for name in ["turns.json", "running.json", "store.git"] { rename(place.appendingPathComponent(name).path, old.appendingPathComponent(name).path) }
+            for name in ["turns.json", "running.json", "store.git", "inner"] { rename(place.appendingPathComponent(name).path, old.appendingPathComponent(name).path) }
             try? fm.removeItem(at: old)
         }
         book = nil
@@ -2481,6 +2759,9 @@ actor TurnUndo {
         running = [:]
         closed = [:]
         ends = [:]
+        inner = [:]
+        portrayed = []
+        lent = false
     }
 
     /// Lets go of what is too old or too much, oldest first, and has git take away what nothing names any more. A message
@@ -2510,6 +2791,7 @@ actor TurnUndo {
                 }
                 let deadline = ContinuousClock.now + .seconds(300), hurry = { self.asked.withLock { $0 > 0 } }
                 if dropped { _ = run(["prune", "--expire=now"], until: deadline, quiet: true, stop: hurry) }
+                tidyInner(needed, Set(turns.map(\.id)), deadline)
                 var size = Self.size(place)
                 if size > limits.pack, !hurry() {
                     _ = run(["gc", "-q", "--prune=now"], until: deadline, quiet: true, stop: hurry)
@@ -2518,6 +2800,33 @@ actor TurnUndo {
                 return size
             }
         } catch { return Self.size(place) }
+    }
+    /// Of the repositories inside, what these pictures and turns need stays.
+    private func tidyInner(_ pictures: Set<String>, _ turns: Set<UUID>, _ deadline: ContinuousClock.Instant) {
+        let folder = place.appendingPathComponent("inner")
+        guard let there = try? fm.contentsOfDirectory(atPath: folder.path), !there.isEmpty else { return }
+        var needed: [UndoPath: Set<String>] = [:]
+        for picture in pictures where !picture.isEmpty {
+            // One that can't be read says nothing about what may go.
+            guard let read = notes(of: picture) else { return }
+            for mark in read.marks { if let own = mark.picture { needed[mark.path, default: []].insert(own) } }
+        }
+        let names = Set(needed.keys.map { UndoKeeper.name($0.text) })
+        for name in there where !names.contains(name) { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
+        inner = inner.filter { needed[$0.key] != nil }
+        for (path, own) in needed { child(path).assumeIsolated { $0.keep(own, turns, deadline) } }
+    }
+    private func keep(_ pictures: Set<String>, _ turns: Set<UUID>, _ deadline: ContinuousClock.Instant) {
+        guard fm.fileExists(atPath: place.appendingPathComponent("turns.json").path) else { return }
+        _ = try? held { () throws(UndoReason) in
+            let left = try opened().turns.filter { turns.contains($0.id) }
+            if left.count != book?.turns.count { update { $0.turns = left } }
+            let needed = pictures.union(left.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) }).union(book?.last.map { [$0] } ?? [])
+            let names = store.appendingPathComponent("refs/pictures"), over = ((try? fm.contentsOfDirectory(atPath: names.path)) ?? []).filter { !needed.contains($0) }
+            for name in over { unlink(names.appendingPathComponent(name).path) }
+            if !over.isEmpty { _ = run(["prune", "--expire=now"], until: deadline, quiet: true) }
+            tidyInner(needed, turns, deadline)
+        }
     }
     /// When the oldest turn kept here ended, and how many there are.
     var oldest: Date? { (try? opened())?.turns.first?.ended }

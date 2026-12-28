@@ -164,6 +164,7 @@ extension Tests {
         try await undoReviewAgents(root)
         try await undoReviewAfter(root)
         try await undoReviewUncopied(root)
+        try await undoReviewInner(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -701,6 +702,73 @@ extension Tests {
               "agents: in a folder too large for copies too: \(large.names) \(total(later)) \(String(describing: later.blind))")
         large.chat.undo.arrange(large.chat.turns)
         check(large.chat.undo.unmoved.isEmpty && large.chat.blind == .files(3), "agents: where a turn without copies is never taken for one that changed nothing: \(large.chat.undo.unmoved)")
+    }
+
+    /// A folder with repositories in it: what commands change there counts file by file, the same in the strip, on the card and in
+    /// Review, while the turn runs, after it and after a new start. Review takes back what it shows; Undo leaves it.
+    @MainActor private static func undoReviewInner(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review inner"), bench = it.bench, chat = it.chat
+        try bench.write("notes.txt", "1\n")
+        for name in ["web", "api"] {
+            try bench.write(name + "/index.txt", (1 ... 30).map { "\($0)\n" }.joined())
+            try bench.write(name + "/old.txt", "one\ntwo")
+            try bench.git(["init", "-q", "-b", "main", name])
+            try bench.git(["-C", name, "add", "-A"])
+            try bench.git(["-C", name, "commit", "-qm", "First"])
+        }
+        await it.keeper.store(bench.project).warm()
+        let script = bench.base.appendingPathComponent("build.py").path
+        try "print(1)\n".write(toFile: script, atomically: false, encoding: .utf8)
+        func change() throws {
+            try bench.write("web/index.txt", bench.read("web/index.txt")!.replacingOccurrences(of: "\n3\n", with: "\nthree\n").replacingOccurrences(of: "\n27\n", with: "\n27\nmore\n"))
+            try bench.write("web/data/menu.json", "{}\n")
+            try fm.removeItem(atPath: bench.path("api/old.txt"))
+            try Data([0, 1, 255]).write(to: URL(fileURLWithPath: bench.path("api/logo.bin")))
+        }
+
+        // Two scripts written outside and run: nothing in the project's own files changes.
+        chat.undo.rest = { _ in .milliseconds(20) }
+        try await chat.send("Build")
+        try await it.until { chat.openTurn != nil }
+        await it.engine.say(.toolStarted(id: "w", name: "Write", kind: .edit, title: script), .toolUpdated(id: "w", ChatToolUpdate(diffs: [.writing("print(1)\n", path: script)])), .toolFinished(id: "w", output: "", failed: false),
+                            .toolStarted(id: "r", name: "Bash", kind: .execute, title: "python3"))
+        try change()
+        await it.engine.say(.toolFinished(id: "r", output: "", failed: false))
+        try await it.until { it.strip.count == 5 }
+        check(it.names == [script, "api/logo.bin", "api/old.txt", "web/data/menu.json", "web/index.txt"] && it.strip == it.names && it.sum() == (5, 4, 3), "inner: while the turn runs, what a script changes in the repositories counts beside the script: \(it.names) \(it.sum())")
+        let sum = it.sum()
+        await it.engine.say(.turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+        let turn = chat.turns.last?.id ?? ""
+        _ = await chat.undo.result(of: turn)
+        await chat.undo.read()
+        check(it.sum() == sum && it.same(turn) && it.card(turn).undo == .none, "inner: at the turn's end the card and Review have the same, and there is nothing to undo: \(it.sum()) \(it.card(turn).count)")
+        check(it.file("web/index.txt")?.hunks.count == 2 && it.file("web/index.txt")?.stays == nil && it.file("web/data/menu.json")?.created == true && it.file("api/old.txt")?.deleted == true && it.file("api/logo.bin")?.stays == DiffModel.innerStays,
+              "inner: with their lines, and what has none can't be taken back")
+        check(chat.allChanges.outside == [script], "inner: none of them is outside the project")
+        let again = try await it.again()
+        check(again.standing.map(\.path) == chat.standing.map(\.path) && again.allChanges.added == sum.1, "inner: after a new start it is the same: \(again.standing.count)")
+
+        // A part, a file and all of them.
+        try chat.revert([0], of: it.file("web/index.txt")!)
+        check(bench.read("web/index.txt")?.contains("\n3\n") == true && bench.read("web/index.txt")?.contains("more") == true && it.file("web/index.txt")?.added == 1 && it.same(turn), "inner: a part goes back by itself: \(it.sum())")
+        check(await chat.takeBack([it.file("api/old.txt")!]).isEmpty && bench.read("api/old.txt") == "one\ntwo" && it.file("api/old.txt") == nil && it.same(turn), "inner: a file is back to its last byte, and on no list any more")
+        let left = await chat.takeBack(ChatReviewSheet.parted(chat.standing, folder: bench.project).inside)
+        check(left == ["api/logo.bin stays as it is. " + DiffModel.innerStays] && !bench.there("web/data") && bench.read("web/index.txt") == (1 ... 30).map { "\($0)\n" }.joined(), "inner: and the rest, but for the one without lines: \(left)")
+        check(it.names == [script, "api/logo.bin"] && it.same(turn), "inner: which stays in the lists: \(it.names)")
+        let later = try await it.again()
+        check(later.standing.map(\.path) == chat.standing.map(\.path), "inner: also after a new start: \(later.standing.map(\.path))")
+
+        // With files of the project's own: Undo puts those back and leaves the others.
+        let both = try await it.turn { try bench.write("notes.txt", "2\n"); try bench.write("web/index.txt", "short\n"); try bench.write("api/index.txt", "short\n") }
+        await chat.undo.undo(both, edits: [])
+        check(chat.undo.asking?.plan.files.map(\.shown) == ["notes.txt"] && chat.undo.asking?.plan.repositories == ["api", "web"], "inner: the undo's sheet has the project's own, and names the repositories")
+        if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
+        check(bench.read("notes.txt") == "1\n" && bench.read("web/index.txt") == "short\n" && it.names.contains("web/index.txt") && !it.names.contains("notes.txt"), "inner: an undo leaves what is in the repositories, and the lists keep it: \(it.names)")
+        check(it.card(both).undo == .partly && it.card(both).rows.map(\.path) == ["api/index.txt", "web/index.txt"], "inner: as the card says: \(it.card(both).rows.map(\.path))")
+        // Another turn on the same file, taken back through both.
+        try await it.turn { try bench.write("web/index.txt", "shorter\n") }
+        check(await chat.takeBack([it.file("web/index.txt")!]).isEmpty && bench.read("web/index.txt") == (1 ... 30).map { "\($0)\n" }.joined(), "inner: a file goes back through every turn that changed it")
     }
 
     /// What is never copied counts as any file: one whose name says it holds a secret, and one that is too large. Nothing of what they

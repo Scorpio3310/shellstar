@@ -65,6 +65,8 @@ struct ChatChangedFile {
     struct Step: Equatable {
         var turn: UUID
         var path: UndoPath
+        /// It is in a repository inside the project, which has pictures of its own.
+        var inner = false
     }
     var file: DiffModel
     /// What each part is taken back by.
@@ -171,13 +173,17 @@ extension ChatUndo {
     /// Every file that a turn with pictures changed and that is not back as it was: by an undo, or in Review.
     func left(_ turn: UndoTurn, _ taken: ChatTaken) -> [UndoFile] {
         let undone = turn.undone.map { Set($0.files).subtracting($0.stayed) } ?? []
-        return (names[turn.id] ?? turn.files).filter { !undone.contains($0.path) && !taken.whole(turn.id, $0.path) }
+        // An undo leaves what is in a repository inside.
+        return ((names[turn.id] ?? turn.files).filter { !undone.contains($0.path) } + inner(turn)).filter { !taken.whole(turn.id, $0.path) }
     }
+    /// The files that a turn changed in repositories inside the project.
+    func inner(_ turn: UndoTurn) -> [UndoFile] { (inners[turn.id] ?? turn.inner ?? []).flatMap(\.files) }
     /// A turn with all its files named, for its card.
     func named(_ turn: UndoTurn) -> UndoTurn {
-        guard let all = names[turn.id] else { return turn }
+        guard names[turn.id] != nil || inners[turn.id] != nil else { return turn }
         var turn = turn
-        turn.files = all
+        turn.files = names[turn.id] ?? turn.files
+        turn.inner = inners[turn.id] ?? turn.inner
         return turn
     }
 
@@ -192,8 +198,9 @@ extension ChatUndo {
         // Everything the harness said is counted, whatever is shown for it: its parts have the same names then in each case.
         let keys = Dictionary(said.map { file in (file.path, file.hunks.isEmpty ? [ChatRevert.whole(file.path)] : ChatRevert.keyed(file, seen: &seen).map(\.key)) }) { $0 + $1 }
         if let kept {
-            let there = Set(left(kept, taken).map(\.path)), read = lines[kept.id]
-            for file in names[kept.id] ?? kept.files {
+            let there = Set(left(kept, taken).map(\.path)), read = lines[kept.id], own = names[kept.id] ?? kept.files
+            for (index, file) in (own + inner(kept)).enumerated() {
+                let inside = index >= own.count
                 let name = UndoPath(file.shown).folded, mine = edits[name]
                 // What was begun by what the harness said goes on by that. And where a turn can't be undone, its picture from
                 // before may be an old one: the harness knows its own edits better.
@@ -208,13 +215,13 @@ extension ChatUndo {
                 }
                 // The one part of a file that was made or deleted is the file.
                 model.parts = file.kind == .changed && kept.missing == nil
-                if let reason = kept.missing { model.stays = "Can’t be put back: " + reason.because }
-                all.append((name, model, marks, ChatChangedFile.Step(turn: kept.id, path: file.path)))
+                if let reason = kept.missing { model.stays = "Can’t be put back: " + reason.because } else if inside, model.words != DiffModel.reading, model.hunks.isEmpty { model.stays = DiffModel.innerStays }
+                all.append((name, model, marks, ChatChangedFile.Step(turn: kept.id, path: file.path, inner: inside)))
             }
         }
         // In the turn that runs the harness's own edits stand as it said them, and what its commands did beside them.
         if kept == nil, let glanced, glanced.turn == turn.id {
-            for file in glanced.files {
+            for file in glanced.files + glanced.inner.flatMap(\.files) {
                 let name = UndoPath(file.shown).folded
                 guard edits[name] == nil else { continue }
                 had.insert(name)
@@ -260,11 +267,12 @@ extension ChatUndo {
     }
     /// The files whose names a turn does not keep, for a turn that changed very many.
     func name(_ turn: UndoTurn) {
-        guard turn.count > turn.files.count, names[turn.id] == nil, !turn.before.isEmpty else { return }
+        let own = turn.count > turn.files.count && names[turn.id] == nil && !turn.before.isEmpty, inner = turn.shortened && inners[turn.id] == nil
+        guard own || inner else { return }
         looking += 1
         Task { [weak self, store] in
-            let answer = await store.files(of: turn.id)
-            if case .success(let all) = answer { self?.names[turn.id] = all }
+            if own, case .success(let all) = await store.files(of: turn.id) { self?.names[turn.id] = all }
+            if inner { self?.inners[turn.id] = await store.inners(of: turn.id) }
             self?.looking -= 1
         }
     }
@@ -272,9 +280,10 @@ extension ChatUndo {
     func read() async {
         for turn in (Array(turns.values) + without.values).sorted(by: { $0.ended > $1.ended }) where lines[turn.id] == nil && !turn.before.isEmpty {
             if turn.count > turn.files.count, names[turn.id] == nil, case .success(let all) = await store.files(of: turn.id) { names[turn.id] = all }
+            if turn.shortened, inners[turn.id] == nil { inners[turn.id] = await store.inners(of: turn.id) }
             switch await store.lines(of: turn.id) {
             case .success(let read): lines[turn.id] = await ChatReadLines.all(read, turn.id)
-            case .failure: lines[turn.id] = Dictionary((names[turn.id] ?? turn.files).map { ($0.path, ChatReadLines(words: UndoLines.unread)) }) { first, _ in first }
+            case .failure: lines[turn.id] = Dictionary(((names[turn.id] ?? turn.files) + inner(turn)).map { ($0.path, ChatReadLines(words: UndoLines.unread)) }) { first, _ in first }
             }
         }
     }
@@ -294,6 +303,8 @@ extension DiffModel {
     /// Of a file that a command of the turn that runs has changed.
     static let later = "Its lines show once the turn is over."
     static let waits = "It can be put back once the turn is over."
+    /// Of a file in a repository inside the project: only what Review shows can be taken back there.
+    static let innerStays = "It is in a repository of its own, and without lines to show it isn’t put back."
     /// Of a file that only the app remembers the harness's word for (`ChatUndo.spoken`), and of one it says less of than it did.
     static let unkept = "Only how many lines changed was kept, and not which."
     static let unkeptPart = "Only some of the changed lines were kept."
@@ -503,7 +514,7 @@ extension ChatSessionController {
         var short = reverted
         for turn in undo.turns.values {
             let files = undo.names[turn.id] ?? turn.files
-            guard files.count == turn.count, files.count > 1, let back = taken.turns[turn.id], files.allSatisfy({ back.files.contains($0.path) }) else { continue }
+            guard files.count == turn.count, files.count > 1, undo.inner(turn).isEmpty, let back = taken.turns[turn.id], files.allSatisfy({ back.files.contains($0.path) }) else { continue }
             short.subtract(files.map { ChatTaken.file(turn.id, $0.path) })
             short.insert(ChatTaken.all(turn.id))
         }

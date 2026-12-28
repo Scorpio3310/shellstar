@@ -63,6 +63,17 @@ extension Tests {
         check(committed?.missing == .late, "Nor one that committed before that")
         check(try await turn(ran: false, { try bench.write("a.txt", "mine\n") }, {}) == .failure(.late), "What the person writes while the harness only reads is nothing that a turn has to tell")
 
+        // In a repository inside, which has pictures of its own.
+        for name in ["a.txt", "mine.txt"] { try bench.write("lib/" + name, "1\n") }
+        try bench.git(["init", "-q", "lib"])
+        await store.warm()
+        try bench.write("lib/mine.txt", "the person's\n")
+        let inside = try await turn({ try bench.write("lib/a.txt", "early\n") }, { try bench.write("lib/b.txt", "then\n") }).get()
+        check(inside?.missing == .late && inside?.inner?.flatMap(\.files).map(\.shown) == ["lib/a.txt", "lib/b.txt"], "Nor one that wrote in a repository inside before that, which has its files all the same, without the person's: \(inside?.inner?.flatMap(\.files).map(\.shown) ?? []) \(String(describing: inside?.missing))")
+        await store.warm()
+        let quiet = try await turn({}, { try bench.write("lib/a.txt", "then\n") }).get()
+        check(quiet?.missing == nil && quiet?.inner?.flatMap(\.files).map(\.shown) == ["lib/a.txt"], "And one that didn't has its Undo")
+
         // What the person did between two turns, when the next message goes before its picture: only the older one is there.
         await store.warm()
         for name in ["between.txt", "theirs/x.txt"] { try bench.write(name, "1\n") }
@@ -77,7 +88,7 @@ extension Tests {
 
         let again = TurnUndo(folder: bench.store.folder, place: bench.place, tools: bench.tools)
         let kept = await again.turns(harness: "h", session: "s")
-        check(kept.filter { $0.missing == .late }.count == ways.count + 2, "The next start says it too")
+        check(kept.filter { $0.missing == .late }.count == ways.count + 3, "The next start says it too")
         check(await again.changedSince("a.txt") == .success(["a.txt": .changed]), "And what is asked of the last turn is asked of one with pictures")
 
         // The next message goes while the picture after the turn before is still being taken.

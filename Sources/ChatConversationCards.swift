@@ -1411,7 +1411,7 @@ struct ChatChangesCard: View {
     /// With nothing taken back, what the harness said of this turn stands. The whole chat's changes are not worked out for
     /// that: they are other ones at every word that comes.
     var reviews: Bool {
-        guard !files.isEmpty || (conversation.undo.turns[turn] ?? conversation.undo.without[turn]).map({ $0.count > 0 }) == true else { return false }
+        guard !files.isEmpty || (conversation.undo.turns[turn] ?? conversation.undo.without[turn]).map({ $0.total > 0 }) == true else { return false }
         return state.available(conversation.folder) && (conversation.reverted.isEmpty || !conversation.standing.isEmpty)
     }
 

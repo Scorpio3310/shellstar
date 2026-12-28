@@ -13,7 +13,7 @@ extension Tests {
         undoEdits()
         let parts: [(String, @MainActor (URL) async throws -> Void)] = [
             ("whole", undoWhole), ("stays", undoStays), ("letters", undoLetters), ("links", undoLinks), ("company", undoCompany),
-            ("repositories", undoRepositories), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("waits", undoWaits),
+            ("repositories", undoRepositories), ("inner", undoInner), ("lends", undoInnerLends), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("waits", undoWaits),
             ("late", undoLate), ("gone", undoGone), ("twice", undoTwice), ("many", undoMany), ("upkeep", undoUpkeep), ("quits", undoQuits),
             ("others", undoOthers), ("chat", undoChat), ("box", undoBox), ("review", undoReview),
         ]
@@ -393,7 +393,7 @@ extension Tests {
         try nested.write("vendor/lib/file.txt", "1\n")
         try nested.git(["init", "-q", "vendor/lib"])
         let both = try await nested.turn { try nested.write("a.txt", "2\n"); try nested.write("vendor/lib/file.txt", "2\n") }!
-        check(both.files.map(\.shown) == ["a.txt"] && both.aside == [UndoAside(shown: "vendor/lib", why: .repository)], "Changes in a repository of its own are not in the copies, and are named: \(both.files.map(\.shown)) \(both.aside)")
+        check(both.files.map(\.shown) == ["a.txt"] && both.count == 1 && both.inner?.map(\.shown) == ["vendor/lib"] && both.aside == [UndoAside(shown: "vendor/lib", why: .repository)], "Changes in a repository of its own are apart from the project's, and are named: \(both.files.map(\.shown)) \(both.aside)")
         let asked = try await nested.store.plan(both.id, said: ["a.txt"]).get()
         check(asked.asks && asked.repositories == ["vendor/lib"], "The sheet asks, to say so")
         check(try await nested.undo(both).done == ["a.txt"] && nested.read("vendor/lib/file.txt") == "2\n", "Undo leaves them")
@@ -421,11 +421,15 @@ extension Tests {
         for number in 10 ..< 90 { try large.write("big/z/f\(number).txt", "\(number)\n") }
         for name in ["big/a.txt", "big/y/behind.txt"] { try large.write(name, "1\n") }
         try large.git(["init", "-q", "big"])
-        let beside = try await large.turn { try large.write("a.txt", "2\n") }!
+        // It has pictures of its own, unless it is one too many.
+        limits.repositories = 0
+        let known = try await large.turn { try large.write("a.txt", "0\n") }!
+        check(known.aside.isEmpty && known.unread == nil, "Pictures of its own say that nothing changed in it: \(known.unread ?? [])")
+        let other = try UndoBench(root, "large repository without", folder: large.project, limits: limits), beside = try await other.turn { try large.write("a.txt", "2\n") }!
         check(beside.files.map(\.shown) == ["a.txt"] && beside.aside.isEmpty && beside.unread == ["big"], "A repository too large to go through isn't said to have changed when nothing did, but to be one of those: \(beside.aside) \(beside.unread ?? [])")
-        check(try await large.turn {} == nil, "Nor is a turn that changed nothing said to have changed it")
-        let seen = try await large.turn { try large.write("big/a.txt", "2\n") }!
-        check(seen.aside == [UndoAside(shown: "big", why: .repository)] && seen.unread == nil, "What changed in the part that was looked at is seen: \(seen.aside)")
+        check(try await other.turn {} == nil, "Nor is a turn that changed nothing said to have changed it")
+        let seen = try await other.turn { try large.write("big/a.txt", "2\n") }!
+        check(seen.aside == [UndoAside(shown: "big", why: .repository)] && seen.unread == nil && seen.inner == nil, "What changed in the part that was looked at is seen: \(seen.aside)")
 
         // A linked worktree, whose repository is elsewhere, and a repository in it.
         let tree = bench.base.appendingPathComponent("linked").path
@@ -945,7 +949,7 @@ struct UndoBench: Sendable {
         try git(["init", "-q", "-b", "main", top])
     }
     /// git in the project, as somebody at a terminal would run it, but with nobody's own settings.
-    @discardableResult func git(_ arguments: [String]) throws -> String {
+    @discardableResult func git(_ arguments: [String], fails: Bool = false) throws -> String {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: Git.tool()!)
         process.arguments = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"] + arguments
@@ -956,7 +960,7 @@ struct UndoBench: Sendable {
         try process.run()
         let said = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw CocoaError(.executableNotLoadable) }
+        guard process.terminationStatus == 0 || fails else { throw CocoaError(.executableNotLoadable) }
         return String(decoding: said, as: UTF8.self).trimmingCharacters(in: .newlines)
     }
     /// All that the store holds, read as git reads it.

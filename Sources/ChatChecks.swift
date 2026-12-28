@@ -102,11 +102,11 @@ struct ChatChecks {
 
     /// The notes to add after `event`, with the ids they go under, for the turn the transcript has open or had last.
     mutating func notes(after event: ChatEvent, in transcript: ChatTranscript) -> [(id: String, note: ChatNote)] {
-        var inner = event
-        while case .child(_, let next) = inner { inner = next }
+        // What an agent writes isn't the reply: it stands on the agent's own page, and said here it would be of the wrong words.
+        if case .child = event { return [] }
         guard let turn = transcript.openTurn ?? transcript.turns.last else { return [] }
         var found: [(ChatCheck, String)] = []
-        switch inner {
+        switch event {
         case .textDelta(let id, _):
             guard case .assistant(let text)? = transcript.item(id)?.content, text.text.utf8.count >= (looked[id] ?? 0) + 1500 else { break }
             looked[id] = text.text.utf8.count

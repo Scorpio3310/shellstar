@@ -192,6 +192,18 @@ extension Tests {
         check(notes.map(\.id) == ["shellstar-check-tool-as-text-t1"] && notes[0].note.level == .warning
               && transcript.turns.last?.items.filter { $0.id.hasPrefix("shellstar-check-") }.count == 1,
               "Each finding is said once a turn, as a note in the conversation, and the same call again and again only over the composer")
+        // What an agent of the chat's writes is no part of the reply, and doesn't use up what is said of the reply.
+        notes = []
+        let loop = Array(repeating: "I look at the cart once more.", count: 12).joined(separator: "\n")
+        apply(.turnStarted(id: "t2"))
+        apply(.toolStarted(id: "agent", name: "Task", kind: .other, title: "Look at the cart"))
+        apply(.child(of: "agent", .text(id: "w1", loop)))
+        apply(.child(of: "agent", .text(id: "w2", "<tool_call>{\"name\": \"read\", \"arguments\": {}}</tool_call> <|im_end|>")))
+        apply(.child(of: "agent", .textDelta(id: "w3", loop + loop + loop + loop + loop)))
+        check(notes.isEmpty, "What an agent writes brings no note about the reply: \(notes.map(\.id))")
+        apply(.text(id: "m2", loop))
+        check(notes.map(\.id) == ["shellstar-check-repeating-t2"], "And of the reply itself it is said all the same: \(notes.map(\.id))")
+        apply(.turnEnded(.endTurn, usage: nil))
 
         // MARK: A model with less context than its harness needs to start
         check(HarnessStart.needs("codex") == 16 * 1024 && HarnessStart.needs("claude") == 18 * 1024 && HarnessStart.needs("qwen") == 13 * 1024

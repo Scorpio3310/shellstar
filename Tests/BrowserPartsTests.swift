@@ -302,6 +302,7 @@ extension Tests {
             <style>.row .act{display:none}.row:hover .act{display:inline}#tip{visibility:hidden}#t:hover+#tip{visibility:visible}</style>
             <div class=row><a href='#r'>Report</a> <button class=act onclick="o.textContent='archived'">Archive</button></div>
             <button id=t disabled>Send</button><span id=tip> Fill in the address first</span><button id=d>Title</button> <button id=c>File</button> <button id=n>Plain</button><p id=o role=status></p>
+            <p oncontextmenu="event.preventDefault();m.hidden=false">File row</p><div id=m hidden style="position:absolute"><button onclick="m.hidden=true;o.textContent='deleted'">Delete file</button></div>
             <script>const o=document.getElementById('o'),g=i=>document.getElementById(i);let clicks=0;g('d').onclick=()=>clicks++;g('d').ondblclick=()=>o.textContent='renaming after '+clicks+' clicks';
             g('c').oncontextmenu=e=>{e.preventDefault();o.textContent='menu of the page'};g('n').oncontextmenu=()=>o.textContent='asked for a menu'</script>
             """)
@@ -319,6 +320,12 @@ extension Tests {
         check(reply.contains("Right-clicked: button \"File\"") && reply.contains("menu of the page") && !reply.contains("no menu of its own"), "A right click gets the page's own menu: \(reply)")
         reply = await bench.send(.click, BrowserArguments(ref: "Plain", how: "right")).text
         check(reply.contains("asked for a menu") && reply.contains("The page has no menu of its own there.") && clock.now - begun < .seconds(6), "Where there is none the reply says so, and the system's does not open: \(reply)")
+        // A row of text is right-clicked by the ref that its refusal names.
+        let row = AnswersBench.ref(await bench.send(.find, BrowserArguments(text: "File row")).text, "File row")
+        reply = await bench.send(.click, BrowserArguments(ref: row, how: "right")).text
+        check(reply.contains("+ button \"Delete file\"") && !reply.contains("no menu of its own"), "So does a row of text: \(reply)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete file")).text
+        check(reply.contains("deleted"), "Whose items can be clicked: \(reply)")
         // A menu that opens with nothing in it ended the whole program now and then, and without a word: none may open.
         for round in 1 ... 12 {
             let again = await bench.send(.click, BrowserArguments(ref: "Plain", how: "right"))

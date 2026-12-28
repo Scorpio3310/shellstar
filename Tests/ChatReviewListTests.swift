@@ -165,6 +165,8 @@ extension Tests {
 
         try await undoReviewOrder(root)
         try await undoReviewTurns(root)
+        try await undoReviewOwners(root)
+        try await undoReviewCut(root)
         try await undoReviewMany(root)
         try await undoReviewStrip(root)
         try await undoReviewStripBlind(root)
@@ -228,6 +230,102 @@ extension Tests {
         let third = try await old.turn([alone]) { try old.bench.write("b.txt", "c\n") }
         old.chat.reverted.formUnion(ChatRevert.keyed(alone).map(\.key))
         check(!old.shows(third) && old.shows(own), "A turn of which that leaves nothing has no card")
+    }
+
+    /// What the person writes while a turn runs is theirs: Review takes back what the harness said that it did, and says of all else that
+    /// it may be theirs, as the turn's Undo does.
+    @MainActor private static func undoReviewOwners(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review owners"), bench = it.bench, chat = it.chat
+        let lines = (1 ... 20).map { "\($0)\n" }.joined()
+        for name in ["own.txt", "both.txt", "whole.txt", "mine.txt", "inner/both.txt", "inner/own.txt"] { try bench.write(name, lines) }
+        try bench.git(["init", "-q", "-b", "main", "inner"])
+        try bench.git(["-C", "inner", "add", "-A"])
+        try bench.git(["-C", "inner", "commit", "-qm", "First"])
+        await it.keeper.store(bench.project).warm()
+        func edit(_ name: String) -> DiffModel { .replacing("3\n", with: "three\n", path: bench.path(name), line: 3) }
+        func write(_ name: String, _ change: (String) -> String) throws { try bench.write(name, change(bench.read(name) ?? "")) }
+        func agent(_ text: String) -> String { text.replacingOccurrences(of: "\n3\n", with: "\nthree\n") }
+        func person(_ text: String) -> String { text.replacingOccurrences(of: "\n18\n", with: "\nmine\n") }
+        let edits = ["own.txt", "both.txt", "whole.txt", "inner/both.txt", "inner/own.txt"].map(edit) + [.writing("made\n", path: bench.path("made.txt"))]
+        let turn = try await it.turn(edits) {
+            for name in ["own.txt", "both.txt", "whole.txt", "inner/both.txt", "inner/own.txt"] { try write(name, agent) }
+            for name in ["both.txt", "inner/both.txt", "mine.txt"] { try write(name, person) }
+            try bench.write("made.txt", "made\nmine\n")
+            // Its own line is another one by the turn's end.
+            try write("whole.txt") { $0.replacingOccurrences(of: "\nthree\n", with: "\nTHREE\n") }
+            try bench.write("new.txt", "mine\n")
+        }
+        check(chat.allChanges.owners.isEmpty && it.same(turn), "owners: before that was looked at nothing is said of it")
+        await chat.undo.judge(chat.turns)
+        func owner(_ name: String) -> ChatOwner.Kind? { it.file(name).flatMap { chat.allChanges.owners[$0.path]?.kind } }
+        check(owner("own.txt") == .chat && owner("inner/own.txt") == .chat, "owners: what the harness's edits explain is the chat's: \(chat.allChanges.owners)")
+        check(["both.txt", "whole.txt", "made.txt", "inner/both.txt"].allSatisfy { owner($0) == .both } && owner("mine.txt") == .unsaid && owner("new.txt") == .unsaid, "owners: a file in which somebody else wrote isn't, nor one that the harness said nothing of")
+        // Undo judges them alike.
+        await chat.undo.undo(turn, edits: chat.turns.last.map(ChatUndo.edits) ?? [])
+        let groups = Dictionary((chat.undo.asking?.plan.files ?? []).map { ($0.shown, $0.group) }) { $1 }
+        chat.undo.asking = nil
+        check(groups.count == 6 && groups.allSatisfy { ($0.value == .said) == (owner($0.key) == .chat) }, "owners: Review and the turn's Undo judge alike: \(groups)")
+        func asked(_ name: String) -> String { it.file(name).map { ChatReviewSheet.words(.file($0), chat) } ?? "" }
+        check(asked("new.txt") == "A command of the chat, or you while a turn ran, made this file. It goes to the Trash." && asked("mine.txt").hasSuffix("changed this file. All of it goes back as it was before.")
+              && asked("both.txt") == "A command of the chat, or you while a turn ran, changed this file too. Only the chat’s own edits go back, and the rest stays." && asked("own.txt") == "Its change goes back as it was before the chat made it.",
+              "owners: the question says whose it may be: \(asked("new.txt")) \(asked("both.txt")) \(asked("own.txt"))")
+        let all = ChatReviewSheet.words(.all, chat)
+        check(all.contains("mine.txt and new.txt go back too and may be your work") && all.contains("lose only the chat’s own edits") && !all.contains(" stay, as they may be"), "owners: and so does that of Revert All: \(all)")
+
+        check(await chat.takeBack([it.file("both.txt")!]).isEmpty && bench.read("both.txt") == person(lines), "owners: what the person wrote elsewhere in the file stays: \(bench.read("both.txt") ?? "nothing")")
+        check(it.file("both.txt") == nil && it.same(turn), "owners: and the file is on no list any more: \(it.names) \(it.sum()) \(it.card(turn).count) +\(it.card(turn).added) -\(it.card(turn).removed)")
+        check(await chat.takeBack([it.file("inner/both.txt")!]).isEmpty && bench.read("inner/both.txt") == person(lines) && it.file("inner/both.txt") == nil, "owners: in a repository inside as well")
+        check(await chat.takeBack([it.file("own.txt")!, it.file("inner/own.txt")!]).isEmpty && bench.read("own.txt") == lines && bench.read("inner/own.txt") == lines, "owners: the chat's own goes back whole")
+        let left = await chat.takeBack([it.file("whole.txt")!, it.file("made.txt")!])
+        check(left == ["whole.txt and made.txt stay as they are. A command changed them too, or you did, and the chat’s own edits can’t be told from that."] && bench.read("made.txt") == "made\nmine\n" && bench.read("whole.txt")?.contains("THREE") == true,
+              "owners: where these can't be told apart the file stays, and that is said: \(left)")
+        let again = try await it.again()
+        await again.undo.judge(again.turns)
+        check(again.standing.map(\.path).sorted() == chat.standing.map(\.path).sorted() && again.allChanges.owners == chat.allChanges.owners, "owners: a new start has the same: \(again.standing.map(\.path))")
+        check(await chat.takeBack([it.file("new.txt")!, it.file("mine.txt")!]).isEmpty && !bench.there("new.txt") && bench.read("mine.txt") == lines, "owners: and after that question the others go too")
+
+        // Another chat in the folder meanwhile: Revert All leaves what the harness said nothing of.
+        let company = UUID()
+        it.keeper.company.began(company, folder: TurnUndo.real(bench.project), chat: "other", name: "Fix the header")
+        try await it.turn([edit("own.txt")]) { try write("own.txt", agent); try bench.write("theirs.txt", "x\n") }
+        await chat.undo.judge(chat.turns)
+        let shared = ChatReviewSheet.going(chat.standing, chat.allChanges.owners).map { ($0.path as NSString).lastPathComponent }
+        check(shared.contains("own.txt") && !shared.contains("theirs.txt") && ChatReviewSheet.words(.all, chat).contains("theirs.txt stays, as it may be your work or another chat’s. Revert File takes it back."),
+              "owners: with another chat at work too, Revert All leaves such a file and says so: \(shared) \(ChatReviewSheet.words(.all, chat))")
+    }
+    /// The app went in the middle of a turn, and the person wrote on until it was opened again: the turn's last picture has that too.
+    @MainActor private static func undoReviewCut(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review cut"), bench = it.bench, chat = it.chat
+        let lines = (1 ... 20).map { "\($0)\n" }.joined()
+        for name in ["agent.txt", "mine.txt"] { try bench.write(name, lines) }
+        await it.keeper.store(bench.project).warm()
+        try await chat.send("Go")
+        try await it.until { chat.openTurn != nil && chat.session != nil }
+        _ = await it.keeper.store(bench.project).count
+        let edit = DiffModel.replacing("3\n", with: "three\n", path: bench.path("agent.txt"), line: 3)
+        await it.engine.say(.toolStarted(id: "e", name: "Edit", kind: .edit, title: "agent.txt"), .toolUpdated(id: "e", ChatToolUpdate(diffs: [edit])), .toolFinished(id: "e", output: "", failed: false))
+        try await it.until { it.strip.count == 1 }
+        try bench.write("agent.txt", lines.replacingOccurrences(of: "\n3\n", with: "\nthree\n"))
+        // This program is another one now, which has gone.
+        let notes = it.keeper.store(bench.project).place.appendingPathComponent("running.json"), text = try String(contentsOf: notes, encoding: .utf8)
+        try text.replacingOccurrences(of: "\"pid\":\(getpid())", with: "\"pid\":1").write(to: notes, atomically: false, encoding: .utf8)
+        try bench.write("agent.txt", bench.read("agent.txt")!.replacingOccurrences(of: "\n18\n", with: "\nmine\n"))
+        try bench.write("mine.txt", "mine\n")
+        try bench.write("letter.txt", "mine\n")
+        let turns = chat.turns.map { ChatTurn(id: "kept-" + $0.id, items: $0.items, stop: .endTurn, usage: nil, diffs: $0.diffs, began: $0.began, ended: Date()) }
+        let next = ChatSessionController(harness: "claude", folder: bench.project, model: "m", session: chat.session, copies: UndoKeeper(it.keeper.base, limits: it.keeper.limits, tools: bench.tools)) { _ in FakeChatEngine() }
+        next.load(ChatHistory(turns: turns))
+        guard await it.comes({ next.undo.known && next.undo.turns.values.contains { $0.cut == true } }) else { return check(false, "cut: the next start has the turn: \(next.undo.turns.count)") }
+        await next.undo.read()
+        await next.undo.judge(next.turns)
+        func file(_ name: String) -> DiffModel? { next.standing.first { $0.path == bench.path(name) } }
+        check(next.standing.count == 3 && next.allChanges.owners[bench.path("letter.txt")]?.stays == true && next.allChanges.owners[bench.path("mine.txt")]?.stays == true && next.allChanges.owners[bench.path("agent.txt")]?.kind == .both,
+              "cut: what the harness said nothing of may be the person's: \(next.allChanges.owners)")
+        check(ChatReviewSheet.going(next.standing, next.allChanges.owners).map(\.path) == [bench.path("agent.txt")] && file("letter.txt").map { ChatReviewSheet.words(.file($0), next) } == "A command of the chat, or you until Shellstar was opened again, made this file. It goes to the Trash.",
+              "cut: Revert All leaves it, and Revert File says whose it may be")
+        let left = await next.takeBack(ChatReviewSheet.going(next.standing, next.allChanges.owners))
+        check(left.isEmpty && bench.read("agent.txt") == lines.replacingOccurrences(of: "\n18\n", with: "\nmine\n") && bench.read("mine.txt") == "mine\n" && bench.read("letter.txt") == "mine\n",
+              "cut: and nothing that the person wrote while the app was closed goes: \(left)")
     }
 
     /// The card, Review and Undo have a turn's files in one order: as the harness wrote them, and then what its commands did.

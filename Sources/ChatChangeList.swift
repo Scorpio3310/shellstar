@@ -67,6 +67,8 @@ struct ChatChangedFile {
         var path: UndoPath
         /// It is in a repository inside the project, which has pictures of its own.
         var inner = false
+        /// The harness said that it changed it in that turn.
+        var said = false
     }
     var file: DiffModel
     /// What each part is taken back by.
@@ -85,6 +87,41 @@ struct ChatChangedFile {
         var left = file
         left.hunks = zip(file.hunks, marks).filter { !reverted.contains($0.1) }.map(\.0)
         return left.hunks.isEmpty ? nil : left
+    }
+}
+
+/// The files of a turn that are at its end just as the harness's edits leave them, by their places in the pictures.
+struct ChatSure: Equatable, Sendable {
+    var files = Set<UndoPath>()
+    /// The disk takes capitals and small letters for the same.
+    var folds = false
+
+    func contains(_ path: UndoPath) -> Bool { files.contains(folds ? path.folded : path) }
+}
+
+/// Whose work the changes in a file are, as far as that can be told: by the same signs as the sheet of a turn's Undo.
+struct ChatOwner: Equatable {
+    enum Kind: Equatable {
+        /// What the harness said that it did is all that happened to it.
+        case chat
+        /// The harness changed it, and something else did as well: only the harness's own lines go back.
+        case both
+        /// The harness said nothing of it: a command changed it, or somebody else.
+        case unsaid
+    }
+    var kind = Kind.chat
+    /// The app was closed before the turn's end, or another chat worked in the folder.
+    var closed = false
+    var others = false
+
+    /// Revert All leaves it, as Undo's sheet has it without a tick.
+    var stays: Bool { kind == .unsaid && (closed || others) }
+    /// Who may have done it, to begin a sentence with.
+    var who: String {
+        closed ? "A command of the chat, or you until \(appName) was opened again," : others ? "A command of the chat, another chat, or you while a turn ran" : "A command of the chat, or you while a turn ran,"
+    }
+    func words(_ file: DiffModel) -> String {
+        who + (kind == .both ? " changed this file too" : file.created ? " made this file" : file.deleted ? " deleted this file" : " changed this file") + "."
     }
 }
 
@@ -139,6 +176,8 @@ struct ChatListed {
     var maybe: [DiffModel] = []
     /// The repositories inside the project that have any of it, by their names there.
     var repositories: [String] = []
+    /// Whose work the files are, by their paths: of those that the pictures have, once that was looked at (`ChatUndo.judge`).
+    var owners: [String: ChatOwner] = [:]
     /// What is known to be missing, but for what the turn that runs may have done: each in a sentence.
     var least: [String] = []
     /// Something outside the project may be missing.
@@ -193,6 +232,25 @@ extension ChatUndo {
         // An undo leaves what is in a repository inside.
         return ((names[turn.id] ?? turn.files).filter { !undone.contains($0.path) } + inner(turn)).filter { !taken.whole(turn.id, $0.path) }
     }
+    /// Whose work these files are. One is left out as long as a turn of it wasn't looked at.
+    func owners(_ files: [ChatChangedFile]) -> [String: ChatOwner] {
+        guard !sure.isEmpty else { return [:] }
+        let kept = Dictionary(turns.values.map { ($0.id, $0) }) { first, _ in first }
+        var owners: [String: ChatOwner] = [:]
+        for file in files {
+            // A turn that can't be undone has nothing that goes back from its pictures.
+            let steps = file.steps.filter { kept[$0.turn] != nil }
+            guard !steps.isEmpty, steps.allSatisfy({ sure[$0.turn] != nil }) else { continue }
+            var owner = ChatOwner()
+            for step in steps where sure[step.turn]?.contains(step.path) == false {
+                if step.said { owner.kind = .both } else if owner.kind == .chat { owner.kind = .unsaid }
+                if kept[step.turn]?.cut == true { owner.closed = true }
+                if kept[step.turn]?.others.isEmpty == false { owner.others = true }
+            }
+            owners[file.file.path] = owner
+        }
+        return owners
+    }
     /// The files that a turn changed in repositories inside the project.
     func inner(_ turn: UndoTurn) -> [UndoFile] { (inners[turn.id] ?? turn.inner ?? []).flatMap(\.files) }
     /// A turn with all its files named, for its card.
@@ -233,7 +291,7 @@ extension ChatUndo {
                 // The one part of a file that was made or deleted is the file.
                 model.parts = file.kind == .changed && kept.missing == nil
                 if let reason = kept.missing { model.stays = "Can’t be put back: " + reason.because } else if inside, model.words != DiffModel.reading, model.hunks.isEmpty { model.stays = DiffModel.innerStays }
-                all.append((name, model, marks, ChatChangedFile.Step(turn: kept.id, path: file.path, inner: inside)))
+                all.append((name, model, marks, ChatChangedFile.Step(turn: kept.id, path: file.path, inner: inside, said: mine != nil)))
             }
         }
         // In the turn that runs the harness's own edits stand as it said them, and what its commands did beside them.
@@ -391,6 +449,7 @@ extension ChatSessionController {
             list.removed += left.removed
             list.by.formUnion(file.by)
         }
+        list.owners = undo.owners(files)
         var seen = Set<String>()
         let kept = turns.compactMap { undo.turns[$0.id] ?? undo.without[$0.id] }
         list.asides = (kept.flatMap(\.aside) + (undo.glanced?.aside ?? [])).filter { seen.insert($0.shown).inserted }
@@ -500,6 +559,34 @@ extension ChatSessionController {
     /// them out of the changes from then on. The next message tells the harness.
     func revert(_ parts: [Int], of file: DiffModel, whole: Bool = false) throws {
         guard let known = changed.first(where: { $0.file.path == file.path }) else { return }
+        try revert(parts, of: file, known, whole: whole)
+    }
+    /// What the harness said that it did to a file, turn after turn, with nothing of what the pictures have of it.
+    private func said(of path: String) -> ChatChangedFile? {
+        let taken = taken
+        var seen: [String: Int] = [:], files: [ChatChangedFile] = [], places: [UndoPath: Int] = [:]
+        for turn in turns {
+            for file in undo.whole(ChatChanges.of(turn, in: folder), of: turn.id, taken: taken) {
+                let marks = file.hunks.isEmpty ? [ChatRevert.whole(file.path)] : ChatRevert.keyed(file, seen: &seen).map(\.key)
+                let name = ChatUndo.key(file.path, folder: folder)
+                if let index = places[name] ?? file.oldPath.flatMap({ places[ChatUndo.key($0, folder: folder)] }) {
+                    places[name] = index
+                    files[index].add(file, marks, nil)
+                } else {
+                    places[name] = files.count
+                    files.append(ChatChangedFile(file: file, marks: marks, whole: false))
+                }
+            }
+        }
+        return places[ChatUndo.key(path, folder: folder)].map { files[$0] }
+    }
+    /// Takes back what the harness said that it did to a file in which somebody else wrote too, and leaves the rest of it.
+    private func revertSaid(_ file: DiffModel) throws {
+        guard let known = said(of: file.path), known.file.stays == nil, let left = known.left(reverted),
+              !left.hunks.isEmpty || left.created || left.oldPath != nil else { throw ChatRevert.Failure.changed(file.path) }
+        try revert([], of: left, known, whole: true)
+    }
+    private func revert(_ parts: [Int], of file: DiffModel, _ known: ChatChangedFile, whole: Bool) throws {
         let full = known.file, marks = known.marks, left = full.hunks.indices.filter { !reverted.contains(marks[$0]) }
         let chosen = whole ? left : parts.filter(left.indices.contains).map { left[$0] }
         try ChatRevert.revert(chosen.map { full.hunks[$0] }, of: file, folder: folder, whole: whole, since: began,
@@ -523,10 +610,12 @@ extension ChatSessionController {
     /// Takes back whole files, as they were before the chat changed them: from the pictures, byte for byte as an undo does it,
     /// where these have all that happened to the file; else by its lines. What stayed, and why, in words.
     func takeBack(_ files: [DiffModel]) async -> [String] {
-        let known = Dictionary(changed.map { ($0.file.path, $0) }) { first, _ in first }
-        var problems: [String] = [], stayed: [String] = [], byLines: [DiffModel] = [], open: [UndoPath: DiffModel] = [:], wanted: [UndoBack] = []
+        await undo.judge(turns)
+        let list = allChanges, known = Dictionary(list.files.map { ($0.file.path, $0) }) { first, _ in first }
+        var problems: [String] = [], stayed: [String] = [], byLines: [DiffModel] = [], open: [UndoPath: DiffModel] = [:], wanted: [UndoBack] = [], shared: [DiffModel] = []
         for file in files {
             if let stays = file.stays { problems.append("\(ChatRevert.relative(file.path, folder: folder)) stays as it is. \(stays)"); continue }
+            if list.owners[file.path]?.kind == .both { shared.append(file); continue }
             guard let known = known[file.path], let last = known.steps.last, known.whole, !known.marks.contains(where: reverted.contains),
                   known.steps.allSatisfy({ $0.path == last.path }) else { byLines.append(file); continue }
             open[last.path] = file
@@ -558,6 +647,12 @@ extension ChatSessionController {
                     problems.append((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 }
             }
+        }
+        // Where somebody else wrote in it too, a picture would take that away as well.
+        let mixed = shared.filter { file in (try? revertSaid(file)) == nil }
+        if !mixed.isEmpty {
+            problems.append(ChatUndo.list(mixed.map { ChatRevert.relative($0.path, folder: folder) }) + (mixed.count == 1 ? " stays as it is. A command changed it too, or you did, and the chat’s own edits can’t be told from that."
+                : " stay as they are. A command changed them too, or you did, and the chat’s own edits can’t be told from that."))
         }
         if !stayed.isEmpty { problems.insert(ChatUndo.list(stayed) + (stayed.count == 1 ? " has changed since and stays as it is." : " have changed since and stay as they are."), at: 0) }
         return problems

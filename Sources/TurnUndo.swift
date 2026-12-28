@@ -436,6 +436,9 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var undone: Undone?
     /// It changed nothing: it is kept only to be known as one that had pictures.
     var rested: Bool { before.isEmpty && missing == nil }
+    /// Another chat worked in the folder meanwhile, or the person had it while the app was closed: what the harness didn't say is left
+    /// as it is until the person says otherwise, by Undo and by Review.
+    var shared: Bool { !others.isEmpty || cut == true }
     /// The files the harness was told of as undone, while it takes them for that; and those of them that were redone,
     /// which it has not been told of yet.
     var told: [String]?
@@ -490,12 +493,12 @@ struct UndoPlan: Equatable, Identifiable, Sendable {
     }
     var repositories: [String] { aside.filter { $0.why == .repository }.map(\.shown) }
     /// Whether it is not sure whose changes all of these are, or the person has to know of something first.
-    var asks: Bool { files.contains { $0.group != .said } || turn.committed || !turn.others.isEmpty || turn.cut == true || !repositories.isEmpty }
+    var asks: Bool { files.contains { $0.group != .said } || turn.committed || turn.shared || !repositories.isEmpty }
     /// What is ticked at first: all that can go back, but for what another chat may have changed, or the person while the
     /// app was closed. One that hangs
     /// together with another goes with it or not at all.
     var ticked: Set<UndoPath> {
-        let sure = Set(files.filter { $0.group == .said || $0.group == .unsaid && turn.others.isEmpty && turn.cut != true }.map(\.path))
+        let sure = Set(files.filter { $0.group == .said || $0.group == .unsaid && !turn.shared }.map(\.path))
         return Set(files.filter { sure.contains($0.path) && $0.tied.allSatisfy(sure.contains) }.map(\.path))
     }
 }
@@ -1341,7 +1344,11 @@ actor TurnUndo {
                 guard let turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
                 let before = try scene(turn.before), after = try scene(turn.after)
                 var texts = UndoTexts(folds: try folds())
-                let places = Dictionary(paths.map { ($0, local($0).map(texts.key)) }) { $1 }, wanted = Set(places.values.joined())
+                // What is in a repository inside, that one's pictures have.
+                var inside: [UndoPath: [String]] = [:]
+                for path in paths { if let via = local(path).first.flatMap({ Self.via($0, turn) }) { inside[via, default: []].append(path) } }
+                let deeper = Set(inside.values.joined())
+                let places = Dictionary(paths.filter { !deeper.contains($0) }.map { ($0, local($0).map(texts.key)) }) { $1 }, wanted = Set(places.values.joined())
                 func states(_ scene: UndoScene) -> [UndoPath: UndoState] {
                     var states: [UndoPath: UndoState] = [:]
                     for (path, state) in scene.files { let key = texts.key(path); if wanted.contains(key) { states[key] = state } }
@@ -1362,6 +1369,13 @@ actor TurnUndo {
                     // No edit changes what a file may be used for: somebody else did.
                     guard let new = new[name] else { continue }
                     if let old = old[name] { if old.kind != new.kind || old.perms != new.perms { texts.after[name] = .other } } else if new.kind != .file { texts.after[name] = .other }
+                }
+                for (via, some) in inside {
+                    let whole = Dictionary(some.map { ($0, $0.hasPrefix("/") ? $0 : folder + "/" + $0) }) { $1 }
+                    guard let part = try? child(via).assumeIsolated({ $0.texts(id, Array(Set(whole.values))) }).get() else { continue }
+                    for (path, full) in whole { texts.names[path] = part.names[full].map { texts.key($0.inside(via)) } }
+                    for (path, side) in part.before { texts.before[texts.key(path.inside(via))] = side }
+                    for (path, side) in part.after { texts.after[texts.key(path.inside(via))] = side }
                 }
                 return texts
             })

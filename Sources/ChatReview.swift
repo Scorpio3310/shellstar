@@ -507,7 +507,7 @@ struct ChatReviewSheet: View {
                 Spacer()
                 if working { ProgressView().controlSize(.small).accessibilityLabel("Putting files back") }
                 if inside.count > 1 {
-                    Button("Revert All…") { asking = .all }.disabled(working || inside.allSatisfy { $0.stays != nil })
+                    Button("Revert All…") { ask(.all) }.disabled(working || Self.going(inside, conversation.allChanges.owners).isEmpty)
                 }
                 if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
                     GitCommitButton(desk: state.git, chat: state.gitChat(chat), leave: { dismiss() })
@@ -572,6 +572,7 @@ struct ChatReviewSheet: View {
         }
         .task(id: conversation.undo.carded) {
             await conversation.undo.read()
+            await conversation.undo.judge(conversation.turns)
             await conversation.undo.pass(conversation.allChanges.files.map(\.file))
         }
         .environment(\.chatLinks, ChatLinks(folder: conversation.folder, editor: state.editor))
@@ -621,11 +622,26 @@ struct ChatReviewSheet: View {
         let measures = ChatDiffBox.Measures(ChatType.standard.code)
         return LongRows(items: files, id: \.path, guess: { file in
             guard !folded.contains(file.path) else { return 49 }
-            return 49 + (Self.words(file) == nil ? 0 : 30) + file.hunks.reduce(0) { $0 + 43 + measures.height($1.lines.count) } + ChatNotedLines.guess(conversation, file)
+            return 49 + (Self.words(file) == nil ? 0 : 30) + (doubt(file, in: place) == nil ? 0 : 30) + file.hunks.reduce(0) { $0 + 43 + measures.height($1.lines.count) } + ChatNotedLines.guess(conversation, file)
         }) { file in fileCard(file, in: place).padding(.bottom, 12) }
     }
     /// What a file's card says in place of its lines.
     private static func words(_ file: DiffModel) -> String? { file.words }
+    /// That its changes may be somebody else's, over parts that go back without a question, and where Revert All leaves it.
+    private func doubt(_ file: DiffModel, in place: ChangedPlace) -> String? {
+        guard place.kind == .project || place.kind == .repository, file.stays == nil, let owner = conversation.allChanges.owners[file.path], owner.kind != .chat,
+              owner.stays || file.parts && !file.hunks.isEmpty else { return nil }
+        return owner.words(file)
+    }
+    /// What Revert All takes back.
+    static func going(_ files: [DiffModel], _ owners: [String: ChatOwner]) -> [DiffModel] { files.filter { $0.stays == nil && owners[$0.path]?.stays != true } }
+    /// The question says whose work the files may be: that is looked up first.
+    private func ask(_ what: Asking) {
+        Task {
+            await conversation.undo.judge(conversation.turns)
+            asking = what
+        }
+    }
     private static let many = 100
     /// How far a file's head has gone down its card to stay in view: at the top of the sheet while any of the card is there.
     nonisolated private static func kept(_ head: GeometryProxy) -> CGFloat {
@@ -666,7 +682,7 @@ struct ChatReviewSheet: View {
                 }
                 // What a repository inside has without lines to show isn't put back from here, and has no button for it.
                 if !outside, file.stays != DiffModel.innerStays {
-                    Button("Revert File…") { asking = .file(file) }
+                    Button("Revert File…") { ask(.file(file)) }
                         .controlSize(.small)
                         .disabled(working || file.stays != nil)
                         .help(file.stays ?? "Put this file back as it was before the chat changed it")
@@ -679,6 +695,9 @@ struct ChatReviewSheet: View {
             if open {
                 if let words = Self.words(file) {
                     Text(words).font(.callout).foregroundStyle(ChatInk.secondary).padding(.horizontal, 12).padding(.vertical, 7)
+                }
+                if let words = doubt(file, in: place) {
+                    Text(words).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.vertical, 7)
                 }
                 ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
                     if index > 0 { Divider() }
@@ -747,16 +766,30 @@ struct ChatReviewSheet: View {
         case .all: conversation.standingParted.inside
         case .file(let file): [file]
         }
-        return [words(asked), Self.others(conversation.others(files))].compactMap(\.self).joined(separator: " ")
+        return [Self.words(asked, conversation), Self.others(conversation.others(files))].compactMap(\.self).joined(separator: " ")
     }
-    private func words(_ asked: Asking) -> String {
+    static func words(_ asked: Asking, _ conversation: ChatSessionController) -> String {
+        let owners = conversation.allChanges.owners
         switch asked {
         case .all:
-            let (inside, outside) = conversation.standingParted, stay = inside.filter { $0.stays != nil }
-            return [inside.count == stay.count ? nil : "Every file goes back as it was before the chat changed it, and files the chat made go to the Trash.",
+            let (inside, outside) = conversation.standingParted, stay = inside.filter { $0.stays != nil }, go = going(inside, owners)
+            func named(_ files: [DiffModel], _ one: String, _ more: String) -> String? {
+                files.isEmpty ? nil : ChatUndo.list(files.map { ChatRevert.relative($0.path, folder: conversation.folder) }) + (files.count == 1 ? one : more)
+            }
+            return [go.isEmpty ? nil : "Every file goes back as it was before the chat changed it, and files the chat made go to the Trash.",
+                    named(go.filter { owners[$0.path]?.kind == .unsaid }, " goes back too and may be your work: a command changed it, or you did while a turn ran.",
+                          " go back too and may be your work: a command changed them, or you did while a turn ran."),
+                    named(go.filter { owners[$0.path]?.kind == .both }, " loses only the chat’s own edits, as a command changed it too, or you did.", " lose only the chat’s own edits, as a command changed them too, or you did."),
+                    named(inside.filter { $0.stays == nil && owners[$0.path]?.stays == true }, " stays, as it may be your work or another chat’s. Revert File takes it back.",
+                          " stay, as they may be your work or another chat’s. Revert File takes each of them back."),
                     stay.isEmpty ? nil : ChatUndo.list(stay.map { ChatRevert.relative($0.path, folder: conversation.folder) }) + (stay.count == 1 ? " can’t be put back and stays as it is." : " can’t be put back and stay as they are."),
                     outside.isEmpty ? nil : "Files outside the project stay as they are."].compactMap(\.self).joined(separator: " ")
         case .file(let file):
+            if let owner = owners[file.path], owner.kind != .chat {
+                let who = owner.words(file)
+                if owner.kind == .both { return who + " Only the chat’s own edits go back, and the rest stays." }
+                return who + (file.created ? " It goes to the Trash." : file.deleted ? " It comes back as it was." : " All of it goes back as it was before.")
+            }
             if file.created { return "The chat made this file. It goes to the Trash." }
             let moved = file.oldPath.map { "The chat moved this file. It goes back to \(ChatRevert.relative($0, folder: conversation.folder))." }
             if let moved, file.hunks.isEmpty { return moved }
@@ -783,7 +816,8 @@ struct ChatReviewSheet: View {
 
     private func revert(_ asked: Asking) {
         let files: [DiffModel] = switch asked {
-        case .all: conversation.standingParted.inside
+        // What can't go back is named after it, and what may be somebody else's was in the question.
+        case .all: conversation.standingParted.inside.filter { conversation.allChanges.owners[$0.path]?.stays != true }
         case .file(let file): [file]
         }
         keep()

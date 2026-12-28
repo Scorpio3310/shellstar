@@ -79,6 +79,8 @@ final class ChatUndo {
     /// The same of what it changed in repositories inside the project.
     var inners: [UUID: [UndoInner]] = [:] { didSet { stamp += 1 } }
     var lines: [UUID: [UndoPath: ChatReadLines]] = [:] { didSet { stamp += 1 } }
+    /// And the files that are at a turn's end just as the harness's edits leave them (`UndoEdits`), once Review asked.
+    private(set) var sure: [UUID: ChatSure] = [:] { didSet { stamp += 1 } }
     /// The message whose turn has not ended, since when, when it had gone, and whether its turn has begun.
     @ObservationIgnored private var going: (ticket: UndoTicket, turn: UndoTurn, sent: Date?, began: Bool)?
     /// The messages that wait for that one to go, so that none overtakes it.
@@ -563,7 +565,7 @@ final class ChatUndo {
     private func put(_ turn: UndoTurn, as id: String? = nil) {
         if let index = kept.firstIndex(where: { $0.id == turn.id }) {
             // Its last picture was taken again: what was read of it is of the one before.
-            if kept[index].after != turn.after { (names[turn.id], inners[turn.id], lines[turn.id]) = (nil, nil, nil) }
+            if kept[index].after != turn.after { (names[turn.id], inners[turn.id], lines[turn.id], sure[turn.id]) = (nil, nil, nil, nil) }
             kept[index] = turn
         } else {
             kept.append(turn)
@@ -590,6 +592,8 @@ final class ChatUndo {
     /// kept ones are found among them again.
     func arrange(_ turns: [ChatTurn]) {
         shown = turns
+        // The harness may say less of its edits than it did.
+        if !sure.isEmpty { sure = [:] }
         commanded = Dictionary(turns.filter { !$0.open && Self.ran($0) }.map { ($0.id, ($0.began, $0.ended)) }) { $1 }
         // The ones that changed nothing too: else the pictures of a turn before them with the same words were taken for theirs.
         let none = Set(bare.map(\.id)), places = Self.places((kept + lost + calm + bare).sorted { $0.ended < $1.ended }, among: turns)
@@ -774,15 +778,32 @@ final class ChatUndo {
             case .failure(let reason): refused[id] = reason.words
             case .success(var plan):
                 if !plan.files(.said).isEmpty {
-                    // What can't be looked at is not sure.
-                    let texts = (try? await store.texts(turn.id, said).get()) ?? UndoTexts()
-                    plan.doubt(but: await Self.explained(edits, texts), folds: texts.folds)
+                    let sure = await certain(turn.id, edits, said)
+                    plan.doubt(but: sure.files, folds: sure.folds)
                 }
                 if plan.files.isEmpty { refused[id] = Self.nothing } else if plan.asks { asking = ChatUndoAsk(id: id, said: said, plan: plan) } else { await make(id, said, plan.ticked) }
             }
         }
     }
     static let nothing = "Its files are as they were before it already."
+    /// The files that are at the turn's end just as the harness's edits leave them. In the others somebody else wrote too, a command or
+    /// the person. What can't be looked at is not sure.
+    private func certain(_ turn: UUID, _ edits: [DiffModel], _ said: [String]) async -> ChatSure {
+        guard !said.isEmpty else { return ChatSure() }
+        let texts = (try? await store.texts(turn, said).get()) ?? UndoTexts()
+        return ChatSure(files: await Self.explained(edits, texts), folds: texts.folds)
+    }
+    /// Looks through the edits of every turn that has pictures, before Review takes anything back.
+    func judge(_ turns: [ChatTurn]) async {
+        var found: [UUID: ChatSure] = [:]
+        for turn in turns {
+            guard let kept = self.turns[turn.id], sure[kept.id] == nil else { continue }
+            let edits = Self.edits(turn), one = await certain(kept.id, edits, Array(Set(edits.flatMap { [$0.path, $0.oldPath].compactMap(\.self) })))
+            // Its last picture may have been taken again meanwhile.
+            if self.turns[turn.id]?.after == kept.after { found[kept.id] = one }
+        }
+        if !found.isEmpty { sure.merge(found) { $1 } }
+    }
     /// Goes through the edits beside the window's work.
     @concurrent nonisolated private static func explained(_ edits: [DiffModel], _ texts: UndoTexts) async -> Set<UndoPath> {
         UndoEdits.explained(edits, texts)

@@ -1143,7 +1143,24 @@ extension Tests {
                 note(request)
                 return .reply(request.arguments.ref == "Emial" ? .failure(request.id, .noElement, "Nothing on the page is called Emial.") : .success(request.id, "did \(request.command.rawValue)"))
             }
-            place += 10
+            // An agent beside this one waits for something. That holds up no new turn of this one's.
+            place += 100
+            app.respond { request in
+                note(request)
+                if request.command == .text { return .later(3, .success(request.id, "did text")) }
+                return .reply(request.arguments.ref == "t1:e1" ? .failure(request.id, .noElement, "Nothing on the page is called Emial.") : .success(request.id, "did \(request.command.rawValue)"))
+            }
+            try await Task.sleep(for: .milliseconds(160))
+            session.send(#"{"jsonrpc":"2.0","id":\#(place + 50),"method":"tools/call","params":{"name":"browser_text","arguments":{"tab":"t9"}}}"#)
+            _ = await until { took.get().last == "text" }
+            ran = await serial(place + 51, [("browser_fill", #"{"ref":"t1:e1","text":"a"}"#), ("browser_fill", #"{"ref":"t1:e2","text":"a"}"#)], pause: .milliseconds(200))
+            check(ran.steps.suffix(2) == ["t1:e1", "t1:e2"] && session.answer("\(place + 50)") == nil, "A new turn's step is done while another agent's call is still on its way: \(ran.steps) \(ran.answers)")
+            _ = await until { session.answer("\(place + 50)") != nil }
+            app.respond { request in
+                note(request)
+                return .reply(request.arguments.ref == "Emial" ? .failure(request.id, .noElement, "Nothing on the page is called Emial.") : .success(request.id, "did \(request.command.rawValue)"))
+            }
+            place += 100
             let elsewhere = [("browser_click", #"{"ref":"t2:e4"}"#), ("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"t2:e5"}"#)]
             try await Task.sleep(for: .milliseconds(160))
             ran = await serial(place, elsewhere)

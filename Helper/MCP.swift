@@ -421,7 +421,8 @@ final class CallOrder: @unchecked Sendable {
     /// A call came, a question about the browser itself too.
     func arrive() {
         condition.withLock {
-            if unanswered == 0, let answered, ProcessInfo.processInfo.systemUptime - answered > Self.turn { broken = [] }
+            // Other calls may be on their way still: those of an agent that works beside this one, which share the server.
+            if let answered, ProcessInfo.processInfo.systemUptime - answered > Self.turn { broken = [] }
             unanswered += 1
         }
     }

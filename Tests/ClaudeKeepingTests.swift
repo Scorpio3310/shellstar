@@ -105,7 +105,7 @@ extension Tests {
         // The clocks go forward on 28 March 2027 at two in the morning, and back on 31 October.
         check(line(Mac.at(2027, 3, 29, 0, 30), Mac.at(2027, 3, 27, 23, 30)) == "\(begin) in 2 days." && line(Mac.at(2027, 11, 1, 0, 10), Mac.at(2027, 10, 31, 0, 10)) == "\(begin) tomorrow.", "Over a change of the clocks the days are the calendar's")
         let long = line(Mac.at(2026, 12, 30), title: String(repeating: "abcdefghi ", count: 20))
-        check(long == "Claude Code deletes “abcdefghi abcdefghi abcdefghi abcdefghi…” in 2 days.", "A long title is cut after 40 characters: \(long)")
+        check(long == "Claude Code deletes “" + Array(repeating: "abcdefghi", count: 20).joined(separator: " ") + "” in 2 days.", "A long title is whole in the sentence; the row cuts it: \(long)")
         check(line(Mac.at(2026, 12, 30), title: "**Bold**\n[a](b)\u{2028}now") == "Claude Code deletes “**Bold** [a](b) now” in 2 days.", "Marks in a title stay marks, and it is one line")
 
         func count(_ goes: Date, _ more: [(Date, String)] = [], title: String = "Fix the login loop") -> String { ClaudeKeeping.count(going(title, goes, more: more), now: Mac.now, calendar: Mac.calendar) }
@@ -704,15 +704,59 @@ extension Tests {
         check(state.notice == ClaudeKeeping.kept, "Words that no line has to follow stay until the next step, as all others do")
         state.notice = ""
 
-        // Narrow: nothing is cut, and the button goes under the words.
-        let long = String(repeating: "Move the cart to signals ", count: 4)
-        for width in [420, 360] as [CGFloat] {
-            let going = ClaudeKeeping.Going(title: long, place: .init(folder: "/s", name: "a-project-with-a-long-name"), file: URL(fileURLWithPath: "/none"), all: [.init(time: KeepingMac.now.addingTimeInterval(-26 * 86400), folder: "/s")])
-            let narrow = KeepingWindow(KeepChatsLine(going: going, folder: "", now: KeepingMac.now, calendar: KeepingMac.calendar) {}.font(.system(size: ProjectLineType.size)).frame(width: width), CGSize(width: width, height: 200))
-            let words = narrow.elements.first { $0.text.hasPrefix("Claude Code") }?.frame ?? .zero, button = narrow.button("Keep Chats…")?.frame ?? .zero
-            check(words.width <= width && words.height > 25 && button.maxY <= words.minY && button.width > 60, "At \(Int(width)) points the words wrap and the button stands under them: \(words) \(button)")
+        // One row, at the window's first width and at its least, whatever the names: what is under it stands still.
+        state.keeper.source.looks = false
+        let long = String(repeating: "Move the cart to signals ", count: 6), far = "a-project-with-a-long-name", other = "another-one-with-a-longer-name-still"
+        func going(_ title: String, _ days: Double, in place: ClaudeKeeping.Place, more: Int = 0, by: [ClaudeKeeping.Place] = []) -> ClaudeKeeping.Going {
+            let all = (0 ... more).map { _ in ClaudeKeeping.Going.One(time: KeepingMac.now.addingTimeInterval(-days * 86400), folder: place.folder) }
+            return .init(title: title, place: place, file: URL(fileURLWithPath: "/none"), all: all, limit: by.isEmpty ? .init() : .init(days: 14, by: by))
+        }
+        let here = ClaudeKeeping.Place(folder: page.path("shop"), name: "shop"), there = ClaudeKeeping.Place(folder: "/far", name: far), third = ClaudeKeeping.Place(folder: "/third", name: other)
+        let lines = [going("Round the cart per line", 15, in: here, by: [here]), going(long, 26, in: here), going(long, 15, in: here, by: [here]), going(long, 15, in: there, by: [here]), going(long, 15, in: there, by: [third]),
+                     going(long, 10, in: there, by: [here]), going(long, 10, in: there, by: [third]), going(long, 15, in: there, by: [there, third]), going(long, 10, in: there, by: [there, third]), going(long, 15, in: there, more: 11, by: [there, third])]
+        for size in [LauncherLayout.standard, LauncherLayout.minimum] {
+            let width = size.width, narrow = KeepingWindow(ProjectDetail(state: state), CGSize(width: width - SidebarRoom.sidebar.ideal, height: size.height - 52))
+            func stands() async -> CGFloat? {
+                var found: CGFloat?
+                _ = await soon {
+                    if state.chats.isEmpty { state.chats = sample }
+                    found = narrow.elements.first { $0.text.contains(sample[0].title) }?.frame.minY
+                    return found != nil
+                }
+                return found
+            }
+            state.keeper.say(.standard, nil, now: KeepingMac.now)
+            _ = await soon { !narrow.elements.contains { $0.text.hasPrefix("Claude Code deletes") } }
+            let without = await stands()
+            check(without != nil, "At \(Int(width)) points the page has its chats")
+            for going in lines {
+                state.keeper.say(.standard, going, now: KeepingMac.now)
+                let whole = ClaudeKeeping.line(going, shown: here.folder, now: KeepingMac.now, calendar: state.keeper.source.calendar)
+                check(await soon { narrow.has(whole) }, "At \(Int(width)) points VoiceOver has the line whole: \(whole.count) letters")
+                let words = narrow.elements.first { $0.text == whole }?.frame ?? .zero, button = narrow.button("Keep Chats…")?.frame ?? .zero, edge = narrow.window.frame
+                check(words.height > 10 && words.height < 20 && abs(words.midY - button.midY) < 2 && words.maxX < button.minX && button.width > 60 && words.minX >= edge.minX + ChatColumn.margin && button.maxX <= edge.maxX - ChatColumn.margin,
+                      "and it is one row with its button, inside the page: \(words) \(button)")
+                let with = await stands()
+                check(with == without, "and the chats under it stand where they stood without it: \(with ?? -1) and \(without ?? -2)")
+            }
+            state.keeper.say(.standard, nil, now: KeepingMac.now)
+            check(await soon { narrow.button("Keep Chats…") == nil }, "The line goes")
+            let gone = await stands()
+            check(gone == without, "and the chats stay again: \(gone ?? -1)")
+            state.notice = ClaudeKeeping.keptButTheirs
+            _ = await soon { narrow.has(ClaudeKeeping.keptButTheirs) }
+            let said = await stands()
+            check(said == without, "Nor do the words of success move them: \(said ?? -1)")
+            state.notice = ""
             narrow.end()
         }
+        // What is cut, and in which order: the chat's name, then the projects', then the end of the sentence. Never a word before it.
+        let pieces: [(width: CGFloat, turn: Int)] = [(127, 0), (220, 1), (23, 0), (150, 2), (133, 0), (180, 2), (90, 3)]
+        func cut(_ room: CGFloat?) -> [CGFloat] { KeepChatsWords.widths(pieces, room) }
+        check(cut(nil) == pieces.map(\.width) && cut(923) == cut(nil) && KeepChatsWords.widths([(127, 0), (700, 1), (67, 3)], nil) == [127, 240, 67], "With room nothing is cut, but a name of more than 240 points")
+        check(cut(900) == [127, 197, 23, 150, 133, 180, 90] && cut(767) == [127, 64, 23, 150, 133, 180, 90], "The chat's name gives way first: \(cut(900))")
+        check(cut(700) == [127, 64, 23, 150, 133, 113, 90] && cut(549) == [127, 64, 23, 56, 133, 56, 90] && cut(481) == [127, 36, 23, 36, 133, 36, 90], "then the projects', the longer first, and once more both: \(cut(700)) \(cut(549)) \(cut(481))")
+        check(cut(451) == [127, 36, 23, 36, 133, 36, 60] && cut(421) == [127, 26, 23, 26, 133, 26, 60] && KeepChatsWords.widths([(127, 0), (20, 1), (201, 3)], 330) == [127, 20, 183], "and last the end; a name that is short already stays: \(cut(451)) \(cut(421))")
     }
 
     private static func keepingSheet(_ root: URL) async throws {
@@ -869,6 +913,13 @@ extension Tests {
             line(going(6)); line(going(1)); line(going(0.2)); line(going(-3)); line(going(-3, more: 11)); line(going(1), shown: "")
         }
         try draw("lines", width: 560, lines.padding(18).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        let third = ClaudeKeeping.Place(folder: "/s/three", name: "another-one-with-a-longer-name-still")
+        var both = going(-3, String(repeating: "Move the cart to signals ", count: 3))
+        both.limit = .init(days: 14, by: [third])
+        for (name, width) in [("835", 545), ("least", 488)] as [(String, CGFloat)] {
+            let rows = VStack(spacing: 16) { line(going(-3, "Round the cart per line")); line(going(4, String(repeating: "Move the cart to signals ", count: 3))); line(both, shown: ""); line(going(1)) }
+            try draw("line-" + name, width: width + 48, rows.padding(.horizontal, 14).padding(.vertical, 18).background(ChatColumn.page))
+        }
         try draw("line-narrow", width: 340, line(going(4, String(repeating: "Move the cart to signals ", count: 3)), shown: "").padding(18).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
         func sheet(_ written: ClaudeKeeping.Written? = nil, own: String? = nil) -> some View {
             KeepChatsSheet(state: state, written: written, size: 1_200_000_000, own: own).background(Color(nsColor: .windowBackgroundColor))

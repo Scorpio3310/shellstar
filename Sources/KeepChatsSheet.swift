@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The line on a project's page: the chat that Claude Code deletes first, of all projects, and the way to keep them. It stays until
-/// it is answered in the sheet, where the facts are.
+/// it is answered in the sheet, where the facts are. One row, however narrow the page is, so that what stands under it never moves.
 struct KeepChatsLine: View {
     let going: ClaudeKeeping.Going
     let folder: String
@@ -11,11 +11,74 @@ struct KeepChatsLine: View {
     let keep: () -> Void
 
     var body: some View {
-        ProjectLine {
-            Text(verbatim: ClaudeKeeping.line(going, shown: folder, now: now, calendar: calendar))
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).help(ClaudeKeeping.help(going.on(folder, now)))
+        let parts = ClaudeKeeping.parts(going, shown: folder, now: now, calendar: calendar), whole = ClaudeKeeping.text(parts)
+        HStack(spacing: 14) {
+            KeepChatsWords {
+                ForEach(Array(parts.enumerated()), id: \.offset) { at, part in
+                    switch part {
+                    // The whole sentence, with the whole names, is behind each name: that is what gets cut.
+                    case .chat(let name): Text(verbatim: name).truncationMode(.middle).help(whole).layoutValue(key: KeepChatsWords.Turn.self, value: 1)
+                    case .project(let name): Text(verbatim: name).truncationMode(.middle).help(whole).layoutValue(key: KeepChatsWords.Turn.self, value: 2)
+                    case .words(let words): Text(verbatim: words).truncationMode(.tail).layoutValue(key: KeepChatsWords.Turn.self, value: at == parts.count - 1 ? 3 : 0)
+                    }
+                }
+                .lineLimit(1)
+            }
+            .accessibilityElement(children: .ignore).accessibilityAddTraits(.isStaticText).accessibilityLabel(Text(verbatim: whole))
+            .help(ClaudeKeeping.help(going.on(folder, now)))
             Button("Keep Chats…", action: keep).buttonStyle(.plain).foregroundStyle(Color.primary).fixedSize()
                 .help("Shows the line it would add to Claude Code's settings")
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// A sentence in one row. Where the room is too small, its pieces are cut in turn: the chat's name in its middle, then the projects',
+/// the longest first, each to a rest that can still be read, and only then the end of the sentence.
+struct KeepChatsWords: Layout {
+    /// When a piece is cut: never (0), or first, second and last (1 to 3).
+    struct Turn: LayoutValueKey { static let defaultValue = 0 }
+    /// How wide a chat's name is at most, also with more room.
+    static let most: CGFloat = 240
+    /// Which pieces give way after which, and to what width: about "Move…als", then "M…ls". The last is for three long names in the
+    /// narrowest window.
+    static let steps: [(turn: Int, least: CGFloat)] = [(1, 64), (2, 56), (1, 36), (2, 36), (3, 60), (1, 26), (2, 26), (3, 26)]
+
+    /// How wide each piece is. `room`: nil for as much as it takes.
+    static func widths(_ pieces: [(width: CGFloat, turn: Int)], _ room: CGFloat?) -> [CGFloat] {
+        var widths = pieces.map { $0.turn == 1 ? min($0.width, most) : $0.width }
+        guard let room else { return widths }
+        for step in steps {
+            for index in pieces.indices.filter({ pieces[$0].turn == step.turn }).sorted(by: { widths[$0] > widths[$1] }) {
+                let over = widths.reduce(0, +) - room
+                guard over > 0 else { return widths }
+                widths[index] -= min(over, max(0, widths[index] - step.least))
+            }
+        }
+        return widths
+    }
+    /// What each piece is offered, nil where it is whole, and how wide it is then: a name that was cut takes less than it was offered,
+    /// and the words after it close up.
+    private func pieces(_ views: Subviews, _ room: CGFloat?) -> [(offered: ProposedViewSize, size: CGSize)] {
+        let whole = views.map { $0.sizeThatFits(.unspecified) }
+        // Half a point more than there is: what was measured is rounded, and nothing is cut for that.
+        return zip(views, zip(whole, Self.widths(zip(views, whole).map { ($1.width, $0[Turn.self]) }, room.map { $0 + 0.5 }))).map { view, both in
+            let (whole, width) = both
+            guard width < whole.width else { return (.unspecified, whole) }
+            let offered = ProposedViewSize(width: width, height: whole.height)
+            return (offered, CGSize(width: min(width, view.sizeThatFits(offered).width), height: whole.height))
+        }
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let pieces = pieces(subviews, proposal.width)
+        return CGSize(width: pieces.map(\.size.width).reduce(0, +), height: pieces.map(\.size.height).max() ?? 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        // By the room it was offered, not by what it took of it: that would cut once more.
+        for (view, piece) in zip(subviews, pieces(subviews, proposal.width ?? bounds.width)) {
+            view.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: piece.offered)
+            x += piece.size.width
         }
     }
 }

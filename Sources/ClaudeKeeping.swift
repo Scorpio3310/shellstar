@@ -444,34 +444,51 @@ extension ClaudeKeeping {
         calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
     }
     private static func quoted(_ title: String) -> String {
-        let line = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let line = tidy(title)
         return "“" + (line.count > 40 ? line.prefix(40).trimmingCharacters(in: .whitespaces) + "…" : line) + "”"
+    }
+    private static func tidy(_ title: String) -> String { title.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
+    /// A piece of the line on a project's page: words, or a name that can be cut where the row is too short for it.
+    enum Part: Equatable {
+        case words(String), chat(String), project(String)
+        var text: String { switch self { case .words(let text), .chat(let text), .project(let text): text } }
+    }
+    static func text(_ parts: [Part]) -> String { parts.map(\.text).joined() }
+    /// Words that follow words are one piece.
+    private static func joined(_ parts: [Part]) -> [Part] {
+        parts.reduce(into: []) { all, part in
+            if case .words(let more) = part, case .words(let before)? = all.last { all[all.count - 1] = .words(before + more) } else { all.append(part) }
+        }
     }
     private static func number(_ count: Int, _ word: String) -> String { "\(count) \(word)\(count == 1 ? "" : "s")" }
 
     /// Where Claude Code has to run for it: nothing where it is anywhere. `said`: the project that the words have just named.
-    private static func place(_ limit: Limit, shown: String = "", said: String = "") -> String {
-        guard let first = limit.by.first else { return "" }
-        if limit.by.count > 1 { return " in one of \(limit.by.count) projects" }
-        return first.folder == shown ? " in this project" : first.folder == said ? " there" : " in \(first.name)"
+    private static func place(_ limit: Limit, shown: String = "", said: String = "") -> [Part] {
+        guard let first = limit.by.first else { return [] }
+        if limit.by.count > 1 { return [.words(" in one of \(limit.by.count) projects")] }
+        return first.folder == shown ? [.words(" in this project")] : first.folder == said ? [.words(" there")] : [.words(" in "), .project(first.name)]
     }
     /// Whose settings have the number, where they take a chat of another project's.
-    private static func source(_ limit: Limit, of chats: [Going.One], shown: String = "") -> String {
-        guard let first = limit.by.first else { return "" }
-        if limit.by.count > 1 { return ", by the settings of \(limit.by.count) projects" }
-        if chats.allSatisfy({ $0.folder == first.folder }) { return "" }
-        return first.folder == shown ? ", by this project's settings" : ", by \(first.name)\(first.name.hasSuffix("s") ? "'" : "'s") settings"
+    private static func source(_ limit: Limit, of chats: [Going.One], shown: String = "") -> [Part] {
+        guard let first = limit.by.first else { return [] }
+        if limit.by.count > 1 { return [.words(", by the settings of \(limit.by.count) projects")] }
+        if chats.allSatisfy({ $0.folder == first.folder }) { return [] }
+        return first.folder == shown ? [.words(", by this project's settings")] : [.words(", by "), .project(first.name), .words("\(first.name.hasSuffix("s") ? "'" : "'s") settings")]
     }
 
-    /// The line on a project's page: the chat that goes first, of all projects, and when. `shown` is the page's folder.
-    static func line(_ going: Going, shown: String, now: Date, calendar: Calendar = .current) -> String {
+    /// The line on a project's page: the chat that goes first, of all projects, and when. `shown` is the page's folder. In its pieces,
+    /// with every name whole: the row cuts them where it has to (`KeepChatsWords`).
+    static func parts(_ going: Going, shown: String, now: Date, calendar: Calendar = .current) -> [Part] {
         let going = going.on(shown, now), past = going.past(now).count
-        if past > 1 { return "Claude Code deletes \(past) chats the next time it runs\(place(going.limit, shown: shown))." }
-        let what = "Claude Code deletes \(quoted(going.title))" + (going.place.folder == shown ? "" : " in \(going.place.name)")
-        if past == 1 { return what + " the next time it runs\(place(going.limit, shown: shown, said: going.place.folder))." }
+        if past > 1 { return joined([.words("Claude Code deletes \(past) chats the next time it runs")] + place(going.limit, shown: shown) + [.words(".")]) }
+        let what: [Part] = [.words("Claude Code deletes “"), .chat(tidy(going.title)), .words("”")] + (going.place.folder == shown ? [] : [.words(" in "), .project(going.place.name)])
+        if past == 1 { return joined(what + [.words(" the next time it runs")] + place(going.limit, shown: shown, said: going.place.folder) + [.words(".")]) }
         let days = days(until: going.goes, from: now, calendar)
-        return what + (days < 1 ? " today" : days == 1 ? " tomorrow" : " in \(days) days") + source(going.limit, of: [going.all[0]], shown: shown) + "."
+        return joined(what + [.words(days < 1 ? " today" : days == 1 ? " tomorrow" : " in \(days) days")] + source(going.limit, of: [going.all[0]], shown: shown) + [.words(".")])
     }
+    /// The same as one sentence, whole: what VoiceOver says and the tooltip has.
+    static func line(_ going: Going, shown: String, now: Date, calendar: Calendar = .current) -> String { text(parts(going, shown: shown, now: now, calendar: calendar)) }
     /// What the line goes by.
     static func help(_ going: Going) -> String {
         own(going.limit.by.map { ($0.name, going.limit.days) }, still: false) ?? "Claude Code deletes a chat \(standard) days after its last use, the next time it runs."
@@ -483,9 +500,9 @@ extension ClaudeKeeping {
         let projects = Set(all.map(\.folder)).count
         let who = all.count == 1 ? quoted(going.title) : "\(all.count) chats" + (projects > 1 ? " in \(projects) projects" : "")
         let verb = all.count == 1 ? " goes" : " go"
-        guard past.isEmpty else { return who + verb + " the next time \(it) runs\(place(going.limit))." }
+        guard past.isEmpty else { return who + verb + " the next time \(it) runs\(text(place(going.limit)))." }
         let date = going.goes.formatted(Date.FormatStyle(locale: english, calendar: calendar, timeZone: calendar.timeZone).day().month(.wide))
-        return who + verb + (all.count == 1 ? " on \(date)" : " in the next \(notice) days, the first on \(date)") + source(going.limit, of: all) + "."
+        return who + verb + (all.count == 1 ? " on \(date)" : " in the next \(notice) days, the first on \(date)") + text(source(going.limit, of: all)) + "."
     }
 
     /// What Claude Code does with its chats, as its settings are now: the row in Settings, and the empty list of Show All.

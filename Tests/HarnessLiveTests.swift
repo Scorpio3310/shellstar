@@ -520,6 +520,10 @@ extension Tests {
             await liveQuit(run)
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "outside" {
+            await liveOutside(run)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "words" {
             try await liveWords(run)
             try run.finish(shape: nil, compared: false)
@@ -1094,6 +1098,35 @@ extension Tests {
         let lines = calls.map { "\(ChatToolWords.verb($0)) \($0.title), \(ChatToolSummary.of($0)?.text ?? "nothing"), \($0.output.debugDescription)" }
         run.say("quit while it asked", asks && run.file("never.txt") == nil && calls.last.map { ![.failed, .done].contains($0.status) || $0.denied } != false,
                 "asked \(asks), \(history == nil ? "no records" : "\(history!.turns.count) turns, ended \(history!.turns.last?.stop.map { "\($0)" } ?? "open")"), its line: \(lines.isEmpty ? "none" : lines.joined(separator: " | "))")
+    }
+
+    /// What commands change in a folder beside the project: the chat lists it, asked first and not asked, and nothing that the person does there
+    /// between two steps. Codex says a short command only when it has written.
+    @MainActor private static func liveOutside(_ run: LiveRun) async {
+        let word = run.harness == "claude" ? "bash" : "cmd", beside = (run.project as NSString).deletingLastPathComponent + "/beside"
+        func write(_ name: String) { try? Data("mine\n".utf8).write(to: URL(fileURLWithPath: beside + "/" + name)) }
+        // Hermes Agent asks as it thinks fit.
+        for (mode, permission) in [("asked", ChatPermission.ask), ("not asked", .bypass)] where run.harness != "hermes" || permission == .ask {
+            try? fm.removeItem(atPath: beside)
+            try? fm.createDirectory(atPath: beside, withIntermediateDirectories: true)
+            for name in ["plan.txt", "old.txt", "mine-too.txt"] { write(name) }
+            try? await Task.sleep(for: .seconds(1.5))
+            let chat = run.chat(permission: permission)
+            /// Of the turns since: a harness may have one of its own beside.
+            func list(since turn: Int) -> String {
+                chat.turns.dropFirst(turn).flatMap { chat.outside.files(in: $0.id) }.map { "\($0.kind) \(($0.path as NSString).lastPathComponent)\($0.sure ? "" : "?")" }.joined(separator: ", ")
+            }
+            let first = await run.turn(chat, "[\(word) echo new > ../beside/new.txt; echo more >> ../beside/plan.txt; rm ../beside/old.txt] Do it")
+            _ = await run.until(.seconds(10)) { chat.outside.open == 0 }
+            let one = list(since: 0), turns = chat.turns.count
+            write("mine.txt"); write("mine-too.txt")
+            try? await Task.sleep(for: .seconds(1))
+            let second = await run.turn(chat, "[\(word) cd ../beside && perl -e 'open(F, q(>two.txt)) or die $!'] And this")
+            _ = await run.until(.seconds(10)) { chat.outside.open == 0 }
+            let two = list(since: turns)
+            run.say("outside, \(mode)", first.ended && second.ended && one == "new new.txt, deleted old.txt, changed plan.txt" && two == "new two.txt", "asked \(first.asked + second.asked), first: \(one); then: \(two)")
+            await run.end(chat)
+        }
     }
 
     /// A build that takes longer than Codex's model waits for it: it still runs when the turn has ended, says so, and then how

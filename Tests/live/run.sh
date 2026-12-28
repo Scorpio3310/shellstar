@@ -50,6 +50,8 @@
 # "midway", for each, writes messages while a turn runs: one that is read after the step under way, one taken back, one while the
 # model writes, and one that a step is stopped for, and has the conversation said again.
 #
+# "outside", for each, has commands change files in a folder beside the project, which the chat has to list, and the person others.
+#
 # "words", for claude, codex and qwen, answers a question with choices with a message from the composer.
 #
 # Only in a virtual machine: it runs what it downloads. It needs Node.js and build/SwiftTests (Tests/build-checks.sh), or
@@ -65,7 +67,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" speed"|*" shell"|*" midway"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell or midway, or agents for codex, vibe and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" outside"|*" speed"|*" shell"|*" midway"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell or midway, or agents for codex, vibe and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 # What is written while a turn runs is read before the next answer, which has to take a moment, as with a real model.
 [ "$steps" != midway ] || export SHELLSTAR_LIVE_THINKS=1200

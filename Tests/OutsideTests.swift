@@ -1,0 +1,427 @@
+import CoreServices
+import Foundation
+
+/// What a chat's commands change outside its project: what is asked after a command, and what is found. Real commands on real files,
+/// and macOS's own word on them. SHELLSTAR_TEST_ONLY=outside.
+extension Tests {
+    static func outsideChanges(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("outside")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        outsideAsked(root)
+        outsideLines()
+        try await outsideFound(root)
+        try await outsideLate(root)
+        try await outsideOthers(root)
+        #if !ALONE
+        try await outsideWired(root)
+        #endif
+    }
+
+    // MARK: What is asked
+
+    /// The one list of what the app looks at outside a project. A home folder made for it, with the project in its Sites.
+    @MainActor static func outsideAsked(_ root: URL) {
+        let home = TurnUndo.real(root.path) + "/home", project = home + "/Sites/shop"
+        for folder in ["Sites/shop/tools", "Sites/site/src", "Sites/lib", "notes", "Documents", "Library/Caches", ".config/tool", "Desktop"] {
+            try? fm.createDirectory(atPath: home + "/" + folder, withIntermediateDirectories: true)
+        }
+        func file(_ path: String, _ text: String) { fm.createFile(atPath: home + "/" + path, contents: Data(text.utf8)) }
+        file("Sites/shop/app.js", "1\n")
+        file("Sites/shop/tools/abs.py", "# \(home)/Sites/lib is only spoken of here\nOUT = \"\(home)/Sites/site/src/a.json\"\nurl = 'https://example.com/a/b'\nopen(OUT, 'w')\n")
+        file("Sites/shop/tools/up.py", "open('../site/src/b.txt', 'w'); open('~/notes/c.txt')\n")
+        file("Sites/shop/tools/deploy.sh", "#!/bin/sh\nROOT=$(cd \"$(dirname \"$0\")/..\" && pwd)\nOUT=\"$ROOT/../site/public\"\nmkdir -p \"$OUT\" && cp dist/* \"$OUT/\"\ncat ../lib/read.txt\n")
+        let rules = OutsideRules(project: project, home: home)
+        func asked(_ line: String, in folder: String? = nil) -> String {
+            let places = OutsidePlaces.of(line, in: folder.map { home + "/" + $0 }, rules)
+            func short(_ all: Set<String>) -> String { all.map { $0.hasPrefix(home + "/") ? "~" + $0.dropFirst(home.count) : $0 }.sorted().joined(separator: " ") }
+            return short(places.named) + (places.scripted.isEmpty ? "" : " | " + short(places.scripted)) + (places.leaves ? " &" : "")
+        }
+        // Left: the command, run in the project. Right: the places that macOS is asked about after it, with those that only a script leads to
+        // behind the line, and & where they are asked about once more at the turn's end. Nothing: nothing is asked.
+        let list: [(String, String)] = [
+            // It only reads, or stays in the project.
+            ("ls -la ../site", ""), ("cat ../lib/a.txt | grep x", ""), ("cd ../lib && git status && git log -3", ""), ("rg x ~/notes", ""), ("sed -n '1,5p' ../lib/a.txt", ""),
+            ("find ../lib -name '*.txt'", ""), ("npm test", ""), ("echo hi > out.txt", ""), ("cp ../lib/a.txt .", ""), ("diff ../lib/a.txt app.js 2>&1", ""), ("python3 -m pytest", ""),
+            // The files that it names.
+            ("cp app.js ../site/src/app.js", "~/Sites/site/src/app.js"), ("echo x >> ~/notes/n.txt", "~/notes/n.txt"), ("echo x >> ~/.zshrc", "~/.zshrc"),
+            ("sed -i '' 's/80/8080/' ../site/src/site.conf", "~/Sites/site/src/site.conf"), ("rm ../lib/a.txt ../lib/b.txt", "~/Sites/lib/a.txt ~/Sites/lib/b.txt"),
+            ("mv ../site/src/old.txt ../lib/", "~/Sites/lib ~/Sites/lib/old.txt ~/Sites/site/src/old.txt"), ("cat a b > ../site/both.txt", "~/Sites/site/both.txt"),
+            ("cat > ../site/x.md <<'EOF'\nrm ../lib/no.txt\nEOF", "~/Sites/site/x.md"), ("curl -so ../site/a.zip https://example.com/a.zip", "~/Sites/site/a.zip"), ("tool --out=../site/o.txt", "~/Sites/site/o.txt"),
+            // A folder that it names, or runs in.
+            ("rsync -a dist/ ../site/public/", "~/Sites/site/public"), ("cd ../lib && make", "~/Sites/lib"), ("git -C ../lib commit -qam x", "~/Sites/lib"), ("(cd ../lib && make) && npm test", "~/Sites/lib"), ("(cd ../lib && ls) && touch a.txt", ""),
+            ("cd ../lib && git status && touch new.txt", "~/Sites/lib/new.txt"), ("git clone https://example.com/r.git ../lib/r", "~/Sites/lib/r"), ("rm -rf ../lib/*.tmp", "~/Sites/lib"),
+            ("OUT=../site/dist; cp app.js \"$OUT/app.js\"", "~/Sites/site/dist/app.js"), ("bash -lc 'cd ../lib && make'", "~/Sites/lib"), ("for f in a b; do cp $f ../site/src/; done", "~/Sites/site/src"),
+            ("cd ../lib && npm run dev &", "~/Sites/lib &"), ("(sleep 1; echo x > ../lib/late.txt) &", "~/Sites/lib/late.txt &"),
+            // A wide place: only by the name of a file in it.
+            ("cp app.js ~/Desktop/", "~/Desktop/app.js"), ("cd ~ && touch a.txt", "~/a.txt"), ("cd .. && make", ""), ("rm -rf ~/Documents", ""), ("echo x > /tmp/made-up-out.txt", "/private/tmp/made-up-out.txt"),
+            ("find / -name x -delete", ""), ("find ~ -name x -delete", ""), ("cd /tmp && make", ""), ("mkdir -p ../new && touch ../new/a", "~/Sites/new ~/Sites/new/a"),
+            // A closed one: never.
+            ("rm -rf ~/Library/Caches/x", ""), ("echo x > ~/.config/tool/settings.json", ""), ("touch ~/.config", ""), ("sudo cp a /usr/local/bin/a", ""), ("cp a /Applications/A.app/Contents/x", ""), ("rm ../site/B.app/x", ""),
+            ("echo x > /etc/hosts", ""), ("defaults write com.example.a b c", ""),
+            // What the shell alone knows.
+            ("cp app.js $WHERE/app.js", ""), ("cd $WHERE && touch a", ""), ("cp app.js ../site/$NAME.js", "~/Sites/site"), ("scp a me@example.com:/srv/a", ""),
+            // A script that it runs, and a program's text in the command.
+            ("python3 tools/abs.py", " | ~/Sites/site/src/a.json"), ("python3 tools/up.py", " | ~/Sites/site/src/b.txt ~/notes/c.txt"),
+            ("sh tools/deploy.sh", " | ~/Sites/site/public"), ("cat tools/abs.py", ""), ("python3 - <<'EOF'\nopen('../lib/p.txt','w')\nEOF", " | ~/Sites/lib/p.txt"),
+            ("node -e \"require('fs').writeFileSync('../lib/n.txt','')\"", " | ~/Sites/lib/n.txt"), ("python3 ../lib/gone.py", ""),
+        ]
+        let wrong = list.compactMap { line, right -> String? in
+            let found = asked(line)
+            return found == right ? nil : "\n    \(line)\n      asked: \(found)\n      right: \(right)"
+        }
+        check(wrong.isEmpty, "What is asked: \(list.count) commands, each with the places that macOS is asked about after it" + wrong.joined())
+        check(asked("touch a.txt", in: "Sites/lib") == "~/Sites/lib/a.txt" && asked("make", in: "Sites/lib") == "~/Sites/lib" && asked("make", in: "Documents") == "",
+              "A command that the harness runs in another folder names that one, unless it is a wide one")
+        check(OutsideRules(project: project, home: home).guarded(home + "/Documents/a") && !OutsideRules(project: home + "/Documents/shop", home: home).guarded(home + "/Documents/a") && !rules.guarded(home + "/Sites/lib"),
+              "Where macOS asks the person first, nothing is looked at before a command has run")
+        check((0 ..< 200).map { "../lib/f\($0)" }.joined(separator: " ").split(separator: " ").count == 200 && OutsidePlaces.of("rm " + (0 ..< 200).map { "../lib/f\($0)" }.joined(separator: " "), rules).named.count == OutsidePlaces.most,
+              "No command has more than \(OutsidePlaces.most) places")
+    }
+    @MainActor static func outsideLines() {
+        func words(_ line: String) -> [[String]] { OutsideLine.parts(line, home: "/h").compactMap { if case .step(let step) = $0 { step.words } else { nil } } }
+        check(words("a 'b c' \"d $HOME\" e\\ f && g; h | i") == [["a", "b c", "d /h", "e f"], ["g"], ["h"], ["i"]], "A line is read as its steps and their words")
+        check(words("a 2>/dev/null >b 2>&1 c") == [["a", "c"]], "Where the output goes is no word")
+        let odd = ["", "'", "\"", "\\", "$(", "${", "`", "<<", "<<EOF", "a <<'E' | b\nx", "((", "))", ">", "&", "$", "a\u{0}b", "{", "[", "# x", "a &> b", "a <<< b"]
+        for line in odd { _ = OutsideLine.parts(line, home: "/h") }
+        check(true, "\(odd.count) broken lines are read to their end")
+        let rules = OutsideRules(project: "/tmp/made-up/shop"), clock = ContinuousClock()
+        let text = String(repeating: "x = join(\"/tmp/a\", '../b/c') / 2 // see https://example.com/a/b\n", count: 15_000), script = NSTemporaryDirectory() + "outside-long-\(getpid())"
+        try? Data(text.utf8).write(to: URL(fileURLWithPath: script))
+        defer { try? fm.removeItem(atPath: script) }
+        let program = clock.measure { _ = OutsidePlaces.of("python3 " + script, rules) }, shell = clock.measure { _ = OutsidePlaces.of("sh " + script, rules) }
+        let inline = clock.measure { _ = OutsidePlaces.of("cat > ../a.py <<'EOF'\n" + text + "EOF", rules) }
+        check(max(program, shell, inline) < .seconds(10), "The longest texts are read in good time: a program \(program), a shell's script \(shell), a file in the command \(inline)")
+    }
+
+    // MARK: What is found
+
+    /// A chat's commands on a made-up project with others beside it: each is said as a harness says it, and really run.
+    @MainActor private final class OutsideBench {
+        let place: String, watch: OutsideWatch
+        private(set) var said: [String: [UndoOutside]] = [:]
+        private var calls: [String: ChatToolCall] = [:], number = 0
+        private(set) var turn = ""
+
+        init(_ place: String, project: String = "shop", company: OutsideCompany = OutsideCompany(), harness: String = "claude") {
+            self.place = place
+            watch = OutsideWatch(harness: harness, folder: place + "/" + project, company: company, rules: OutsideRules(project: place + "/" + project, home: place + "/home"))
+            watch.tell = { [weak self] in self?.said[$1] = $0 }
+        }
+        /// Folders beside a project, with files that have been there for a while.
+        static func world(_ root: URL, _ name: String) async throws -> String {
+            let place = TurnUndo.real(root.path) + "/" + name
+            for folder in ["shop/tools", "shop/dist", "site/src", "site/public", "lib", "notes", "home"] { try fm.createDirectory(atPath: place + "/" + folder, withIntermediateDirectories: true) }
+            func file(_ path: String, _ text: String) { fm.createFile(atPath: place + "/" + path, contents: Data(text.utf8)) }
+            for index in 1 ... 5 { file("shop/dist/p\(index).html", "<p>\(index)\n"); file("lib/f\(index).txt", "line \(index)\n") }
+            file("shop/app.js", "1\n"); file("site/src/site.conf", "port = 80\n"); file("site/src/old.txt", "old\n"); file("site/src/settings.json", "{}\n"); file("notes/plan.txt", "plan\n")
+            // What this writes stands nowhere in the command: the whole folder is asked about.
+            file("lib/Makefile", ".PHONY: b c\nb:\n\techo b > b.txt\nc:\n\techo c > c.txt\n")
+            file("shop/tools/abs.py", "open(\"\(place)/site/src/abs.json\", \"w\").write(\"{}\")\n")
+            file("shop/tools/save.py", "import os\nopen('src/t.tmp', 'w').write('[]')\nos.replace('src/t.tmp', 'src/settings.json')\n")
+            // A file's own time has to be older than a command's by more than a harness may be late.
+            try await Task.sleep(for: .seconds(1.5))
+            return place
+        }
+        func begin(_ id: String) { turn = id; hear(.turnStarted(id: id)) }
+        func hear(_ event: ChatEvent) { watch.hear(event, in: turn) { calls[$0] } }
+        func say(_ line: String, _ status: ChatToolCall.Status = .running, background: Bool = false) -> String {
+            number += 1
+            let id = "run-\(number)", input = String(decoding: try! JSONSerialization.data(withJSONObject: ["command": line, "run_in_background": background]), as: UTF8.self)
+            calls[id] = ChatToolCall(name: "Bash", kind: .execute, title: line, input: input, inputState: .whole, status: status)
+            hear(.toolInput(id: id, input))
+            return id
+        }
+        /// As OpenCode does: first "bash", then what it runs, and at the end no word of what kind of call it was.
+        func named(_ line: String) async throws {
+            number += 1
+            let id = "run-\(number)", input = String(decoding: try JSONSerialization.data(withJSONObject: ["command": line]), as: UTF8.self)
+            calls[id] = ChatToolCall(name: "bash", kind: .execute, title: "bash", input: "{}", inputState: .whole)
+            hear(.toolStarted(id: id, name: "bash", kind: .execute, title: "bash"))
+            calls[id] = ChatToolCall(name: "bash", kind: .execute, title: line, input: input, inputState: .whole, status: .running)
+            hear(.toolInput(id: id, input))
+            try await shell(line)
+            calls[id]?.kind = .edit
+            over(id)
+        }
+        /// As Hermes Agent does: a title in short, and the command where the output comes.
+        func shortly(_ line: String) async throws {
+            number += 1
+            let id = "run-\(number)"
+            calls[id] = ChatToolCall(name: "terminal", kind: .execute, title: "echo a + 1 command", status: .running)
+            hear(.toolStarted(id: id, name: "terminal", kind: .execute, title: "echo a + 1 command"))
+            hear(.toolOutputDelta(id: id, "$ " + line))
+            try await shell(line)
+            over(id)
+        }
+        func over(_ id: String) { calls[id]?.status = .done; hear(.toolFinished(id: id, output: "", failed: false)) }
+        /// Runs a command. `meanwhile`: what somebody else does while it does.
+        func run(_ line: String, _ meanwhile: @MainActor () async throws -> Void = {}) async throws {
+            let id = say(line)
+            try await shell(line, meanwhile)
+            over(id)
+        }
+        func shell(_ line: String, in folder: String = "shop", _ meanwhile: @MainActor () async throws -> Void = {}) async throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-fc", line]
+            process.currentDirectoryURL = URL(fileURLWithPath: place + "/" + folder)
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            try await meanwhile()
+            while process.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        func write(_ path: String, _ text: String = "mine\n") { try? Data(text.utf8).write(to: URL(fileURLWithPath: place + "/" + path)) }
+        func answered() async throws {
+            let end = ContinuousClock.now + .seconds(30)
+            while watch.open > 0 { if ContinuousClock.now > end { throw UndoFault("macOS gave no answer") }; try await Task.sleep(for: .milliseconds(20)) }
+        }
+        func end() async throws { hear(.turnEnded(.endTurn, usage: nil)); try await answered() }
+        /// What the turn changed: + new, - deleted, ~ changed, > moved, and ? behind what may be another's.
+        func list(_ turn: String? = nil) -> String {
+            (said[turn ?? self.turn] ?? []).map { file in
+                func short(_ path: String) -> String { String(path.dropFirst(place.count + 1)) }
+                let sign = file.old != nil ? short(file.old!) + ">" : [.new: "+", .deleted: "-", .changed: "~"][file.kind]!
+                return sign + short(file.path) + (file.sure ? "" : "?")
+            }.joined(separator: " ")
+        }
+    }
+
+    @MainActor static func outsideFound(_ root: URL) async throws {
+        // One command in a turn, each in a world of its own, side by side.
+        let list: [(String, String)] = [
+            ("cp app.js ../site/src/app.js", "+site/src/app.js"), ("echo more >> ../notes/plan.txt", "~notes/plan.txt"), ("sed -i '' 's/80/8080/' ../site/src/site.conf", "~site/src/site.conf"),
+            ("rm ../lib/f1.txt", "-lib/f1.txt"), ("mv ../site/src/old.txt ../notes/old.txt", "site/src/old.txt>notes/old.txt"), ("cp app.js ../notes/plan.txt", "~notes/plan.txt"),
+            ("rsync -a dist/ ../site/public/", "+site/public/p1.html +site/public/p2.html +site/public/p3.html +site/public/p4.html +site/public/p5.html"),
+            ("cd ../lib && git init -q . && git add -A && echo two >> f2.txt", "~lib/f2.txt"), ("cd ../site && python3 ../shop/tools/save.py", "~site/src/settings.json"),
+            ("python3 tools/abs.py", "+site/src/abs.json?"), ("echo a > ../notes/t.txt && rm ../notes/t.txt", ""), ("mkdir ../notes/empty", ""), ("chmod 600 ../notes/plan.txt", ""),
+            ("mv ../lib ../lib2", "lib/Makefile>lib2/Makefile lib/f1.txt>lib2/f1.txt lib/f2.txt>lib2/f2.txt lib/f3.txt>lib2/f3.txt lib/f4.txt>lib2/f4.txt lib/f5.txt>lib2/f5.txt"), ("rm -r ../lib", "-lib/Makefile -lib/f1.txt -lib/f2.txt -lib/f3.txt -lib/f4.txt -lib/f5.txt"),
+            ("mv app.js ../notes/", "+notes/app.js"), ("echo in > in.txt", ""), ("ln -s ../notes link && echo x > link/x.txt", "+notes/x.txt"), ("echo x >> ../Notes/PLAN.txt", "~notes/plan.txt"),
+            ("mkdir ../site/new && mv ../lib/f1.txt ../lib/f2.txt ../site/new/", "lib/f1.txt>site/new/f1.txt lib/f2.txt>site/new/f2.txt"), ("cp -p dist/p1.html ../notes/plan.txt", "~notes/plan.txt"),
+            ("mv ../lib/f1.txt .", "-lib/f1.txt"), ("tar cf t.tar dist && tar xf t.tar -C ../notes", "+notes/dist/p1.html +notes/dist/p2.html +notes/dist/p3.html +notes/dist/p4.html +notes/dist/p5.html"),
+        ]
+        let runs = list.enumerated().map { index, one in
+            Task { @MainActor () throws -> String? in
+                let bench = OutsideBench(try await OutsideBench.world(root, "one-\(index)"))
+                bench.begin("t")
+                try await bench.run(one.0)
+                try await bench.end()
+                return bench.list() == one.1 ? nil : "\n    \(one.0)\n      found: \(bench.list())\n      right: \(one.1)"
+            }
+        }
+        var wrong: [String] = []
+        for run in runs { if let words = try await run.value { wrong.append(words) } }
+        check(wrong.isEmpty, "What is found: \(list.count) commands, each really run, with the files that changed outside the project" + wrong.joined())
+
+        let bench = OutsideBench(try await OutsideBench.world(root, "turns"))
+        bench.begin("first")
+        try await bench.run("echo a > ../notes/a.txt; echo b > ../notes/b.txt")
+        // As a model does, which writes its next step first.
+        try await Task.sleep(for: .seconds(1))
+        try await bench.run("rm ../notes/a.txt")
+        try await bench.run("mv ../notes/b.txt ../lib/b.txt")
+        try await bench.run("echo c >> ../lib/f1.txt")
+        try await bench.end()
+        check(bench.list() == "+lib/b.txt ~lib/f1.txt", "What a turn made and took away again is no change, and what it made and moved is new where it lies: \(bench.list())")
+        bench.begin("second")
+        try await bench.run("nohup sh -c 'sleep 1; echo up > ../lib/late.txt' >/dev/null 2>&1 &")
+        try await bench.answered()
+        let early = bench.list()
+        try await Task.sleep(for: .seconds(1.2))
+        try await bench.end()
+        func file(_ path: String, _ kind: UndoFile.Kind, sure: Bool = true) -> UndoOutside { UndoOutside(path: path, kind: kind, sure: sure) }
+        let two: [(UndoFile.Kind, UndoFile.Kind, UndoFile.Kind?)] = [(.new, .deleted, nil), (.new, .changed, .new), (.changed, .deleted, .deleted), (.deleted, .new, .changed), (.changed, .changed, .changed)]
+        check(two.allSatisfy { OutsideWatch.joined(file("/a", $0), file("/a", $1))?.kind == $2 } && OutsideWatch.joined(file("/a", .new, sure: false), file("/a", .changed))?.sure == true,
+              "What two commands of a turn did to one file is one change")
+        bench.begin("gone")
+        try await bench.run("echo a > ../notes/gone.txt; echo b > ../notes/stays.txt")
+        try await bench.answered()
+        let during = bench.list()
+        try fm.removeItem(atPath: bench.place + "/notes/gone.txt")
+        try await bench.end()
+        check(during == "+notes/gone.txt +notes/stays.txt" && bench.list() == "+notes/stays.txt", "A new file that is gone by the turn's end is no change, whoever took it away: \(bench.list())")
+        bench.begin("background")
+        let id = bench.say("sleep 1; echo up > ../lib/later.txt", background: true)
+        bench.over(id)
+        try await bench.shell("sleep 1; echo up > ../lib/later.txt")
+        try await bench.end()
+        check(bench.list() == "+lib/later.txt", "So is what the harness itself runs in the background: \(bench.list())")
+        bench.begin("second")
+        check(early == "" && bench.list() == "+lib/late.txt", "What a command left running has written by the turn's end is found then: \(bench.list())")
+        check(bench.list("first") == "+lib/b.txt ~lib/f1.txt", "An earlier turn's list stays")
+    }
+
+    /// Codex says a short command when it has written already.
+    @MainActor static func outsideLate(_ root: URL) async throws {
+        var wrong: [String] = []
+        for (index, (line, right)) in [("echo a > ../notes/a.txt", "+notes/a.txt"), ("echo more >> ../notes/plan.txt", "~notes/plan.txt"), ("cd ../lib && echo two >> f2.txt", "~lib/f2.txt"), ("mv ../lib/f1.txt ../notes/f1.txt", "+notes/f1.txt -lib/f1.txt"),
+                                          ("rm ../lib/f3.txt; rm -r ../notes", "-lib/f3.txt -notes"), ("echo a > ../notes/t.txt; rm ../notes/t.txt", "")].enumerated() {
+            let bench = OutsideBench(try await OutsideBench.world(root, "late-\(index)"))
+            bench.begin("t")
+            try await bench.shell(line)
+            bench.over(bench.say(line))
+            try await bench.end()
+            // A move is two files' change where nobody saw the first one, and which of them macOS still tells of is not certain.
+            let found = bench.list()
+            if found != right, index != 3 || !found.contains("notes/f1.txt") || found.contains("?") { wrong.append("\n    \(line)\n      found: \(found)\n      right: \(right)") }
+        }
+        let beside = try await OutsideBench.world(root, "late-name")
+        let words = OutsidePlaces.of("mv ../lib/a ../lib/b; rm ../lib/c ../lib/d; echo x > ../lib/c", OutsideRules(project: beside + "/shop"))
+        check(Set(words.taken.map { ($0 as NSString).lastPathComponent }) == ["a", "d"], "What a command only takes away is known by its words: \(words.taken.count)")
+        let slow = OutsideBench(beside)
+        slow.begin("t")
+        try await slow.named("cd ../lib && make b")
+        try await slow.end()
+        let short = OutsideBench(slow.place, harness: "hermes")
+        short.begin("t")
+        try await short.shortly("echo a > ../notes/b.txt; echo c > ../lib/c.txt")
+        try await short.end()
+        check(short.list() == "+lib/c.txt +notes/b.txt", "And one with a short title by the command that stands in its output: \(short.list())")
+        check(slow.list() == "+lib/b.txt", "A call that has only its tool's name at first goes by the command that comes later: \(slow.list())")
+        check(wrong.isEmpty, "A command that is said only once it has written is asked about all the same" + wrong.joined())
+        let bench = OutsideBench(try await OutsideBench.world(root, "at-end"))
+        bench.begin("t")
+        try await bench.shell("echo a > ../notes/a.txt; echo b > ../lib/b.txt")
+        try await Task.sleep(for: .seconds(1))
+        bench.over(bench.say("cd ../lib && echo b > b.txt; echo a > ../notes/a.txt", .done))
+        try await bench.end()
+        check(bench.list() == "+lib/b.txt +notes/a.txt", "And one that is said only at its end goes by the time since the last step: \(bench.list())")
+    }
+
+    // MARK: Whose it was
+
+    @MainActor static func outsideOthers(_ root: URL) async throws {
+        let bench = OutsideBench(try await OutsideBench.world(root, "person"))
+        bench.begin("steps")
+        try await bench.run("echo a > ../lib/a.txt")
+        try await bench.answered()
+        // The model writes its next step, and the person works in the same folder.
+        bench.write("lib/person.txt"); bench.write("lib/f1.txt"); try fm.removeItem(atPath: bench.place + "/lib/f2.txt")
+        try await Task.sleep(for: .seconds(1))
+        try await bench.run("cd ../lib && make b")
+        try await bench.end()
+        // What they took away has no time of its own: it may be the chat's.
+        check(["+lib/a.txt +lib/b.txt", "+lib/a.txt +lib/b.txt -lib/f2.txt?"].contains(bench.list()), "What the person changes between two steps, in the folder that the next one runs in, is not the chat's: \(bench.list())")
+
+        bench.begin("asked")
+        let id = bench.say("cd ../lib && make c", .pending), twin = bench.say("cd ../lib && make c")
+        bench.hear(.approval(id: "q", ChatApproval(tool: id, kind: .execute, summary: "Run it")))
+        try await Task.sleep(for: .milliseconds(200))
+        bench.write("lib/f3.txt"); try fm.removeItem(atPath: bench.place + "/lib/f4.txt")
+        try await Task.sleep(for: .seconds(1))
+        bench.hear(.approvalResolved(id: "q", .chosen(.once)))
+        try await bench.shell("cd ../lib && make c")
+        bench.over(id); bench.over(twin)
+        try await bench.end()
+        check(bench.list() == "+lib/c.txt", "Nor what they change while a command waits for their yes: \(bench.list())")
+
+        bench.begin("stopped")
+        let never = bench.say("rm ../notes/plan.txt", .pending)
+        _ = bench.say("rm ../notes/plan.txt")
+        bench.hear(.approval(id: "q", ChatApproval(tool: never, kind: .execute, summary: "Run it")))
+        try await Task.sleep(for: .milliseconds(200))
+        try fm.removeItem(atPath: bench.place + "/notes/plan.txt")
+        try await bench.end()
+        check(bench.list() == "", "Nor after a question that nobody answered: \(bench.list())")
+
+        bench.begin("reads")
+        try await bench.run("cd ../lib && cat *.txt; sleep 0.6") { bench.write("lib/f1.txt", "again\n") }
+        try await bench.end()
+        check(bench.list() == "", "Nothing is asked where a command only read: \(bench.list())")
+
+        // Another chat, at the same time.
+        let company = OutsideCompany(), place = try await OutsideBench.world(root, "company")
+        let one = OutsideBench(place, company: company), two = OutsideBench(place, project: "notes", company: company), far = OutsideBench(place, project: "site", company: company)
+        one.begin("t"); two.begin("t")
+        let first = one.say("cd ../lib && make"), second = two.say("cd ../lib && make")
+        try await one.shell("echo 1 > ../lib/one.txt"); try await two.shell("echo 2 > ../lib/two.txt", in: "notes")
+        one.over(first); two.over(second)
+        try await one.answered(); try await two.answered()
+        check(one.list() == "+lib/one.txt? +lib/two.txt?" && two.list() == one.list(), "Two chats' commands in one folder at the same time: each file may be the other's, in both: \(one.list()) | \(two.list())")
+        try await Task.sleep(for: .seconds(1))
+        try await one.run("echo 3 > ../lib/three.txt")
+        try await one.answered()
+        check(one.list().contains("+lib/three.txt") && !one.list().contains("three.txt?"), "Once the other's is over, the next one's file is the chat's alone: \(one.list())")
+        far.begin("t")
+        try await one.run("echo 4 > ../site/src/four.txt")
+        try await one.answered()
+        check(one.list().contains("+site/src/four.txt?"), "A file in the project of a chat that is at work just then may be that one's: \(one.list())")
+        try await far.end()
+        try await Task.sleep(for: .seconds(1))
+        try await one.run("echo 5 > ../site/src/five.txt")
+        try await one.end()
+        check(one.list().contains("+site/src/five.txt") && !one.list().contains("five.txt?"), "And once that one rests, not: \(one.list())")
+        try await two.end()
+
+        var closed: OutsideBench? = OutsideBench(place, project: "notes", company: company)
+        closed?.begin("t")
+        _ = closed?.say("cd ../lib && make")
+        try await Task.sleep(for: .milliseconds(300))
+        /// Those that nobody has said are over.
+        func open() -> Int { let later = Date(timeIntervalSinceNow: 1); return company.others(than: UUID(), from: later, to: later).count }
+        let before = open()
+        closed = nil
+        try await Task.sleep(for: .milliseconds(300))
+        check(before == 2 && open() == 0, "A chat that is closed in the middle of its work is at work nowhere any more: \(before), then \(open())")
+
+        var command = OutsideCommand(line: "cd ../lib && npm run dev", since: 0, said: 0, began: Date(timeIntervalSinceNow: -90), ended: Date())
+        command.places = OutsidePlaces(named: [place + "/lib", place + "/notes/plan.txt"])
+        let changes = command.changes([place + "/lib/three.txt", place + "/notes/plan.txt"].map { OutsideEvents.Event(path: $0, flags: kFSEventStreamEventFlagItemModified, id: 1) }, OutsideRules(project: place + "/shop")) { _ in false }
+        // Nobody looked there before the command, as in Documents or in a very large folder: then the file's own time alone tells.
+        command.began = Date()
+        let older = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemModified, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }
+        let renamed = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemRenamed, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }
+        check(older.isEmpty && renamed.isEmpty, "A file that changed last before the command is none of its changes, whatever macOS tells of it: \(older.map(\.path))")
+        check(changes.map(\.path) == [place + "/lib/three.txt", place + "/notes/plan.txt"] && changes.map(\.sure) == [false, true],
+              "In the folder of a command that ran longer than a minute, a change may be anybody's, and a file that it names itself is still the chat's: \(changes.map(\.sure))")
+    }
+
+    #if !ALONE
+    /// The same by the way a chat goes: its engine says what happens, and its lists have it, on the turn's card and after a new start too.
+    @MainActor static func outsideWired(_ root: URL) async throws {
+        let place = try await OutsideBench.world(root, "wired"), engine = FakeChatEngine(), copies = root.appendingPathComponent("Undo")
+        func chat(_ session: String?) -> ChatSessionController {
+            ChatSessionController(harness: "claude", folder: place + "/shop", model: "m", session: session, copies: UndoKeeper(copies)) { _ in engine }
+        }
+        func until(_ done: @MainActor () -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(60)
+            while !done() { if ContinuousClock.now > end { throw UndoFault("it did not come") }; try await Task.sleep(for: .milliseconds(10)) }
+        }
+        let one = chat("made-up-session")
+        try await one.send("Go")
+        try await until { one.busy && one.openTurn != nil }
+        func command(_ id: String, _ line: String, _ work: @MainActor () throws -> Void) async throws {
+            let input = String(decoding: try JSONSerialization.data(withJSONObject: ["command": line]), as: UTF8.self)
+            await engine.say(.toolStarted(id: id, name: "Bash", kind: .execute, title: line), .toolInput(id: id, input))
+            try await until { one.items.contains { $0.id == id } }
+            try await Task.sleep(for: .milliseconds(300))
+            try work()
+            await engine.say(.toolFinished(id: id, output: "", failed: false))
+        }
+        try await command("r1", "echo x > ../notes/x.txt") { try Data("x".utf8).write(to: URL(fileURLWithPath: place + "/notes/x.txt")) }
+        try await until { !one.standingParted.outside.isEmpty }
+        let during = one.standingParted.outside.map(\.path)
+        // The last one is known only after the turn's end.
+        try await command("r2", "python3 tools/abs.py; rm ../lib/f1.txt") {
+            try Data("{}".utf8).write(to: URL(fileURLWithPath: place + "/site/src/abs.json"))
+            try fm.removeItem(atPath: place + "/lib/f1.txt")
+        }
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        try await until { !one.busy && one.outside.open == 0 }
+        let turn = one.turns.last?.id ?? ""
+        _ = await one.undo.result(of: turn)
+        func lists(_ chat: ChatSessionController) -> String {
+            let short: (DiffModel) -> String = { ($0.created ? "+" : $0.deleted ? "-" : "~") + String($0.path.dropFirst(place.count + 1)) }
+            return chat.standingParted.outside.map(short).sorted().joined(separator: " ") + " | " + chat.allChanges.maybe.map(short).sorted().joined(separator: " ")
+        }
+        let right = "+notes/x.txt -lib/f1.txt | +site/src/abs.json"
+        check(during == [place + "/notes/x.txt"] && lists(one) == right, "A chat's lists have what its commands changed outside, while the turn runs and after it, and apart what may be its: \(lists(one))")
+        check(one.standing.count == 2 && !one.standing.contains { $0.path.hasSuffix("abs.json") }, "What may be the chat's is in no number: \(one.standing.count)")
+        await one.undo.store.outside(UUID(), [])
+        let two = chat("made-up-session")
+        two.load(ChatHistory(turns: one.turns))
+        try await until { two.undo.known && !two.standingParted.outside.isEmpty }
+        check(lists(two) == right, "And after a new start: \(lists(two))")
+    }
+    #endif
+}

@@ -1251,6 +1251,8 @@ struct Tests {
         }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
+        // SHELLSTAR_TEST_ONLY=outside runs the checks of what commands change outside the project alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "outside" { try await outsideChanges(temp); return }
         // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchown" { try await benchOwn(temp); return }
         // SHELLSTAR_TEST_ONLY=runlater runs the checks of the list that runs while nobody is there alone.
@@ -2165,6 +2167,7 @@ struct Tests {
         try await windowKeyboard(temp)
         try await aster(temp)
         try await turnUndo(temp)
+        try await outsideChanges(temp)
         try await benchOwn(temp)
         try await gitCrashes(temp)
         try await chatIndex(temp)

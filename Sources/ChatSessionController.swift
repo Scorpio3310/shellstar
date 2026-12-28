@@ -177,6 +177,8 @@ final class ChatSessionController {
     @ObservationIgnored var giving: Task<Void, Never>?
     /// The message whose time the person is choosing: it stays here until they have.
     @ObservationIgnored var choosing: UUID?
+    /// What the chat's commands change outside the project.
+    @ObservationIgnored let outside: OutsideWatch
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
     /// A count of the messages the person sent themselves, from the composer or with Send Now: the column goes to its
@@ -429,11 +431,13 @@ final class ChatSessionController {
         self.owns = owns
         undo = ChatUndo(harness: harness, folder: folder, keeper: copies)
         undo.session = session
+        outside = OutsideWatch(harness: harness, folder: folder)
         capabilities = .standard(harness)
         modes = Self.modes(harness)
         rewinding = ChatRewinding.standard(harness)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
         undo.undone = { [weak self] in self?.checker?.undone() }
+        outside.tell = { [weak self] in self?.undo.outside($0, in: $1) }
     }
 
     /// How far a harness goes without asking until the person says otherwise: as each does in its terminal.
@@ -1161,7 +1165,7 @@ final class ChatSessionController {
     /// Forgets the item `id` and everything after it, from this run's turns and the ones before, as the harness did
     /// when it went back to before the person's message.
     func forget(from id: String) {
-        defer { undo.forget(but: turns) }
+        defer { undo.forget(but: turns); outside.forget(but: Set(turns.map(\.id))) }
         if transcript.item(id) != nil {
             transcript.forget(from: id)
             return
@@ -1566,6 +1570,7 @@ final class ChatSessionController {
         if !replaying { name(event) }
         if !replaying { follow(event, run: run) }
         if !replaying { glance(after: event) }
+        if !replaying { outside.hear(event, in: openTurn) { [transcript] id in if case .tool(let call)? = transcript.item(id)?.content { call } else { nil } } }
         // Under the message whose files were copied in, once: which name each has there.
         if !replaying, case .user = event, let told = toldOf {
             toldOf = nil

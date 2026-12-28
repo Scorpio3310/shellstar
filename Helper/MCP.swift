@@ -163,7 +163,8 @@ final class MCPServer: @unchecked Sendable {
             answer(Self.error(.null, Code.request, "Invalid Request: an id is a string or a number"))
             return
         }
-        if case .integer(let place) = identified { order.saw(place) }
+        // Counted only once its step stands in the row: one that waits for this number would else go before it.
+        defer { if case .integer(let place) = identified { order.saw(place) } }
         if let params, params.members == nil {
             answer(Self.error(identified, Code.params, "Invalid params: params must be an object"))
             return

@@ -1052,9 +1052,22 @@ extension Tests {
         })
         check(await until { (9301 ..< 9309).allSatisfy { session.answer("\($0)") != nil } } && took.get() == names,
               "Lines that come mixed are done by their numbers: \(took.get())")
+        _ = await call(9309, "browser_click", #"{"ref":"First"}"#)
+        // Also when a step waits for the very number whose line is being read.
+        var slipped: [[String]] = []
+        for round in 0 ..< 50 {
+            let base = 9310 + round * 3
+            took.set([])
+            session.send(bytes: [2, 1, 3].flatMap { index in
+                Array(#"{"jsonrpc":"2.0","id":\#(base + index - 1),"method":"tools/call","params":{"name":"browser_click","arguments":{"ref":"\#(names[index - 1])"}}}"#.utf8) + [0x0A]
+            })
+            let through = await until { (base ..< base + 3).allSatisfy { session.answer("\($0)") != nil } }
+            if !through || took.get() != Array(names.prefix(3)) { slipped.append(took.get()) }
+        }
+        check(slipped.isEmpty, "Round after round none slips past the one it waited for: \(slipped.count) of 50 did, \(slipped.first ?? [])")
         // A client that leaves numbers out is waited for a moment at first, and then no more.
         var waited: [Double] = []
-        for number in stride(from: 9400, to: 9450, by: 10) {
+        for number in stride(from: 9900, to: 9950, by: 10) {
             let begun = ContinuousClock.now
             _ = await call(number, "browser_click", #"{"ref":"Gap"}"#)
             waited.append((ContinuousClock.now - begun) / .milliseconds(1))

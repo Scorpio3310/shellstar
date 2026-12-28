@@ -79,6 +79,17 @@ enum Histories {
         return all
     }
 
+    /// Whether a project's folder can be followed to where it really is. A harness that names a record's place after the folder names
+    /// it after that. With a link on the way to a disk that is away the place isn't known, and of what isn't found there nothing is
+    /// known to be gone.
+    static func leads(_ path: String) -> Bool {
+        guard let real = realpath(path, nil) else { return false }
+        free(real)
+        return true
+    }
+    /// Whether a place is there and can't be looked into.
+    static func shut(_ place: URL) -> Bool { access(place.path, F_OK) == 0 && access(place.path, R_OK | X_OK) != 0 }
+
     // MARK: Reading a database that belongs to another program
 
     /// The columns a table has. Empty when the table is not there.

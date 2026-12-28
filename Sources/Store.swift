@@ -219,7 +219,8 @@ struct ChatSwitches: Codable, Equatable, Sendable {
 enum ViewChatPresence: Sendable, Equatable {
     case there
     /// Its records say it is not there: its file is not in the folder that holds the others, or a database that was read
-    /// has no row of it.
+    /// has no row of it. Only where that folder is known, is there and was looked into: what is forgotten for this word is
+    /// lost for good.
     case gone
     /// It could not be told: the harness's folder or database is not where the app looks, or it could not be read.
     case unknown
@@ -237,8 +238,11 @@ enum ViewChatPresence: Sendable, Equatable {
     }
     static func of(_ record: ViewChat, places: Places) -> ViewChatPresence {
         let session = record.session
-        func file(_ there: Bool, root: URL) -> ViewChatPresence {
-            there ? .there : fm.fileExists(atPath: root.path) ? .gone : .unknown
+        /// `own`: the places in it where the record would be. `named`: they have their names from the project's folder.
+        func file(_ there: Bool, root: URL, own: [URL] = [], named: Bool = false) -> ViewChatPresence {
+            if there { return .there }
+            guard fm.fileExists(atPath: root.path), !([root] + own).contains(where: Histories.shut), !named || Histories.leads(record.folder) else { return .unknown }
+            return .gone
         }
         func row(_ database: URL, _ tables: String...) -> ViewChatPresence {
             let found: Bool? = Usage.consult(database) { database in
@@ -251,15 +255,18 @@ enum ViewChatPresence: Sendable, Equatable {
         }
         switch record.harness {
         case "claude":
-            return file(LiveSession.transcript(LiveSession.Entry(id: session, folder: record.folder), in: places.claude) != nil, root: places.claude)
+            return file(LiveSession.transcript(LiveSession.Entry(id: session, folder: record.folder), in: places.claude) != nil, root: places.claude,
+                        own: Sessions.folders(for: record.folder, in: places.claude), named: true)
         case "codex":
             return file(CodexStore.rollout(of: session, in: places.codex) != nil, root: places.codex.appendingPathComponent("sessions"))
         case "pi":
-            return file(PiStore.pi.file(of: session, folder: record.folder, in: places.pi) != nil, root: places.pi ?? PiStore.pi.single ?? PiStore.pi.root)
+            return file(PiStore.pi.file(of: session, folder: record.folder, in: places.pi) != nil, root: places.pi ?? PiStore.pi.single ?? PiStore.pi.root,
+                        own: PiStore.pi.places(record.folder, in: places.pi, home: home).map(\.url), named: true)
         case "omp":
             // One of a kept chat is where the fence keeps them (`Fence.chats`).
             if Fence.began(session, harness: "omp", in: record.folder) == true { return .there }
-            return file(PiStore.omp.file(of: session, folder: record.folder, in: places.acp.omp) != nil, root: places.acp.omp)
+            return file(PiStore.omp.file(of: session, folder: record.folder, in: places.acp.omp) != nil, root: places.acp.omp,
+                        own: PiStore.omp.places(record.folder, in: places.acp.omp, home: home).map(\.url), named: true)
         case "copilot":
             return file(fm.fileExists(atPath: places.acp.copilot.appendingPathComponent(session).path), root: places.acp.copilot)
         case "vibe":
@@ -270,8 +277,13 @@ enum ViewChatPresence: Sendable, Equatable {
             let projects = places.acp.qwen.appendingPathComponent("projects")
             let name = session + ".jsonl"
             let folders = (try? fm.contentsOfDirectory(atPath: projects.path)) ?? []
-            return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects)
-        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session_v2", "session")
+            return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects,
+                        own: folders.map { projects.appendingPathComponent($0 + "/chats") })
+        case "opencode":
+            // A kept chat's is in a database that is found by the project's folder.
+            if Fence.began(session, harness: "opencode", in: record.folder) == true { return .there }
+            let found = row(places.acp.opencode, "session_v2", "session")
+            return found == .gone && !Histories.leads(record.folder) ? .unknown : found
         case "hermes": return row(places.acp.hermes, "sessions")
         case "goose": return row(places.acp.goose, "sessions")
         default: return .unknown

@@ -2441,6 +2441,33 @@ extension Tests {
         let unsaved = presence("vibe")
         try Data("{}".utf8).write(to: vibeFolder.appendingPathComponent("CURRENT"))
         check(without == .unknown && unsaved == .gone && presence("vibe") == .there, "Mistral Vibe's folder without its CURRENT file was never saved")
+
+        // A project opened by a path with a link in it: its harness names the record's place after where the link leads. With that disk
+        // away the place isn't known, and what isn't found isn't gone: a chat's place in the list, its name and its pin hang on that word.
+        let disk = homes.appendingPathComponent("disk"), pulled = homes.appendingPathComponent("pulled"), files = FileManager.default
+        try files.createDirectory(at: disk.appendingPathComponent("shop"), withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: homes.appendingPathComponent("code"), withDestinationURL: disk)
+        let linked = homes.path + "/code/shop", real = ClaudeKeeping.real(linked) ?? ""
+        let pi = homes.appendingPathComponent("pi"), omp = homes.appendingPathComponent("omp")
+        (places.pi, places.acp.omp) = (pi, omp)
+        let written = [places.claude.appendingPathComponent(Sessions.folderName(real) + "/" + id + ".jsonl"),
+                       pi.appendingPathComponent(PiStore.pi.folderName(real) + "/2026-12-28T10-00-00-000Z_" + id + ".jsonl"),
+                       omp.appendingPathComponent(PiStore.omp.folderName(real) + "/2026-12-28T10-00-00-000Z_" + id + ".jsonl")]
+        for file in written {
+            try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("{}\n".utf8).write(to: file)
+        }
+        func told() -> [ViewChatPresence] { ["claude", "pi", "omp"].map { ViewChatPresence.of(ViewChat(folder: linked, harness: $0, session: id, title: "x", time: Date()), places: places) } }
+        check(real != linked && told() == [.there, .there, .there], "The chats of a project opened by a link are found where the link leads: \(told())")
+        try files.moveItem(at: disk, to: pulled)
+        check(told() == [.unknown, .unknown, .unknown], "With its disk away none of them is called gone: \(told())")
+        try files.moveItem(at: pulled, to: disk)
+        for file in written { try files.removeItem(at: file) }
+        check(told() == [.gone, .gone, .gone], "With the disk there one that was deleted is: \(told())")
+        // Claude Code takes a project's folder away with the last chat in it (2.1.353, tried).
+        for file in written { try files.removeItem(at: file.deletingLastPathComponent()) }
+        check(told() == [.gone, .gone, .gone], "Also when its folder went with it: \(told())")
+
         let unreadable = database(places.acp.opencode.deletingLastPathComponent().appendingPathComponent("other.db"), ["CREATE TABLE notes (body TEXT)"])
         sqlite3_close(unreadable)
         places.acp.opencode = places.acp.opencode.deletingLastPathComponent().appendingPathComponent("other.db")

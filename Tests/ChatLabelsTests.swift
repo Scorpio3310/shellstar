@@ -118,6 +118,7 @@ extension Tests {
         try await labelNames(temp)
         try await labelContinue(temp)
         try await labelGone(temp)
+        try await labelAway(temp)
         try await labelFails(temp)
     }
 
@@ -426,6 +427,63 @@ extension Tests {
         await state.settled()
         _ = await desk.soon { !state.readingChats }
         check(state.chats.first { $0.id == SearchWorld.id(22) }?.name == "Noted", "labels: a project that is taken from the history and opened again has its names: \(state.chats.map(\.name))")
+        await desk.end()
+    }
+
+    /// A project opened by a link to a disk, and the disk away for a while: nothing of its chats is forgotten.
+    private static func labelAway(_ temp: URL) async throws {
+        let desk = try await LabelDesk(temp, "away", fill: false), state = desk.state, world = desk.world
+        let disk = world.root.appendingPathComponent("disk"), pulled = world.root.appendingPathComponent("pulled"), linked = world.root.path + "/code/till"
+        try fm.createDirectory(at: disk.appendingPathComponent("till"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: world.root.path + "/code", withDestinationPath: disk.path)
+        let real = ClaudeKeeping.real(linked) ?? "", listed = SearchWorld.id(31), viewed = SearchWorld.id(32)
+        try world.claude(31, [.person("Count the coins"), .model("Yes.")], in: real)
+        // Begun in the Chat view: Claude Code's own list leaves it out, and only the app's record has it.
+        try world.write(world.transcript(32, real), SearchWorld.claude(viewed, [.person("Round the change"), .model("Yes.")]).joined(separator: "\n").replacing("\"cli\"", with: "\"sdk-cli\"") + "\n")
+        state.choose(linked)
+        await state.settled()
+        await desk.open(linked)
+        state.reopen(Chat(id: viewed, title: "Round the change", time: Date()))
+        guard let chat = state.terminals.shown else { return check(false, "labels: a chat of the Chat view") }
+        check(await desk.soon { chat.conversation?.loaded == true && chat.conversation?.turns.isEmpty == false }, "labels: with its turns")
+        state.noteViewChats()
+        state.terminals.close(chat)
+        for session in [listed, viewed] { state.note("claude", session, folder: linked) { ($0.name, $0.pinned) = ("Mine", true) } }
+        let copy = state.copies.folder(linked, harness: "claude", session: viewed, chat: UUID())
+        try fm.createDirectory(at: copy, withIntermediateDirectories: true)
+        await state.settled()
+        await desk.roll()
+        await desk.open(world.notes)
+        await desk.open(linked)
+        func kept() -> [Bool] { [state.labels.of["claude/" + listed]?.name == "Mine", state.labels.of["claude/" + viewed]?.pinned == true, state.viewChatRecord().contains { $0.session == viewed }, fm.fileExists(atPath: copy.path)] }
+        check(Set(state.chats.map(\.id)) == [listed, viewed] && kept() == [true, true, true, true], "labels: a linked project has its chats, the Chat view's too: \(state.chats.map(\.name)), \(kept())")
+
+        try fm.moveItem(at: disk, to: pulled)
+        await desk.open(world.notes)
+        await desk.open(linked)
+        await desk.read()
+        await state.settled()
+        check(kept() == [true, true, true, true], "labels: with its disk away their names, pins, places in the list and copies of files stay: \(kept())")
+        check(state.chats.map(\.id) == [viewed], "labels: and what the app has itself is listed: \(state.chats.map(\.name))")
+        await desk.roll()
+        let model = GoToModel(state)
+        model.open("mine", commands: [])
+        check(model.rows.count == 2 && state.roll.unsure.isEmpty, "labels: ⌘K still finds both, and calls no harness's chats unreadable: \(model.rows.count), \(state.roll.unsure)")
+        for id in [listed, viewed] { if let row = state.roll.chats.first(where: { $0.chat.id == id }) { check(await state.stillHas(row), "labels: nor is one called gone when it is chosen") } }
+        check(kept() == [true, true, true, true] && state.roll.chats.count == 2, "labels: and choosing one forgets nothing: \(kept())")
+        await desk.open(world.notes)
+        model.go()
+        check(await desk.soon { !model.going } && state.path == linked && state.terminals.chats.isEmpty && model.foot == nil && state.notice == "“Mine” can’t be read right now: the project’s folder or Claude Code’s own isn’t there.",
+              "labels: its project shows and says why, not a chat with nothing in it: \(state.terminals.chats.count), \(state.notice)")
+
+        try fm.moveItem(at: pulled, to: disk)
+        await desk.open(world.notes)
+        await desk.open(linked)
+        check(Set(state.chats.map(\.id)) == [listed, viewed] && state.chats.allSatisfy { $0.name == "Mine" && $0.pinned }, "labels: back again, all is as it was: \(state.chats.map(\.name))")
+        try fm.removeItem(at: world.transcript(31, real))
+        await desk.open(world.notes)
+        await desk.open(linked)
+        check(await desk.soon { state.labels.of["claude/" + listed] == nil } && kept() == [false, true, true, true], "labels: and one that was deleted there is forgotten: \(kept())")
         await desk.end()
     }
 

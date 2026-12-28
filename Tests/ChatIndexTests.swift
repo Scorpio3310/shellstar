@@ -383,6 +383,25 @@ extension Tests {
         index.look(world.folders, views: [])
         await index.settled()
         check(index.standing.chats == 10, "search: and leave the index when they are gone")
+        // A project opened by a link to a disk that is away for a while.
+        let disk = world.root.appendingPathComponent("disk"), pulled = world.root.appendingPathComponent("pulled"), linked = world.root.path + "/code/till"
+        try fm.createDirectory(at: disk.appendingPathComponent("till"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: world.root.path + "/code", withDestinationPath: disk.path)
+        let there = try world.claude(77, [.person("The quincelink is stuck"), .model("Yes.")], in: ClaudeKeeping.real(linked) ?? ""), listed = world.folders + [linked]
+        index.look(listed, views: [])
+        await index.settled()
+        check(index.standing.chats == 11, "search: the chats of a linked project are read: \(index.standing.chats)")
+        try fm.moveItem(at: disk, to: pulled)
+        index.look(listed, views: [])
+        await index.settled()
+        let away = ChatRecords.survey(ChatRecords.Folders(listed), views: [ViewChat(folder: linked, harness: "claude", session: SearchWorld.id(77), title: "x", time: Date())], places: world.places)
+        check(index.standing.chats == 11 && away.unsure.isEmpty, "search: with its disk away they stay, and no harness is called unreadable: \(index.standing.chats), \(away.unsure)")
+        check(ChatRecords.look("claude", SearchWorld.id(77), folder: linked, places: world.places) == .away, "search: nor is one of them called gone")
+        try fm.moveItem(at: pulled, to: disk)
+        try fm.removeItem(at: there)
+        index.look(listed, views: [])
+        await index.settled()
+        check(index.standing.chats == 10, "search: one that was deleted there leaves the index: \(index.standing.chats)")
         // A folder that left the app, and one that came back.
         index.look([world.shop], views: [])
         await index.settled()

@@ -149,10 +149,10 @@ struct RollGround: Sendable {
             }
             kept.append(chat)
         }
-        // Of a harness whose records can't be read just now nothing is known to be gone.
-        if !survey.unsure.isEmpty {
+        // Of a harness whose records can't be read just now, and of a project whose folder is away, nothing is known to be gone.
+        if !survey.unsure.isEmpty || !survey.away.isEmpty {
             let there = Set(survey.records.map(\.key))
-            kept += chats.filter { survey.unsure.contains($0.chat.harness) && !there.contains($0.id) && ground.places[$0.folder] != nil }
+            kept += chats.filter { survey.untold($0.chat.harness, $0.folder) && !there.contains($0.id) && ground.places[$0.folder] != nil }
         }
         let names = survey.unsure.sorted()
         if unsure != names { unsure = names }

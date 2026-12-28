@@ -43,9 +43,12 @@ extension PickerState {
     func open(found hit: ChatHit) {
         Task {
             guard await inside.stillThere(hit) else { return }
+            let away = await isAway(hit.harness, hit.session, folder: hit.folder)
             inside.closeAll()
             if let known = terminals.chats.last(where: { $0.tool == hit.harness && $0.conversationID == hit.session }) {
                 show(known, focus: true)
+            } else if away {
+                return show(away: hit.name, of: hit.harness, in: hit.folder)
             } else {
                 guard let project = projects.first(where: { $0.path == hit.folder }) else { return }
                 select(project)

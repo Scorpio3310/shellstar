@@ -56,7 +56,14 @@ enum ChatRecords {
     struct Survey: Sendable {
         var records: [ChatRecord] = []
         var unsure: Set<String> = []
+        /// The projects' folders that can't be followed to where they are, as with a link to a disk that is away.
+        var away: Set<String> = []
+
+        /// Whether a conversation that isn't among the records may be there all the same.
+        func untold(_ harness: String, _ folder: String) -> Bool { unsure.contains(harness) || away.contains(folder) && ChatRecords.named.contains(harness) }
     }
+    /// The harnesses that name a record's place after the project's folder.
+    static let named: Set<String> = ["claude", "pi", "omp"]
     /// What a record says of itself.
     struct About: Sendable, Equatable {
         var folder: String
@@ -85,7 +92,7 @@ enum ChatRecords {
     /// Goes through every harness's records. `views` are the Chat view's conversations, which some harnesses' own lists
     /// leave out; `stop` is asked between two harnesses.
     static func survey(_ folders: Folders, views: [ViewChat], places: Places, stop: () -> Bool = { false }) -> Survey {
-        var survey = Survey(), seen = Set<String>()
+        var survey = Survey(away: Set(folders.paths.filter { !Histories.leads($0) })), seen = Set<String>()
         let listed = Set(folders.paths)
         let views = views.filter { listed.contains($0.folder) && Histories.readable.contains($0.harness) }
         let known = Dictionary(views.map { ($0.harness + "/" + $0.session, About(folder: $0.folder, title: Sessions.tidy($0.title) ?? "")) }) { first, _ in first }
@@ -103,7 +110,7 @@ enum ChatRecords {
             switch look(view.harness, view.session, folder: view.folder, places: places) {
             case .there(let record): add(record)
             case .unknown: survey.unsure.insert(view.harness)
-            case .gone: break
+            case .gone, .away: break
             }
         }
         survey.records.sort { $0.time > $1.time }
@@ -160,7 +167,11 @@ enum ChatRecords {
 
     /// Whether one conversation is there now, as `ViewChatPresence` says it, with its record.
     enum Look: Sendable, Equatable {
-        case there(ChatRecord), gone, unknown
+        case there(ChatRecord), gone
+        /// Its place is there and can't be read just now.
+        case unknown
+        /// Its place isn't there, or can't be known: the harness's folder or the project's is away. Nothing is known to be gone.
+        case away
     }
     static func look(_ harness: String, _ session: String, folder: String?, places: Places) -> Look {
         guard KeptChat.named(session) else { return .gone }
@@ -171,14 +182,16 @@ enum ChatRecords {
                                      time: stamps.compactMap { $0?.time }.max() ?? own.time, folder: folder, file: begins,
                                      cut: stamps.contains { ($0?.size ?? 0) > ChatHistory.most }))
         }
-        /// Not there, or its place cannot be looked into.
-        func missing(_ root: URL) -> Look { readable(root) == false ? .unknown : .gone }
+        /// Not there, or its place cannot be looked into. `named`: that has its name from the project's folder.
+        func missing(_ root: URL, own: [URL] = [], named: Bool = false) -> Look {
+            if ([root] + own).contains(where: Histories.shut) { return .unknown }
+            return readable(root) == true && (!named || folder.map(Histories.leads) ?? false) ? .gone : .away
+        }
         switch harness {
         case "claude":
-            guard let folder else { return .gone }
+            guard let folder else { return .away }
             guard let file = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: places.claude) else {
-                let all = Sessions.folders(for: folder, in: places.claude)
-                return ([places.claude] + all).contains { readable($0) == false } ? .unknown : .gone
+                return missing(places.claude, own: Sessions.folders(for: folder, in: places.claude), named: true)
             }
             return record([file], begins: file)
         case "pi" where places.piTogether:
@@ -186,9 +199,11 @@ enum ChatRecords {
             let file = places.pi.appendingPathComponent(name)
             return record([file], begins: file)
         case "pi", "omp":
-            guard let folder else { return .gone }
+            guard let folder else { return .away }
             let store: PiStore = harness == "pi" ? .pi : .omp, root = harness == "pi" ? places.pi : places.acp.omp
-            guard let file = ([root] + kept(harness, in: folder, places)).lazy.compactMap({ store.file(of: session, folder: folder, in: $0, home: places.home) }).first else { return missing(root) }
+            guard let file = ([root] + kept(harness, in: folder, places)).lazy.compactMap({ store.file(of: session, folder: folder, in: $0, home: places.home) }).first else {
+                return missing(root, own: store.places(folder, in: root, home: places.home).map(\.url), named: true)
+            }
             return record([file], begins: file)
         case "qwen":
             let projects = places.acp.qwen.appendingPathComponent("projects", isDirectory: true)
@@ -199,7 +214,7 @@ enum ChatRecords {
                 let file = projects.appendingPathComponent("\(name)/chats/\(session).jsonl")
                 if fm.fileExists(atPath: file.path) { return record([file], begins: file) }
             }
-            return .gone
+            return missing(projects)
         case "copilot":
             let folder = places.acp.copilot.appendingPathComponent(session, isDirectory: true)
             let events = folder.appendingPathComponent("events.jsonl"), workspace = folder.appendingPathComponent("workspace.yaml")
@@ -218,7 +233,11 @@ enum ChatRecords {
             return record([file], begins: file)
         default:
             guard let rows = rows(harness, only: session, places: places) else { return .unknown }
-            return rows.first?.record(harness, folder: folder, places: places).map(Look.there) ?? .gone
+            guard let row = rows.first else {
+                let database = harness == "opencode" ? places.acp.opencode : harness == "hermes" ? places.acp.hermes : places.acp.goose
+                return fm.fileExists(atPath: database.path) ? .gone : .away
+            }
+            return row.record(harness, folder: folder, places: places).map(Look.there) ?? .gone
         }
     }
 

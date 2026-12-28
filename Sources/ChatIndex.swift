@@ -308,7 +308,7 @@ final class ChatIndex: @unchecked Sendable {
         var stamps: [String: String] = [:]
         for (harness, session, folder, stamp) in try base.rows("SELECT harness, session, folder, stamp FROM chat", read: { ($0.text(0), $0.text(1), $0.text(2), $0.text(3)) }) {
             let key = harness + "/" + session
-            if !listed.contains(folder) || found[key] == nil && !survey.unsure.contains(harness) {
+            if !listed.contains(folder) || found[key] == nil && !survey.untold(harness, folder) {
                 try remove(harness: harness, session: session)
             } else {
                 // One whose folder the look names differently now is read again.
@@ -349,7 +349,7 @@ final class ChatIndex: @unchecked Sendable {
         try base.run("INSERT OR REPLACE INTO passed(key, stamp, tries) VALUES(?1, ?2, ?3)", [key, stamp, .number(tried + 1)])
         guard let about = ChatRecords.about(record, folders), let said = ChatRecords.read(record, folder: about.folder, places: places) else {
             switch ChatRecords.look(record.harness, record.session, folder: record.folder, places: places) {
-            case .unknown:
+            case .unknown, .away:
                 // A database that is being written just now. The next look asks again.
                 return try base.run("DELETE FROM passed WHERE key = ?1", [key])
             case .gone:

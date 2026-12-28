@@ -300,6 +300,17 @@ extension PickerState {
         if let label = labels.label(rolled.id) { forgetLabels([(label, .gone)]) }
         return false
     }
+    /// Whether the place of an earlier chat's record isn't there now, as with a disk that is away: opened, it would be a chat in which
+    /// nothing was ever said.
+    func isAway(_ harness: String, _ session: String, folder: String) async -> Bool {
+        guard let places = roll.places else { return false }
+        return await Histories.reading { ChatRecords.look(harness, session, folder: folder, places: places) } == .away
+    }
+    /// Its project instead, and why.
+    func show(away name: String, of harness: String, in project: String) {
+        go(toProject: project)
+        notice = "“\(name)” can’t be read right now: the project’s folder or \(self.harness(harness).name)’s own isn’t there."
+    }
 }
 
 // MARK: - The panel's own state
@@ -417,18 +428,18 @@ extension PickerState {
             close()
             if project { state.go(toProject: state.sidebarPlace(of: chat.folder)) } else { state.go(toOpen: chat) }
         case .command(let command): close(); command.choose()
-        case .earlier(let chat, _, _):
+        case .earlier(let chat, let name, _):
             if project { close(); return state.go(toProject: chat.place) }
             going = true
             Task {
-                let there = await state.stillHas(chat)
+                let there = await state.stillHas(chat), away = there ? await state.isAway(chat.chat.harness, chat.chat.id, folder: chat.folder) : false
                 going = false
                 guard there else {
                     gone = "That chat is gone. \(state.harness(chat.chat.harness).name) doesn’t have it any more."
                     return
                 }
                 close()
-                state.go(toEarlier: chat)
+                if away { state.show(away: name, of: chat.chat.harness, in: chat.place) } else { state.go(toEarlier: chat) }
             }
         case .inside(let words):
             close()

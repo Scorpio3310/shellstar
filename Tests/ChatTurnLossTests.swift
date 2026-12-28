@@ -10,14 +10,16 @@ import SwiftUI
     let meter: ChatTurnMeter
     var now: TimeInterval = 0
     var turn = 0
+    var crowded = false
     var way: ChatEngineSight.Way?
     private var open: String?
 
-    init(_ way: ChatEngineSight.Way?, engine: String = "oMLX", model: String = "m", context: Int? = 42_900) {
-        meter = ChatTurnMeter(scales: TokenScales())
+    init(_ way: ChatEngineSight.Way?, engine: String = "oMLX", model: String = "m", words: ChatCacheWord = ChatCacheWord(), context: Int? = 42_900, thinks: Bool? = nil) {
+        meter = ChatTurnMeter(scales: TokenScales(), words: words)
         self.way = way
         meter.writer = ("claude", model)
-        meter.sight = { [weak self] in self?.way.map { ChatEngineSight(way: $0, name: engine) } }
+        meter.sight = { [weak self] in self?.way.map { ChatEngineSight(way: $0, name: engine, key: model, thinks: thinks) } }
+        meter.crowded = { [weak self] in self?.crowded ?? false }
         // A turn from before, after which the conversation is this long.
         guard let context else { return }
         begin(); word(after: 2)
@@ -63,13 +65,14 @@ import SwiftUI
     }
 }
 
-/// Keeps when it was asked.
+/// Keeps when it was asked, and answers what it is told to.
 private final class Asked: @unchecked Sendable {
     private let lock = NSLock()
-    private var asked: [Date] = []
+    private var answers: [Bool?], asked: [Date] = []
+    init(_ answers: [Bool?] = []) { self.answers = answers }
     var times: [Date] { lock.withLock { asked } }
     var count: Int { times.count }
-    func next() { lock.withLock { asked.append(Date()) } }
+    func next() -> Bool? { lock.withLock { asked.append(Date()); return answers.isEmpty ? nil : answers.count == 1 ? answers[0] : answers.removeFirst() } }
 }
 
 extension Tests {
@@ -79,7 +82,9 @@ extension Tests {
         lossMeasured()
         lossLine()
         lossCompacted()
+        lossCounted()
         try await lossWatched()
+        try await lossHolds()
     }
 
     // MARK: The words
@@ -307,6 +312,82 @@ extension Tests {
         check(went == nil && stopped.end(after: 90, .cancelled)?.seconds == 90, "A compaction that came to nothing is not timed to the turn's end, and one that was stopped is until then")
     }
 
+    // MARK: The harness's count
+
+    @MainActor private static func lossCounted() {
+        /// A wait of 120 seconds on Ollama, after which the harness counts this.
+        func turn(_ words: ChatCacheWord = ChatCacheWord(), input: Int?, cached: Int?, model: String = "m", output: Int = 9, _ set: (SlowChat) -> Void = { _ in }, during: (SlowChat) -> Void = { _ in }) -> ChatTurnLoss? {
+            let chat = SlowChat(.counted, engine: "Ollama", model: model, words: words)
+            set(chat)
+            chat.begin(); chat.pass(60); during(chat); chat.word(after: 60)
+            chat.told(input: input, cached: cached, context: 43_000, output: output)
+            return chat.end(after: 30)
+        }
+        let words = ChatCacheWord()
+        check(turn(words, input: 43_000, cached: 0) == nil, "A count of 0 from an engine that never said more may be no count at all")
+        check(turn(words, input: 1_000, cached: 42_000) == nil, "A chat that came from the cache was not read again")
+        let said = turn(words, input: 43_000, cached: 0) { $0.meter.change(.model) }
+        check(said?.long == "about 2 min went to reading the chat again, after the model changed" && said?.tokens == 42_900
+              && said?.detail == "The model read 42,900 tokens a second time. Timed by the wait for its first word, as Ollama doesn't say what it does.",
+              "Once it has said more, 0 is 0: \(said?.long ?? "nothing")")
+        check(turn(words, input: 43_000, cached: 0, model: "other") == nil, "What one model's runner says vouches for no other's")
+        check(turn(words, input: 43_000, cached: nil) == nil && turn(words, input: nil, cached: nil) == nil, "A count that is missing is none")
+        check(turn(words, input: 100_000, cached: 40_000) == nil && turn(words, input: 14_000, cached: 29_000) == nil, "A long new message, or a third of the chat, is no loss")
+        let part = turn(words, input: 60_000, cached: 2_900)
+        check(part?.tokens == 40_000 && part?.seconds == 80, "The part of the wait that the new words took is not blamed on it: \(part?.seconds ?? 0)")
+        check(turn(words, input: 43_000, cached: 0) { $0.crowded = true } == nil
+              && turn(words, input: 43_000, cached: 0, during: { $0.crowded = true; $0.meter.beside(); $0.crowded = false }) == nil
+              && turn(words, input: 43_000, cached: 0, during: { $0.meter.agents(true); $0.meter.agents(false) }) == nil,
+              "While another chat or an agent was at work on the engine, the wait measures nothing")
+        check(turn(words, input: 43_000, cached: 0, during: { $0.say(.notice(id: "r", ChatNote(level: .info, text: "Trying again", retry: .init(attempt: 1)))) }) == nil, "Nor where the harness waited to ask again")
+        // A harness that keeps the thinking to itself, or sends a long call whole: the first word comes when most is written.
+        let some = turn(words, input: 43_000, cached: 0, output: 251)
+        check(turn(words, input: 43_000, cached: 0, output: 3_000) == nil && turn(words, input: 43_000, cached: 0, output: 451) == nil && some?.seconds == 90, "What the model wrote unseen is not blamed on reading, and where that may be most of the wait nothing is said: \(some?.seconds ?? 0)")
+        // The harness's own start is no reading.
+        check(turn(words, input: 43_000, cached: 0) { $0.meter.starts("Claude Code", with: 42_900) } == nil, "A harness that hasn't said that it runs may have been starting all that time")
+        let up = turn(words, input: 43_000, cached: 0, { $0.meter.starts("Claude Code", with: 42_900) }, during: { $0.meter.started(at: SlowChat.start + $0.now - 20) })
+        check(up?.long == "about 1 min 20 s went to reading the chat again, after Claude Code started again", "What it needed until it said so is left out: \(up?.long ?? "nothing")")
+
+        // The model was not there, and is.
+        func load(_ words: ChatCacheWord = ChatCacheWord(), context: Int? = 42_900, cached: Int? = nil, absent: Bool, came: Bool, late: Bool = false, _ set: (SlowChat) -> Void = { _ in }) -> SlowChat {
+            let chat = SlowChat(.counted, engine: "Ollama", words: words, context: context)
+            set(chat)
+            chat.meter.goes()
+            if absent { chat.meter.absent() }
+            chat.begin(); chat.word(after: 131)
+            let number = chat.meter.losses.answered?.number ?? 0
+            if came, !late { chat.meter.came(in: number) }
+            chat.told(input: 43_000, cached: cached, context: 43_000)
+            chat.end(after: 50)
+            if came, late { chat.meter.came(in: number) }
+            return chat
+        }
+        let loaded = load(absent: true, came: true)
+        check(loaded.loss?.long == "about 2 min 10 s went to loading the model and reading the chat again" && loaded.meter.figures["t2"]?.prefill == nil,
+              "Ollama had let the model go: loading and reading, by the wait for the first word, which is no reading speed: \(loaded.loss?.long ?? "nothing")")
+        check(load(absent: true, came: true, late: true).loss == loaded.loss && load(absent: true, came: true, late: true).meter.figures["t2"]?.prefill == nil, "Also where the answer comes after a short reply is over")
+        check(load(absent: false, came: true).loss == nil && load(absent: true, came: false).loss == nil, "There before, or never found under that name: nothing is known of a load")
+        check(load(context: nil, absent: true, came: true).loss == nil, "On a chat's first turn the harness's own long start can't be told from the load")
+        check(load(absent: true, came: true) { $0.crowded = true }.loss == nil && load(cached: 40_000, absent: true, came: true).loss == nil,
+              "Nor is it said beside another chat, or where the engine still had the chat after all")
+        // OpenCode and the like tell no tokens of a reply: then only what came first says whether the model was at it before.
+        func untold(_ first: ChatEvent, thinks: Bool?) -> ChatTurnLoss? {
+            let chat = SlowChat(.counted, engine: "Ollama", thinks: thinks)
+            chat.meter.absent()
+            chat.begin(); chat.pass(131); chat.say(first)
+            chat.meter.came(in: chat.meter.losses.answered?.number ?? 0)
+            return chat.end(after: 50)
+        }
+        let plain = ChatEvent.textDelta(id: "x", "Yes"), thought = ChatEvent.thinkingDelta(id: "x", "Let me see"), call = ChatEvent.toolStarted(id: "x", name: "write", kind: .edit, title: "a")
+        check(untold(plain, thinks: false)?.cause == .loadedAndRead && untold(thought, thinks: true)?.cause == .loadedAndRead && untold(plain, thinks: true) == nil && untold(plain, thinks: nil) == nil
+              && untold(call, thinks: false) == nil && untold(.text(id: "x", "Yes"), thinks: false) == nil,
+              "A model that may have thought or written before anything showed: its wait is not called loading")
+        let later = SlowChat(.counted, engine: "Ollama")
+        later.meter.absent(); later.meter.goes()
+        later.begin(); later.word(after: 128); later.meter.came(in: later.meter.losses.answered?.number ?? 0)
+        check(later.end(after: 50) == nil, "What was seen before an earlier message says nothing of this one")
+    }
+
     // MARK: Looking while nobody does
 
     /// Waits until this is so, on a busy Mac too.
@@ -318,7 +399,7 @@ extension Tests {
         watch.pause = 0.2
         watch.line = 0.1
         watch.runs = { runs }
-        watch.asks = { .init(sight: ChatEngineSight(way: .measured, name: "oMLX"), activity: { asked.next(); return EngineTurnActivity(loading: .init(seconds: 0.01, left: nil)) }) }
+        watch.asks = { .init(sight: ChatEngineSight(way: .measured, name: "oMLX", key: "m"), activity: { _ = asked.next(); return EngineTurnActivity(loading: .init(seconds: 0.01, left: nil)) }) }
         func tell(_ event: ChatEvent) { meter.take(event, turn: "t"); watch.follow() }
         /// How often the engine is asked in a while in which it would be asked three times, once what was under way is through.
         func more() async throws -> Int {
@@ -357,5 +438,41 @@ extension Tests {
         watch.follow()
         let over = try await more()
         check(over == 0, "And no more once the turn is over: \(over)")
+
+        // Whether the model is there: asked as the message goes and once after the first word, and of nobody but an engine on this Mac.
+        func goes(_ answers: [Bool?], way: ChatEngineSight.Way?, steps: Int = 1) async throws -> (asked: Int, wait: ChatTurnLosses.Wait?) {
+            let meter = ChatTurnMeter(), watch = ChatTurnWatch(meter), asked = Asked(answers)
+            watch.asks = { way.map { .init(sight: ChatEngineSight(way: $0, name: "Ollama", key: "m"), holds: { asked.next() }) } }
+            /// Until it has been asked so often, and what it answered is taken in.
+            func asks(_ count: Int) async throws {
+                try await lossUntil { asked.count >= count || way != .counted }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            watch.goes()
+            try await asks(1)
+            meter.take(.turnStarted(id: "t"), turn: "t"); watch.follow()
+            for step in 0 ..< steps {
+                meter.take(.textDelta(id: "w\(step)", "Yes"), turn: "t"); watch.follow()
+                meter.take(.textDelta(id: "w\(step)", "."), turn: "t"); watch.follow()
+            }
+            try await asks(answers.first == false ? 2 : 1)
+            return (asked.count, meter.losses.answered)
+        }
+        let came = try await goes([false, true], way: .counted), there = try await goes([true], way: .counted), never = try await goes([false, false], way: .counted)
+        check(came.asked == 2 && came.wait?.absent == true && came.wait?.came == true && there.asked == 1 && there.wait?.absent == false && never.asked == 2 && never.wait?.came == false,
+              "A model is looked for as the message goes, and again only where it was missing: \(came.asked), \(there.asked), \(never.asked)")
+        let silent = try await goes([nil], way: .counted), measured = try await goes([false], way: .measured), cloud = try await goes([false], way: nil)
+        check(silent.asked == 1 && silent.wait?.absent == false && measured.asked == 0 && cloud.asked == 0, "One that doesn't say is asked no more, oMLX says it otherwise, and a cloud model or another computer is not asked at all")
+    }
+
+    // MARK: Whether an engine has a model in memory
+
+    @MainActor private static func lossHolds() async throws {
+        let router = Data(#"{"data": [{"id": "a", "status": {"value": "loaded"}}, {"id": "b", "status": {"value": "unloaded"}}, {"id": "c", "status": {"value": "loading"}}, {"id": "d"}]}"#.utf8)
+        func llama(_ name: String) -> Bool? { EndpointEngine.holds([name], in: router, preset: .llama) }
+        let studio = Data(#"{"models": [{"key": "a", "loaded_instances": [{"id": "a"}]}, {"key": "b", "loaded_instances": []}, {"key": "c"}]}"#.utf8)
+        func lm(_ name: String) -> Bool? { EndpointEngine.holds([name], in: studio, preset: .lmstudio) }
+        check(llama("a") == true && llama("b") == false && llama("c") == false && llama("d") == nil && llama("x") == nil, "llama-server's router says which model it has, and a server of one model says nothing of it")
+        check(lm("a") == true && lm("b") == false && lm("c") == nil && lm("x") == nil && EndpointEngine.holds(["a"], in: Data("[]".utf8), preset: .lmstudio) == nil, "LM Studio by the instances it has loaded")
     }
 }

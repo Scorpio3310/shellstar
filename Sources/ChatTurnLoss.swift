@@ -117,12 +117,25 @@ struct ChatEngineSight: Sendable {
     enum Way: Equatable, Sendable {
         /// The engine says what it does and for how long: oMLX.
         case measured
-        /// It says nothing of that.
+        /// It says nothing of that: what the harness counts of each request tells whether the chat was read again.
         case counted
     }
     var way: Way
     /// "Ollama", "LM Studio".
     var name: String
+    /// The engine and the model on it, for what holds of these two alone.
+    var key: String
+    /// The model thinks before it answers. Nil where nobody says.
+    var thinks: Bool?
+}
+
+/// The engines that have said, for a harness and a model, how much of a prompt they held. A zero from one that never said more may
+/// stand for no answer at all: Ollama writes 0 where its runner says nothing, and Pi's and Codex's missing count is read as 0.
+@MainActor final class ChatCacheWord {
+    static let shared = ChatCacheWord()
+    private var said: Set<String> = []
+    func heard(_ key: String) { said.insert(key) }
+    func vouches(_ key: String) -> Bool { said.contains(key) }
 }
 
 /// Adds up, over one turn, what its waits for the model went to. It is told what the app hears, with the time, and has no clock and
@@ -134,6 +147,8 @@ struct ChatTurnLosses: Sendable {
         var began: Date
         /// Where the model runs. Nil for another computer and for a cloud model, of which nothing is said.
         var sight: ChatEngineSight?
+        /// When the harness had said that it runs: what it needs for its own start is no reading. Nil until then.
+        var from: Date?
         /// How long it was, once the model answered.
         var took: TimeInterval?
         /// What the conversation took before this request.
@@ -143,7 +158,16 @@ struct ChatTurnLosses: Sendable {
         var loading: TimeInterval?
         /// The requests that were read alone on the model, by their ids.
         var reads: [String: Read] = [:]
+        /// Something else was at work on the engine, or in the way: the length of the wait measures nothing.
+        var disturbed = false
+        /// The model was not in memory as it was asked, and was there once it had answered.
+        var absent = false
+        var came = false
+        /// What came first of the answer.
+        var sign = Sign.words
     }
+    /// How an answer began: with a piece of its words or its thinking, or with something whole, whose writing nobody saw.
+    enum Sign: Equatable, Sendable { case words, thinking, whole }
     struct Read: Sendable {
         var prompt: Int
         var cached: Int
@@ -164,12 +188,14 @@ struct ChatTurnLosses: Sendable {
     }
     private enum Kind: CaseIterable { case read, loaded, both, compacted }
 
-    /// Agents of the chat are at work: the engine's list doesn't say whose a request is.
-    var agents = false
+    /// Agents of the chat are at work: the engine's list doesn't say whose a request is, and they share the engine with the chat.
+    var agents = false { didSet { if agents { disturb() } } }
     /// What the conversation takes, by the harness's last count. Nil where the next request will not begin with it.
     private(set) var conversation: Int?
     /// What changed since the last request was sent.
     private var changes: [ChatTurnLoss.Change] = []
+    /// The harness has said that it runs.
+    private var runs = true
 
     private(set) var wait: Wait?
     /// The wait before it, until the harness's count of that request is in.
@@ -178,6 +204,9 @@ struct ChatTurnLosses: Sendable {
     private var began: Date?
     private var sums: [Kind: Sum] = [:]
     private var compacting: (since: Date, automatic: Bool)?
+    /// The model was not in memory as the message went that begins the next turn. And: the first wait of the turn that runs.
+    private var gone = false
+    private var opening = 0
     /// The line the chat's message stands in: since when, for whom how long, for whom now, and since when for that one.
     private var line: (since: Date, names: [String: TimeInterval], now: String, from: Date)?
     /// How long the message waited that begins the next turn, and until when; and the one that began this.
@@ -194,6 +223,12 @@ struct ChatTurnLosses: Sendable {
     mutating func starts(_ harness: String, with context: Int?) {
         if let context, context > 0 { conversation = context }
         if conversation != nil { change(.started(harness)) }
+        runs = false
+    }
+    /// The harness has said that it runs.
+    mutating func started(at now: Date) {
+        runs = true
+        if wait != nil, wait?.from == nil { wait?.from = now }
     }
     /// The next request does not begin with what the last one had: the conversation was cleared or compacted, or goes on from an
     /// earlier message.
@@ -220,7 +255,7 @@ struct ChatTurnLosses: Sendable {
         if line == nil { line = (held.since, [:], name, held.since) } else { line?.now = name }
     }
     /// The message did not go, or what went begins no turn of its own.
-    mutating func gaveUp() { (line, stood) = (nil, nil) }
+    mutating func gaveUp() { (line, stood, gone) = (nil, nil, false) }
     /// A turn that begins later than this after its message's turn in line had come is another one.
     static let late: TimeInterval = 300
 
@@ -233,20 +268,24 @@ struct ChatTurnLosses: Sendable {
         if let stood, now.timeIntervalSince(stood.until) < Self.late { first = (stood.name, stood.seconds) }
         stood = nil
         ask(at: now, on: sight)
+        opening = number
+        if gone { wait?.absent = true }
+        gone = false
     }
     /// The model is asked, and the wait for its first word begins.
     mutating func ask(at now: Date, on sight: ChatEngineSight?) {
         guard began != nil else { return }
         number += 1
         compacting = nil
-        wait = Wait(number: number, began: now, sight: sight, before: conversation, changes: changes)
+        wait = Wait(number: number, began: now, sight: sight, from: runs ? now : nil, before: conversation, changes: changes, disturbed: agents)
     }
     /// The model answers.
-    mutating func answers(at now: Date) {
+    mutating func answers(at now: Date, with sign: Sign) {
         // Words came where it was to compact: whatever became of that, nobody said how long it took.
         compacting = nil
         guard var wait else { return }
         wait.took = max(0, now.timeIntervalSince(wait.began))
+        wait.sign = sign
         // What was counted meanwhile is of the request before, or already of this one: the smaller of the two is what both had.
         if let known = wait.before { wait.before = min(known, conversation ?? known) }
         changes.removeAll { wait.changes.contains($0) }
@@ -256,11 +295,12 @@ struct ChatTurnLosses: Sendable {
     mutating func counted(_ context: Int?) {
         if let context, context > 0 { conversation = context }
     }
-    /// What the harness told of the request that was answered last, before the next one is, or the turn is over.
-    mutating func settle(_ told: ChatUsage?) {
+    /// What the harness told of the request that was answered last, before the next one is, or the turn is over. `unseen`: how long the
+    /// tokens took that it told and nobody saw come, as where it keeps the thinking to itself. Nil where it tells none.
+    @MainActor mutating func settle(_ told: ChatUsage?, unseen: TimeInterval?, by words: ChatCacheWord, harness: String) {
         guard let done = answered else { return }
         answered = nil
-        tally(done, told)
+        tally(done, told, unseen, words, harness)
     }
     /// The harness compacts the conversation, or has.
     mutating func compacts(_ compaction: ChatCompaction, at now: Date, on sight: ChatEngineSight?) {
@@ -282,6 +322,8 @@ struct ChatTurnLosses: Sendable {
 
     // MARK: What is seen while it waits
 
+    /// Something else is at work on the engine, or the harness waits by itself before it asks again.
+    mutating func disturb() { wait?.disturbed = true }
     /// A look at the engine's own list.
     mutating func heard(_ activity: EngineTurnActivity, at now: Date) {
         // Of two requests on the model nobody says which is this chat's.
@@ -298,10 +340,17 @@ struct ChatTurnLosses: Sendable {
         }
         self.wait = wait
     }
+    /// The model was not in memory as the message went that begins the next turn, or has begun it meanwhile.
+    mutating func absent() { if began == nil { gone = true } else { absent(in: opening) } }
+    mutating func absent(in number: Int) { if wait?.number == number { wait?.absent = true } }
+    /// Another message goes.
+    mutating func goes() { gone = false }
+    /// The model is there, now that it has answered.
+    mutating func came(in number: Int) { if answered?.number == number { answered?.came = true } }
 
     // MARK: What it comes to
 
-    private mutating func tally(_ wait: Wait, _ told: ChatUsage?) {
+    @MainActor private mutating func tally(_ wait: Wait, _ told: ChatUsage?, _ unseen: TimeInterval?, _ words: ChatCacheWord, _ harness: String) {
         guard let sight = wait.sight, let took = wait.took else { return }
         func add(_ kind: Kind, _ seconds: TimeInterval, of whole: TimeInterval, about: Bool, tokens: Int? = nil) {
             var sum = sums[kind] ?? Sum()
@@ -320,7 +369,21 @@ struct ChatTurnLosses: Sendable {
             } else if let read {
                 add(.read, read.seconds, of: took, about: false, tokens: read.tokens)
             }
-        case .counted: break
+        case .counted:
+            let key = harness + "\u{0}" + sight.key
+            if let cached = told?.cachedInput, cached > 0 { words.heard(key) }
+            guard !wait.disturbed, let from = wait.from, let before = wait.before, before > 0 else { return }
+            // The wait for the first word is no measure where the model may have thought or written all the while.
+            guard let unseen = unseen ?? (wait.sign == .thinking || wait.sign == .words && sight.thinks == false ? 0 : nil), unseen * 4 <= took else { return }
+            let whole = took - max(0, from.timeIntervalSince(wait.began)) - unseen
+            guard whole > 0 else { return }
+            let held = told?.cachedInput.flatMap { $0 > 0 || words.vouches(key) ? $0 : nil }
+            if wait.absent, wait.came {
+                // A model that has just come has nothing of the chat. One that held half of it was there all along.
+                if (held ?? 0) * 2 < before { add(.both, whole, of: took, about: true) }
+            } else if let held, let new = told?.input, new > 0, case let again = min(before, held + new) - held, again * 2 >= before {
+                add(.read, whole * Double(again) / Double(new), of: took, about: true, tokens: again)
+            }
         }
     }
     /// What of the wait's one request had been read before, by the engine's own list: the tokens, and their part of its time.
@@ -343,13 +406,13 @@ struct ChatTurnLosses: Sendable {
     }
 
     /// The turn is over: the one cause that took longest, where that is worth a sentence. `stopped`: by the person.
-    mutating func finish(at now: Date, stopped: Bool) -> ChatTurnLoss? {
+    @MainActor mutating func finish(at now: Date, stopped: Bool, by words: ChatCacheWord, harness: String) -> ChatTurnLoss? {
         defer { (began, wait, answered, compacting, first, sums) = (nil, nil, nil, nil, nil, [:]) }
         guard let began else { return nil }
         // It ended while it waited: what the engine had said until then stands. The wait alone says nothing.
         if var open = wait, open.sight?.way == .measured {
             open.took = max(0, now.timeIntervalSince(open.began))
-            tally(open, nil)
+            tally(open, nil, nil, words, harness)
         }
         if stopped, let compacting, compacting.automatic { compacted(for: now.timeIntervalSince(compacting.since)) }
         let turn = max(0, now.timeIntervalSince(began))

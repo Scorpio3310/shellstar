@@ -115,9 +115,12 @@ extension PickerState {
     func asks(of chat: OpenChat) -> ChatTurnWatch.Asks? {
         let model = chat.conversation?.model ?? chat.model
         guard let engine = terminals.engine(chat), engine.local, !model.isEmpty else { return nil }
-        let names = engineNames(model)
+        let names = engineNames(model), id = chat.id
         let name = (engine as? EndpointEngine).map { $0.settings.preset == .generic ? "" : $0.settings.preset.name } ?? engine.name
-        return ChatTurnWatch.Asks(sight: ChatEngineSight(way: engine.kind == .omlx ? .measured : .counted, name: name), activity: { await EngineTurnActivity.read(engine, model: names) })
+        return ChatTurnWatch.Asks(sight: ChatEngineSight(way: engine.kind == .omlx ? .measured : .counted, name: name, key: (engine.line ?? engine.identity) + "\u{0}" + model,
+                                                               thinks: catalog.model(model)?.traits.thinking),
+                                  activity: { await EngineTurnActivity.read(engine, model: names) }, holds: { await engine.holds(names) },
+                                  crowded: { [weak self] in self?.terminals.turns.beside(id) ?? false })
     }
 
     /// Whether nothing was ever said in a chat's conversation: the app's record, which takes in every conversation with a

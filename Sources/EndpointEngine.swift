@@ -433,6 +433,20 @@ struct EndpointEngine: Engine {
         return Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: name)
     }
 
+    /// By LM Studio's list, or the one of llama-server's router. A server of one model has it for as long as it runs, and says no state.
+    func holds(_ names: [String]) async -> Bool? {
+        guard settings.preset != .generic, settings.loopback, let link = await link() else { return nil }
+        defer { link.close() }
+        guard let (code, data) = try? await link.send(settings.preset == .lmstudio ? "/api/v1/models" : "/v1/models"), code == 200 else { return nil }
+        return EndpointEngine.holds(names, in: data, preset: settings.preset)
+    }
+    static func holds(_ names: [String], in data: Data, preset: EndpointPreset) -> Bool? {
+        let list = object(data)?[preset == .lmstudio ? "models" : "data"] as? [[String: Any]] ?? []
+        guard let entry = list.first(where: { names.contains($0[preset == .lmstudio ? "key" : "id"] as? String ?? "") }) else { return nil }
+        if preset == .lmstudio { return (entry["loaded_instances"] as? [Any]).map { !$0.isEmpty } }
+        return ((entry["status"] as? [String: Any])?["value"] as? String).map { $0 == "loaded" }
+    }
+
     // MARK: Loading and unloading
 
     func change(_ change: Catalog.Change, _ id: String) async -> Outcome {

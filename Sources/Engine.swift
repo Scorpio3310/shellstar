@@ -67,6 +67,8 @@ protocol Engine: Sendable {
     func prepare(_ id: String) async -> Outcome
     /// Requests it is answering or holding. Nil when it does not say.
     func activity() async -> Int?
+    /// Whether it has a model in memory, by any of the names it may go by. Nil when it doesn't say, or says it otherwise, as oMLX does.
+    func holds(_ names: [String]) async -> Bool?
     /// How many requests it answers at once, for chats that take turns (see `ChatTurns`). Nil when it does not say.
     func places() async -> Int?
     /// How fast each model works at this moment. Nil when it does not say.
@@ -88,6 +90,7 @@ extension Engine {
     var target: Recipe.Target? { nil }
     var local: Bool { true }
     func places() async -> Int? { nil }
+    func holds(_ names: [String]) async -> Bool? { nil }
     func prepare(_ id: String) async -> Outcome { await change(.load, id) }
 }
 

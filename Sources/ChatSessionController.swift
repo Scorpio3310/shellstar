@@ -953,6 +953,7 @@ final class ChatSessionController {
         // It waits in the queue, which shows it.
         guard mayGo(text, attachments) else { underway = nil; return }
         wrote(text)
+        if transcript.openTurn == nil { watch.goes() }
         let files = untold, servers = endedServers
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
@@ -1597,7 +1598,7 @@ final class ChatSessionController {
             // Who writes, for the count of what comes; the model may be named only as the program starts.
             if !event.piece { meter.writer = (harness, model) }
             meter.take(event, turn: transcript.openTurn?.id, at: came)
-            if !event.piece { watch.follow() }
+            if !event.piece || meter.losses.answered?.absent == true { watch.follow() }
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
@@ -1606,6 +1607,7 @@ final class ChatSessionController {
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
         switch event {
         case .session(let id, let named, let mode):
+            meter.started(at: came)
             if let id, KeptChat.named(id), id != session {
                 let before = session
                 session = id

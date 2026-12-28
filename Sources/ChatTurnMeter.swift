@@ -257,10 +257,17 @@ final class ChatTurnMeter {
     let clock = ChatStepClock()
     /// What the turn's waits for the model went to (see ChatTurnLoss.swift).
     @ObservationIgnored private(set) var losses = ChatTurnLosses()
-    /// Where the chat's model runs.
+    /// Where the chat's model runs, and whether another chat of the app is at work there now.
     @ObservationIgnored var sight: @MainActor () -> ChatEngineSight? = { nil }
+    @ObservationIgnored var crowded: @MainActor () -> Bool = { false }
+    @ObservationIgnored private let words: ChatCacheWord
     /// When the engine said last what it does.
     @ObservationIgnored private(set) var heardAt: Date?
+    /// A turn that ended before it was known whether the model had come into memory: its waits as they were, and what was told of the
+    /// last one.
+    @ObservationIgnored private var open: (losses: ChatTurnLosses, told: ChatUsage?, ended: Date, stopped: Bool, turn: String, read: Double?, unseen: TimeInterval?)?
+    /// When the model last answered, or was at it.
+    @ObservationIgnored private var worked: Date?
 
     @ObservationIgnored private var turn: String?
     @ObservationIgnored private var began: Date?
@@ -307,7 +314,10 @@ final class ChatTurnMeter {
     /// When the prompt that is being read will be.
     @ObservationIgnored private(set) var reads = ChatReadingEnd()
 
-    init(scales: TokenScales = .shared) { self.scales = scales }
+    init(scales: TokenScales = .shared, words: ChatCacheWord = .shared) {
+        self.scales = scales
+        self.words = words
+    }
 
     /// Notes an event at `now`, with the turn it went into.
     func take(_ event: ChatEvent, turn open: String?, at now: Date = Date()) {
@@ -317,14 +327,19 @@ final class ChatTurnMeter {
         if let open, open != turn { begin(open, at: now) }
         switch inner {
         case .textDelta(let id, let piece), .thinkingDelta(let id, let piece), .thinkingSummaryDelta(let id, let piece), .toolInputDelta(let id, let piece):
-            answered(at: now, own: own)
+            let sign: ChatTurnLosses.Sign = switch inner {
+            case .textDelta: .words
+            case .toolInputDelta: .whole
+            default: .thinking
+            }
+            answered(at: now, own: own ? sign : nil)
             // A subagent writes beside the chat's own model, or while that waits for it.
             if own { count(piece, of: id, at: now) }
         case .toolStarted:
-            answered(at: now, own: own)
+            answered(at: now, own: own ? .whole : nil)
             if own { request.called = true }
         case .text, .thinking:
-            answered(at: now, own: own)
+            answered(at: now, own: own ? .whole : nil)
         case .messageStopped:
             if own { pace.rest() }
         // It is told what its agents came back with, and reads that.
@@ -333,15 +348,17 @@ final class ChatTurnMeter {
             if own { pace.rest() }
             if turn != nil {
                 ask(at: now)
-                if own { losses.ask(at: now, on: sight()) }
+                if own { losses.ask(at: now, on: sight()); beside() }
             }
         case .compaction(_, let compaction):
             guard own else { break }
             losses.compacts(compaction, at: now, on: sight())
             // The wait begins anew once it is through.
-            if turn != nil { if compaction.done { ask(at: now) } else { asked = nil } }
+            if turn != nil { if compaction.done { ask(at: now); beside() } else { asked = nil } }
         case .cleared:
             losses.forget()
+        case .notice(_, let note):
+            if own, note.retry != nil { losses.disturb() }
         case .usage(let usage):
             if own { losses.counted(usage.context) }
             // Said again as a request goes on, and once more after a compaction: the last word on each request counts.
@@ -363,6 +380,8 @@ final class ChatTurnMeter {
     func change(_ change: ChatTurnLoss.Change) { losses.change(change) }
     /// A new run of the harness begins, on a conversation of so many tokens.
     func starts(_ harness: String, with context: Int?) { losses.starts(harness, with: context) }
+    /// The harness has said that it runs.
+    func started(at now: Date = Date()) { losses.started(at: now) }
     /// The conversation goes on from an earlier message.
     func forget() { losses.forget() }
     /// The chat's message waits for its turn on the engine, or not any more. And: it was put back.
@@ -370,6 +389,28 @@ final class ChatTurnMeter {
     func gaveUp() { losses.gaveUp() }
     /// Agents of the chat are at work.
     func agents(_ live: Bool) { if losses.agents != live { losses.agents = live } }
+    /// Another chat on the engine makes this one's wait longer, and how much nobody says.
+    func beside() { if let wait = losses.wait, wait.sight?.way == .counted, !wait.disturbed, crowded() { losses.disturb() } }
+    /// The model was not in memory as the message goes; as the wait of this number began; and is there now that the model has answered.
+    func goes() { losses.goes() }
+    func absent(in number: Int? = nil) { if let number { losses.absent(in: number) } else { losses.absent() } }
+    func came(in number: Int) {
+        if losses.answered?.number == number {
+            // The wait was for more than reading.
+            (readFor, loaded) = (nil, true)
+            return losses.came(in: number)
+        }
+        guard var late = open, late.losses.answered?.number == number else { return }
+        open = nil
+        figures[late.turn]?.prefill = late.read
+        newest?.prompt = late.read
+        late.losses.came(in: number)
+        late.losses.settle(late.told, unseen: late.unseen, by: words, harness: writer.harness)
+        guard let loss = late.losses.finish(at: late.ended, stopped: late.stopped, by: words, harness: writer.harness) else { return }
+        figures[late.turn, default: ChatTurnFigures()].loss = loss
+    }
+    /// The model was asked nothing for this long as the current wait began: the engine may have let it go.
+    var idle: TimeInterval { losses.wait.flatMap { wait in worked.map { wait.began.timeIntervalSince($0) } } ?? 0 }
 
     /// What the engine says now, for the turn that runs.
     func heard(_ activity: EngineTurnActivity?, at now: Date = Date()) {
@@ -434,7 +475,9 @@ final class ChatTurnMeter {
         turn = id
         began = now
         ask(at: now)
+        open = nil
         losses.begin(at: now, on: sight())
+        beside()
         firstToken = nil
         answering = nil
         wrote = nil
@@ -460,8 +503,10 @@ final class ChatTurnMeter {
         tokens = nil
         engine = nil
     }
-    private func answered(at now: Date, own: Bool) {
+    /// `own`: how the chat's own model began, and nil for a subagent's.
+    private func answered(at now: Date, own: ChatTurnLosses.Sign?) {
         guard turn != nil else { return }
+        defer { if own != nil { worked = now } }
         if answering == nil {
             answering = now
             settle()
@@ -472,9 +517,10 @@ final class ChatTurnMeter {
             }
             if firstToken == nil, let began { firstToken = now.timeIntervalSince(began) }
         }
-        if own, losses.wait != nil {
-            losses.settle(nil)
-            losses.answers(at: now)
+        if let own, losses.wait != nil {
+            beside()
+            losses.settle(nil, unseen: nil, by: words, harness: writer.harness)
+            losses.answers(at: now, with: own)
         }
         wrote = now
         if asked != nil { asked = nil }
@@ -490,9 +536,17 @@ final class ChatTurnMeter {
         answering = nil
         wrote = nil
     }
+    /// How long the tokens took that the harness told of the current request and that nobody saw come: thinking that it keeps to
+    /// itself, or a call that it sends whole. Within a quarter of them the app's own count may be wrong. Nil where it told none.
+    private var unseen: TimeInterval? {
+        guard let output = told?.output, output > 0 else { return nil }
+        let seen = scales[writer.harness, writer.model].tokens(request.count, of: written), left = Double(output) - seen
+        guard left * 4 > Double(output) else { return 0 }
+        return left / max(1, request.seconds >= 1 && seen > 0 ? seen / request.seconds : newest?.generation ?? 10)
+    }
     /// The count of the request before goes to the turn's, once the next one is answered or the turn is over.
     private func settle() {
-        losses.settle(told)
+        losses.settle(told, unseen: unseen, by: words, harness: writer.harness)
         guard let told else { return }
         func sum(_ a: Int?, _ b: Int?) -> Int? { a == nil && b == nil ? nil : (a ?? 0) + (b ?? 0) }
         total = ChatUsage(input: sum(total.input, told.input), cachedInput: sum(total.cachedInput, told.cachedInput),
@@ -513,6 +567,7 @@ final class ChatTurnMeter {
     }
     private func finish(_ said: ChatUsage?, at now: Date, stopped: Bool = false) {
         close(at: now)
+        if let turn, let last = losses.answered, last.absent, !last.came { open = (losses, told, now, stopped, turn, Self.speed(readings), unseen) }
         settle()
         defer {
             turn = nil
@@ -543,7 +598,7 @@ final class ChatTurnMeter {
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens: of those without
         // a load, where there was one.
         result.prefill = prefill ?? Self.speed(loaded ? readings : (tokens: input, seconds: waited))
-        result.loss = losses.finish(at: now, stopped: stopped)
+        result.loss = losses.finish(at: now, stopped: stopped, by: words, harness: writer.harness)
         if !result.empty { figures[turn] = result }
         if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill, about: result.about) }
     }

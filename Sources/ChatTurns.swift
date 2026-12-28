@@ -196,6 +196,12 @@ final class ChatTurns {
         entries.removeAll { $0.waiter.id == id }
         soon()
     }
+    /// Whether another of the app's chats, or the benchmark, is at work on the engine of this one, whether or not they take turns.
+    func beside(_ id: UUID) -> Bool {
+        let facts = facts()
+        guard let line = facts.first(where: { $0.id == id })?.engine?.line else { return false }
+        return benchmark()?.line == line || !holders(line, among: facts, except: id).isEmpty
+    }
     /// Whether one of the app's chats is at work on the engine of this line.
     func working(_ line: String) -> Bool { !holders(line, among: facts(), except: nil).isEmpty }
 

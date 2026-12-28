@@ -272,6 +272,15 @@ struct OllamaEngine: Engine {
             return .failed("Ollama could not \(change.rawValue) this model (HTTP \(code)).")
         } catch { return .failed(Catalog(state: Catalog.failure(error), engine: name).message) }
     }
+    /// `/api/ps` has a model from the moment its program is up, before it is all read from the disk. Ollama takes a name without its
+    /// tag for the latest.
+    func holds(_ names: [String]) async -> Bool? {
+        guard let link = ServerLink(base: base, token: token) else { return nil }
+        defer { link.close() }
+        guard let (code, data) = try? await link.send("/api/ps"), code == 200, let running = try? JSONDecoder().decode(Running.self, from: data) else { return nil }
+        let known = names + names.map { $0 + ":latest" }
+        return running.models.contains { known.contains($0.name) }
+    }
     func activity() async -> Int? { nil }
     func pace() async -> [String: Pace]? { nil }
     func speeds() -> [String: Speed] { [:] }

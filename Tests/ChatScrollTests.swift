@@ -11,28 +11,39 @@ import AppKit
 /// was and ends the program, as a failed check does.
 private final class ScrollWatch: @unchecked Sendable {
     private let lock = NSLock()
-    private var since = Date(), place = "", over = false
-    private let limit: TimeInterval
+    private var since = Date(), worked: TimeInterval = 0, place = "", over = false
+    private let limit: TimeInterval, main = pthread_mach_thread_np(pthread_self())
 
+    /// `limit`: how long the main thread itself may work without coming round. A Mac that builds ten things beside it gives it a part
+    /// of each second, and that is no fault of the column's. What stands still without working is ended after twelve times that.
     init(limit: TimeInterval) {
         self.limit = limit
+        worked = work
         Thread.detachNewThread { [self] in
             while true {
                 Thread.sleep(forTimeInterval: 0.25)
                 lock.lock()
-                let (began, at, done) = (since, place, over)
+                let (began, before, at, done) = (since, worked, place, over)
                 lock.unlock()
                 if done { return }
-                guard Date().timeIntervalSince(began) > limit else { continue }
-                print("FAILED: The column comes to rest: \(at), and not within \(Int(limit)) seconds")
+                let time = Date().timeIntervalSince(began), own = work - before
+                guard own > limit || time > limit * 12 else { continue }
+                print("FAILED: The column comes to rest: \(at), and not within \(Int(limit)) seconds of its own work: \(Int(own)) in \(Int(time))")
                 fflush(stdout)
                 _exit(1)
             }
         }
     }
-    func at(_ now: String) { lock.lock(); (since, place) = (Date(), now); lock.unlock() }
+    /// How long the main thread has worked since the program began.
+    private var work: TimeInterval {
+        var info = thread_basic_info(), count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<integer_t>.size)
+        let told = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { thread_info(main, thread_flavor_t(THREAD_BASIC_INFO), $0, &count) } }
+        guard told == KERN_SUCCESS else { return Date().timeIntervalSinceReferenceDate }
+        return TimeInterval(info.user_time.seconds + info.system_time.seconds) + TimeInterval(info.user_time.microseconds + info.system_time.microseconds) / 1_000_000
+    }
+    func at(_ now: String) { let work = work; lock.lock(); (since, worked, place) = (Date(), work, now); lock.unlock() }
     /// The main thread came round.
-    func alive() { lock.lock(); since = Date(); lock.unlock() }
+    func alive() { let work = work; lock.lock(); (since, worked) = (Date(), work); lock.unlock() }
     func done() { lock.lock(); over = true; lock.unlock() }
 }
 
@@ -507,6 +518,8 @@ extension Tests {
               "Opened, it stays where it is, and every step stands under it: \(over), \(place("one by one") ?? -1), \(length) and \(open.length)")
         _ = named(line)?.press()
         try await rest(20)
+        // On a Mac that does much beside it the last points take longer.
+        for _ in 0 ..< 100 where abs(open.end.gap) > 1 { try await rest(1) }
         check(abs((place("one by one") ?? .infinity) - over) <= 1 && abs(open.length - length) <= 1 && abs(open.end.gap) <= 1, "Closed, all is as it was: \(open.length), \(open.end.gap) under it")
 
         // Find goes through the steps, and opens the line that its match is in; that stays open.

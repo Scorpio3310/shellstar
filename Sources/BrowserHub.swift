@@ -1781,11 +1781,20 @@ struct BrowserDoing: Sendable, Equatable {
         return Put(done: done, facts: facts, step: "Filled " + Self.called(element, ref),
                    odd: facts.map { Self.called(element, ref) + " holds something else than was given. " + $0 }, now: now)
     }
-    /// A date or a time as people write it, `15.1.2027`, `01/15/2027`, `2:30 PM`, in the form the field takes. Nil for one that
+    /// A date or a time as people write it, `15.1.2027`, `01/15/2027`, `Jan 15, 2027`, `2:30 PM`, in the form the field takes. Nil for one that
     /// has that form, and for one that could mean two days, such as 01/02/2027: the field then refuses it.
     nonisolated static func fitted(_ kind: String, _ text: String) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        /// `Jan`, `Sept.` or `January`: its number.
+        func month(_ name: some StringProtocol) -> Int? {
+            let names = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+            return name.count < 3 ? nil : names.firstIndex { $0.hasPrefix(name.lowercased()) }.map { $0 + 1 }
+        }
         func day(_ text: String) -> String? {
+            // With the month's name it can be one day only, whichever comes first. A weekday before it says nothing more.
+            let plain = text.replacing(/^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/.ignoresCase(), with: "")
+            if let match = plain.wholeMatch(of: /([A-Za-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})/), let month = month(match.1), let day = Int(match.2) { return String(format: "%@-%02d-%02d", String(match.3), month, day) }
+            if let match = plain.wholeMatch(of: /(\d{1,2})(?:st|nd|rd|th|\.)?\s+(?:of\s+)?([A-Za-z]+)\.?,?\s+(\d{4})/), let month = month(match.2), let day = Int(match.1) { return String(format: "%@-%02d-%02d", String(match.3), month, day) }
             if let iso = text.wholeMatch(of: /(\d{4})[.\/-](\d{1,2})[.\/-](\d{1,2})/), let month = Int(iso.2), let day = Int(iso.3) { return String(format: "%@-%02d-%02d", String(iso.1), month, day) }
             guard let match = text.wholeMatch(of: /(\d{1,2})([.\/-])\s?(\d{1,2})[.\/-]\s?(\d{4})/), let first = Int(match.1), let second = Int(match.3) else { return nil }
             // With dots the day comes first wherever dates are written so. With other marks it depends on who writes, and only a
@@ -1804,12 +1813,17 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let fit: String?
         switch kind {
-        case "date": fit = day(String(text.prefix { $0 != "T" }))
+        case "date": fit = day(text) ?? day(String(text.prefix { $0 != "T" }))
         case "time": fit = hour(text)
         case "datetime-local":
-            let parts = text.split(maxSplits: 1) { $0 == "T" || $0 == " " }.map(String.init)
-            fit = parts.count == 2 ? day(parts[0]).flatMap { date in hour(parts[1]).map { date + "T" + $0 } } : nil
-        case "month": fit = text.wholeMatch(of: /(\d{1,2})[.\/-]\s?(\d{4})/).flatMap { match in Int(match.1).map { String(format: "%@-%02d", String(match.2), $0) } }
+            // Where the date ends: "Jan 15, 2027 at 2:30 PM" has spaces in both.
+            fit = text.indices.lazy.filter { text[$0] == "T" || text[$0] == " " }.compactMap { at in
+                let head = text[..<at].replacing(/,?(?:\s+at)?$/, with: "")
+                return day(String(head)).flatMap { date in hour(String(text[text.index(after: at)...])).map { date + "T" + $0 } }
+            }.first
+        case "month":
+            fit = text.wholeMatch(of: /(\d{1,2})[.\/-]\s?(\d{4})/).flatMap { match in Int(match.1).map { String(format: "%@-%02d", String(match.2), $0) } }
+                ?? text.wholeMatch(of: /([A-Za-z]+)\.?,?\s+(\d{4})/).flatMap { match in month(match.1).map { String(format: "%@-%02d", String(match.2), $0) } }
         default: fit = nil
         }
         return fit == text ? nil : fit

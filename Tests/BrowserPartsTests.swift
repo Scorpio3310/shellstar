@@ -211,10 +211,12 @@ extension Tests {
     static func partsDates(_ temp: URL) async throws {
         for (kind, given, wanted) in [("date", "15.1.2027", "2027-01-15"), ("date", "3. 4. 2027", "2027-04-03"), ("date", "01/15/2027", "2027-01-15"), ("date", "15/01/2027", "2027-01-15"), ("date", "2027/1/5", "2027-01-05"),
                                       ("date", "2027-01-15T10:00", "2027-01-15"), ("time", "2:30 PM", "14:30"), ("time", "12:05 am", "00:05"), ("time", "9.15", "09:15"), ("time", "7pm", "19:00"),
-                                      ("datetime-local", "15.1.2027 9:05", "2027-01-15T09:05"), ("month", "1/2027", "2027-01")] {
+                                      ("datetime-local", "15.1.2027 9:05", "2027-01-15T09:05"), ("month", "1/2027", "2027-01"),
+                                      ("date", "Jan 15, 2027", "2027-01-15"), ("date", "January 5 2027", "2027-01-05"), ("date", "15 Sept. 2027", "2027-09-15"), ("date", "1st of March 2027", "2027-03-01"), ("date", "Tuesday, October 12, 2027", "2027-10-12"),
+                                      ("datetime-local", "Jan 15, 2027 at 2:30 PM", "2027-01-15T14:30"), ("datetime-local", "2027-01-15 14:30", "2027-01-15T14:30"), ("datetime-local", "Oct 5, 2027, 9:05", "2027-10-05T09:05"), ("month", "Jan 2027", "2027-01")] {
             check(BrowserHub.fitted(kind, given) == wanted, "\(given) is \(wanted): \(BrowserHub.fitted(kind, given) ?? "-")")
         }
-        for (kind, given) in [("date", "01/02/2027"), ("date", "2027-01-15"), ("date", "tomorrow"), ("time", "14:30"), ("time", "14:30 PM"), ("time", "7"), ("time", "25:00"), ("color", "red")] {
+        for (kind, given) in [("date", "01/02/2027"), ("date", "2027-01-15"), ("date", "tomorrow"), ("date", "Ja 15, 2027"), ("date", "Moon 15, 2027"), ("datetime-local", "2027-01-15T14:30"), ("month", "2027-01"), ("time", "14:30"), ("time", "14:30 PM"), ("time", "7"), ("time", "25:00"), ("color", "red")] {
             check(BrowserHub.fitted(kind, given) == nil, "\(given) is left as it is")
         }
         let bench = try AnswersBench(temp)

@@ -16,6 +16,7 @@ extension Tests {
         chatTableInOtherRoom()
         chatTableSpoken()
         chatTableOdd()
+        chatTableMany()
         chatTableHeld()
         chatTableChosen()
         chatTableBreaks()
@@ -355,6 +356,22 @@ extension Tests {
             if view.string == ChatTable.string(header, rows), size.height > 20, size.width <= 366 { steps += 1 } else { check(false, "At \(whole[..<end].suffix(12)): \(view.string)") }
         }
         check(steps > 40, "Letter by letter it is always the table so far: \(steps)")
+    }
+
+    /// More columns than have room beside each other, from the header's first letter on: none is ever narrower than nothing.
+    @MainActor private static func chatTableMany() {
+        var wrong: [String] = []
+        for count in [12, 18, 24, 30, 45, 60] {
+            for room in [320, 366, 680] as [CGFloat] {
+                let header = (1 ... count).map { "Column \($0)" }, (view, scroll) = { ($0.text, $0) }(ChatTableScroll())
+                for rows in 0 ... 3 {
+                    view.show(ChatTableText.Content(header: header, rows: Array(repeating: header, count: rows), live: rows < 3))
+                    let size = scroll.fit(room), least = view.columns.widths.min() ?? 0
+                    if least < ChatTableColumns.step || size.width > room { wrong.append("\(count) in \(Int(room)) with \(rows): \(least), \(size)") }
+                }
+            }
+        }
+        check(wrong.isEmpty, "A table with more columns than there is room for has room for words in each while it is written: \(wrong.count) \(wrong.prefix(3))")
     }
 
     // MARK: Found by the tester of 1.0.4

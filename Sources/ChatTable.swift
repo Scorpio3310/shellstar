@@ -202,8 +202,9 @@ struct ChatTableColumns: Equatable {
             return widths != before
         }
         if live {
-            // Before the first row is through nobody knows which of the columns are long: none takes more than an even part.
-            let part = (now / CGFloat(max(1, needs.count))).rounded(.down)
+            // Before the first row is through nobody knows which of the columns are long: none takes more than an even part. With more
+            // columns than have room that is nothing or less, and each has a step.
+            let part = max(Self.step, (now / CGFloat(max(1, needs.count))).rounded(.down))
             let asked = rows < 2 ? needs.map { Need(whole: min($0.whole, part), least: min($0.least, part)) } : needs
             let aim = Self.shares(asked, room: now)
             let grown = zip(widths, aim).map { $1 > $0 ? ($1 / Self.step).rounded(.up) * Self.step : $0 }

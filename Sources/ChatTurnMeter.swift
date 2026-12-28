@@ -335,8 +335,11 @@ final class ChatTurnMeter {
                 ask(at: now)
                 if own { losses.ask(at: now, on: sight()) }
             }
-        case .compaction:
-            if own { loads = true; losses.forget() }
+        case .compaction(_, let compaction):
+            guard own else { break }
+            losses.compacts(compaction, at: now, on: sight())
+            // The wait begins anew once it is through.
+            if turn != nil { if compaction.done { ask(at: now) } else { asked = nil } }
         case .cleared:
             losses.forget()
         case .usage(let usage):
@@ -344,8 +347,8 @@ final class ChatTurnMeter {
             // Said again as a request goes on, and once more after a compaction: the last word on each request counts.
             let request = ChatUsage(input: usage.input, cachedInput: usage.cachedInput, output: usage.output)
             if turn != nil, request != ChatUsage(), request != earlier { told = request }
-        case .turnEnded(_, let usage):
-            finish(usage, at: now)
+        case .turnEnded(let stop, let usage):
+            finish(usage, at: now, stopped: stop == .cancelled)
             losses.counted(usage?.context)
         case .ended:
             if turn != nil { finish(nil, at: now) }
@@ -362,6 +365,9 @@ final class ChatTurnMeter {
     func starts(_ harness: String, with context: Int?) { losses.starts(harness, with: context) }
     /// The conversation goes on from an earlier message.
     func forget() { losses.forget() }
+    /// The chat's message waits for its turn on the engine, or not any more. And: it was put back.
+    func stands(_ held: ChatHeld?, at now: Date = Date()) { losses.stands(held, at: now) }
+    func gaveUp() { losses.gaveUp() }
     /// Agents of the chat are at work.
     func agents(_ live: Bool) { if losses.agents != live { losses.agents = live } }
 
@@ -505,7 +511,7 @@ final class ChatTurnMeter {
     private static func speed(_ read: (tokens: Int, seconds: Double)) -> Double? {
         read.tokens > 0 && read.seconds >= 0.5 ? Double(read.tokens) / read.seconds : nil
     }
-    private func finish(_ said: ChatUsage?, at now: Date) {
+    private func finish(_ said: ChatUsage?, at now: Date, stopped: Bool = false) {
         close(at: now)
         settle()
         defer {
@@ -537,7 +543,7 @@ final class ChatTurnMeter {
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens: of those without
         // a load, where there was one.
         result.prefill = prefill ?? Self.speed(loaded ? readings : (tokens: input, seconds: waited))
-        result.loss = losses.finish(at: now)
+        result.loss = losses.finish(at: now, stopped: stopped)
         if !result.empty { figures[turn] = result }
         if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill, about: result.about) }
     }

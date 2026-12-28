@@ -77,6 +77,8 @@ extension Tests {
         lossWords()
         lossHeights()
         lossMeasured()
+        lossLine()
+        lossCompacted()
         try await lossWatched()
     }
 
@@ -235,6 +237,74 @@ extension Tests {
         whole.begin(); whole.pass(112.6); whole.look([("a", 42_900, 0, 112.6)]); whole.word()
         let last = whole.end(after: 0.2), shown = whole.meter.figures["t2"]?.firstToken.map(ChatTurnFigures.seconds)
         check(last?.seconds == 112 && shown == "1:52", "It is never longer than the first word's wait as the tooltip says it: \(last?.seconds ?? 0), \(shown ?? "")")
+    }
+
+    // MARK: The line
+
+    @MainActor private static func lossLine() {
+        func at(_ seconds: TimeInterval) -> Date { SlowChat.start + 100 + seconds }
+        func held(_ name: String, since: TimeInterval = 0) -> ChatHeld { ChatHeld(ahead: .chats(name, more: 0), since: at(since)) }
+        /// A message that waited so, and its turn of 48 seconds.
+        func waited(_ steps: [(ChatHeld?, TimeInterval)], then: (SlowChat) -> Void = { _ in }, after: TimeInterval = 1) -> (loss: ChatTurnLoss?, first: TimeInterval?) {
+            let chat = SlowChat(.counted)
+            for (held, when) in steps { chat.meter.stands(held, at: at(when)) }
+            chat.now = 100 + (steps.last?.1 ?? 0) + after
+            then(chat)
+            chat.begin(); chat.word(after: 3)
+            let loss = chat.end(after: 45)
+            return (loss, chat.meter.figures["t2"]?.firstToken)
+        }
+        let one = waited([(held("design-system"), 0), (nil, 200)])
+        check(one.loss?.long == "waited 3 min 20 s for design-system first" && one.first == 3, "A message that waited for another chat says for whom and how long, and the turn's own time doesn't have it: \(one.loss?.long ?? "nothing")")
+        check(waited([(held("a"), 0), (held("b"), 70), (held("c"), 140), (nil, 210)]).loss?.cause == .waited("other chats")
+              && waited([(held("a"), 0), (held("b"), 60), (nil, 210)]).loss?.cause == .waited("b"), "Of several the one it waited for longest, or other chats where none is half of it")
+        check(waited([(ChatHeld(ahead: .benchmark(about: "25 min"), since: at(0)), 0), (nil, 900)]).loss?.long == "waited 15 min for the benchmark first", "The benchmark")
+        check(waited([(held("a"), 0), (nil, 59)]).loss == nil && waited([(held("a"), 0), (nil, 200)], then: { $0.meter.gaveUp() }).loss == nil
+              && waited([(held("a"), 0), (nil, 200)], after: 400).loss == nil && waited([]).loss == nil,
+              "Nothing under a minute, nor of a message that was put back into the composer, nor for a turn long after")
+        let next = SlowChat(.counted)
+        next.meter.stands(held("a"), at: at(0)); next.meter.stands(nil, at: at(200)); next.now = 301
+        next.begin(); next.word(after: 3); next.end(after: 9)
+        next.begin(); next.word(after: 3)
+        check(next.end(after: 9) == nil, "The turn after it did not wait")
+    }
+
+    // MARK: Compacting
+
+    @MainActor private static func lossCompacted() {
+        func compacts(_ automatic: Bool, _ way: ChatEngineSight.Way? = .counted) -> SlowChat {
+            let chat = SlowChat(way)
+            chat.begin(); chat.pass(1)
+            chat.say(.compaction(id: "z", ChatCompaction(automatic: automatic, before: nil, done: false)))
+            chat.pass(100)
+            chat.say(.compaction(id: "z", ChatCompaction(automatic: automatic, before: 90_000, done: true)))
+            chat.pass(5)
+            return chat
+        }
+        let chat = compacts(true), wait = chat.meter.waiting(at: SlowChat.start + chat.now)
+        chat.word(); chat.told(input: 9_000, cached: 0, context: 9_000)
+        check(chat.end(after: 40)?.long == "1 min 40 s went to compacting the conversation" && wait == 5, "The harness compacted by itself: how long that took, and the wait for the model begins after it")
+        let hand = compacts(false)
+        hand.word()
+        check(hand.end(after: 40) == nil, "One the person asked for explains itself")
+        let far = compacts(true, nil)
+        far.word()
+        check(far.end(after: 40)?.cause == .compacted, "Compacting is the harness's word, on every engine")
+        // What was read while it compacted, and right after it, is not the chat read again.
+        let reads = SlowChat(.measured)
+        reads.begin(); reads.pass(1)
+        reads.say(.compaction(id: "z", ChatCompaction(automatic: true, before: nil, done: false)))
+        reads.pass(50); reads.look([("a", 43_800, 0, 50)])
+        reads.say(.compaction(id: "z", ChatCompaction(automatic: true, before: 42_900, done: true)))
+        reads.pass(70); reads.look([("b", 43_800, 0, 70)]); reads.word(after: 1)
+        check(reads.end(after: 5) == nil, "What it reads to compact, and the summary after it, is not the chat read again")
+        let lost = SlowChat(.counted)
+        lost.begin(); lost.pass(1)
+        lost.say(.compaction(id: "z", ChatCompaction(automatic: true, before: nil, done: false)))
+        lost.word(after: 10)
+        let went = lost.end(after: 400), stopped = SlowChat(.counted)
+        stopped.begin(); stopped.say(.compaction(id: "z", ChatCompaction(automatic: true, before: nil, done: false)))
+        check(went == nil && stopped.end(after: 90, .cancelled)?.seconds == 90, "A compaction that came to nothing is not timed to the turn's end, and one that was stopped is until then")
     }
 
     // MARK: Looking while nobody does

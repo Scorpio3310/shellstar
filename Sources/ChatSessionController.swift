@@ -147,7 +147,7 @@ final class ChatSessionController {
         didSet { if queued.isEmpty { waitsNoMore() } }
     }
     /// What the queue waits for while another chat, or the benchmark, has the engine. Nil while it does not.
-    var held: ChatHeld?
+    var held: ChatHeld? { didSet { if held != oldValue { meter.stands(held) } } }
     /// The chat's place in its engine's line. Nil for a chat whose messages never wait.
     @ObservationIgnored var line: ChatLinePlace?
     /// How long a command that waited has to begin a turn, before what stood behind it goes.
@@ -967,6 +967,7 @@ final class ChatSessionController {
             }
         } catch {
             line?.leave()
+            meter.gaveUp()
             throw error
         }
         untold.removeAll { files.contains($0) }

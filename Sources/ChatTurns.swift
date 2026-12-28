@@ -394,6 +394,7 @@ extension ChatSessionController: ChatInLine {
     func waitsNoMore() {
         guard held != nil else { return }
         held = nil
+        meter.gaveUp()
         line?.giveUp()
     }
 
@@ -427,6 +428,7 @@ extension ChatSessionController: ChatInLine {
                 waiting = command != nil || queued[0].slash ? [queued[0]] : Array(queued.prefix { self.command(in: $0) == nil && !$0.slash })
                 queued.removeFirst(waiting.count)
                 if let command {
+                    meter.gaveUp()
                     try await carryOut(command.command, arguments: command.arguments)
                     if !queued.isEmpty { afterCommand() }
                 } else {
@@ -434,6 +436,7 @@ extension ChatSessionController: ChatInLine {
                 }
             } catch {
                 line?.leave()
+                meter.gaveUp()
                 queued = waiting + queued
                 unqueue()
                 // Why they did not go, where the composer has them back: another program has the conversation open.

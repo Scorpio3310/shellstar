@@ -162,7 +162,7 @@ struct ChatTurnLosses: Sendable {
         var change: ChatTurnLoss.Change?
         var engine = ""
     }
-    private enum Kind: CaseIterable { case read, loaded, both }
+    private enum Kind: CaseIterable { case read, loaded, both, compacted }
 
     /// Agents of the chat are at work: the engine's list doesn't say whose a request is.
     var agents = false
@@ -177,6 +177,12 @@ struct ChatTurnLosses: Sendable {
     private var number = 0
     private var began: Date?
     private var sums: [Kind: Sum] = [:]
+    private var compacting: (since: Date, automatic: Bool)?
+    /// The line the chat's message stands in: since when, for whom how long, for whom now, and since when for that one.
+    private var line: (since: Date, names: [String: TimeInterval], now: String, from: Date)?
+    /// How long the message waited that begins the next turn, and until when; and the one that began this.
+    private var stood: (name: String, seconds: TimeInterval, until: Date)?
+    private var first: (name: String, seconds: TimeInterval)?
 
     // MARK: What the person and the app did
 
@@ -189,28 +195,56 @@ struct ChatTurnLosses: Sendable {
         if let context, context > 0 { conversation = context }
         if conversation != nil { change(.started(harness)) }
     }
-    /// The next request does not begin with what the last one had: the conversation was cleared, or goes on from an
+    /// The next request does not begin with what the last one had: the conversation was cleared or compacted, or goes on from an
     /// earlier message.
     mutating func forget() {
         conversation = nil
         wait?.before = nil
     }
 
+    /// The message waits for another chat, or for none any more.
+    mutating func stands(_ held: ChatHeld?, at now: Date) {
+        if var line { line.names[line.now, default: 0] += max(0, now.timeIntervalSince(line.from)); line.from = now; self.line = line }
+        guard let held else {
+            if let line, let most = line.names.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }) {
+                let whole = max(0, now.timeIntervalSince(line.since))
+                stood = (most.value * 2 >= whole ? most.key : "other chats", whole, now)
+            }
+            line = nil
+            return
+        }
+        let name = switch held.ahead {
+        case .chats(let name, _): name
+        case .benchmark: "the benchmark"
+        }
+        if line == nil { line = (held.since, [:], name, held.since) } else { line?.now = name }
+    }
+    /// The message did not go, or what went begins no turn of its own.
+    mutating func gaveUp() { (line, stood) = (nil, nil) }
+    /// A turn that begins later than this after its message's turn in line had come is another one.
+    static let late: TimeInterval = 300
+
     // MARK: The turn
 
     mutating func begin(at now: Date, on sight: ChatEngineSight?) {
         began = now
-        (sums, answered) = ([:], nil)
+        (sums, answered, compacting) = ([:], nil, nil)
+        first = nil
+        if let stood, now.timeIntervalSince(stood.until) < Self.late { first = (stood.name, stood.seconds) }
+        stood = nil
         ask(at: now, on: sight)
     }
     /// The model is asked, and the wait for its first word begins.
     mutating func ask(at now: Date, on sight: ChatEngineSight?) {
         guard began != nil else { return }
         number += 1
+        compacting = nil
         wait = Wait(number: number, began: now, sight: sight, before: conversation, changes: changes)
     }
     /// The model answers.
     mutating func answers(at now: Date) {
+        // Words came where it was to compact: whatever became of that, nobody said how long it took.
+        compacting = nil
         guard var wait else { return }
         wait.took = max(0, now.timeIntervalSince(wait.began))
         // What was counted meanwhile is of the request before, or already of this one: the smaller of the two is what both had.
@@ -227,6 +261,23 @@ struct ChatTurnLosses: Sendable {
         guard let done = answered else { return }
         answered = nil
         tally(done, told)
+    }
+    /// The harness compacts the conversation, or has.
+    mutating func compacts(_ compaction: ChatCompaction, at now: Date, on sight: ChatEngineSight?) {
+        if began != nil {
+            if compaction.done {
+                if let compacting, compacting.automatic, compaction.automatic { compacted(for: now.timeIntervalSince(compacting.since)) }
+                ask(at: now, on: sight)
+            } else if compacting == nil {
+                compacting = (now, compaction.automatic)
+                wait = nil
+            }
+        }
+        forget()
+    }
+    private mutating func compacted(for seconds: TimeInterval) {
+        guard seconds > 0 else { return }
+        sums[.compacted, default: Sum(room: .infinity)].seconds += seconds
     }
 
     // MARK: What is seen while it waits
@@ -291,15 +342,16 @@ struct ChatTurnLosses: Sendable {
         changes.contains(.model) ? .model : changes.contains(.effort) ? .effort : changes.first
     }
 
-    /// The turn is over: the one cause that took longest, where that is worth a sentence.
-    mutating func finish(at now: Date) -> ChatTurnLoss? {
-        defer { (began, wait, answered, sums) = (nil, nil, nil, [:]) }
+    /// The turn is over: the one cause that took longest, where that is worth a sentence. `stopped`: by the person.
+    mutating func finish(at now: Date, stopped: Bool) -> ChatTurnLoss? {
+        defer { (began, wait, answered, compacting, first, sums) = (nil, nil, nil, nil, nil, [:]) }
         guard let began else { return nil }
         // It ended while it waited: what the engine had said until then stands. The wait alone says nothing.
         if var open = wait, open.sight?.way == .measured {
             open.took = max(0, now.timeIntervalSince(open.began))
             tally(open, nil)
         }
+        if stopped, let compacting, compacting.automatic { compacted(for: now.timeIntervalSince(compacting.since)) }
         let turn = max(0, now.timeIntervalSince(began))
         var found: ChatTurnLoss?, most = 0.0
         for kind in Kind.allCases {
@@ -309,9 +361,13 @@ struct ChatTurnLosses: Sendable {
             case .read: .read
             case .loaded: .loaded
             case .both: .loadedAndRead
+            case .compacted: .compacted
             }
             found = ChatTurnLoss(cause: cause, seconds: ChatTurnLoss.rounded(sum.seconds, about: sum.about, most: min(turn.rounded(), sum.room.rounded(.down))),
                                  about: sum.about, change: sum.change, tokens: kind == .read ? sum.tokens : nil, requests: max(1, sum.requests), engine: sum.engine)
+        }
+        if let first, first.seconds > most, ChatTurnLoss.counts(first.seconds, of: turn) {
+            found = ChatTurnLoss(cause: .waited(first.name), seconds: ChatTurnLoss.rounded(first.seconds, about: false, most: .infinity))
         }
         return found
     }

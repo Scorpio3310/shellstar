@@ -199,6 +199,7 @@ extension PickerState {
             conversation?.mayStart = nil
             conversation?.staysAfterFailure = nil
             conversation?.tellsAlone = false
+            conversation?.untell()
         }
         let awake = terminals.leaveAlone(chat, runner)
         // At its end too: from then on the mode that shows is the one to come back in.
@@ -334,12 +335,15 @@ extension PickerState {
     private weak var chat: OpenChat?
     weak var runner: AwayRunner?
     private let limits: AwayLimits
+    /// Which turn is the first of this time away: the one that runs, or the next.
+    private let first: Int
     private var conversation: ChatSessionController? { chat?.conversation }
 
     init(_ state: PickerState, _ chat: OpenChat, _ limits: AwayLimits) {
         self.state = state
         self.chat = chat
         self.limits = limits
+        first = chat.conversation.map { max(0, $0.turns.count - ($0.busy ? 1 : 0)) } ?? 0
     }
 
     var session: String? { chat?.conversationID }
@@ -366,6 +370,7 @@ extension PickerState {
             sight.proof = !there || limits.blocked && !sight.blocked ? .nothing : .holds
         }
         sight.because = because(state, chat, conversation)
+        sight.look(conversation, from: first)
         let card = conversation.pendingApproval, turn = conversation.turns.last
         var lost = false, problem: String?
         if case .error(let words)? = turn?.stop {
@@ -378,6 +383,8 @@ extension PickerState {
         var seen = AwaySight(sight, allowed: card.map { $0.approval.options.contains(.once) && Fence.answersWithoutAsking($0.approval) } ?? false,
                          agents: conversation.agents.all.contains(where: \.live), agentAsks: card.map { card in turn?.items.first { $0.id == card.id }?.parent != nil } ?? false,
                          lost: lost, retries: retries, over: over, problem: problem)
+        // In a turn that runs only what is to be read after its step goes before the app's word: the rest is for its end, as the person chose.
+        seen.waits = conversation.queued.contains { turn?.stop == nil ? $0.next : !$0.kept && !$0.own }
         // Its fence was tried and held: then it is something else that ended the start.
         if case .ended(.some) = conversation.phase { seen.failed = chat.fence?.run?.asked.map { Fence.tried($0) == true } ?? true }
         return seen
@@ -443,6 +450,9 @@ extension PickerState {
             return true
         case .goOn: return await send(AwayWords.goOn, [], conversation)
         case .seen: return await send(AwayWords.again, [], conversation)
+        case .tell(let line):
+            chat?.startsAfresh()
+            return await conversation.tellAlone(line)
         case .again:
             guard let turn = conversation.turns.last, let asked = conversation.prompt(of: turn.id), Self.bare(turn) else { return await send(AwayWords.goOn, [], conversation) }
             return await send(asked.text, asked.attachments, conversation)

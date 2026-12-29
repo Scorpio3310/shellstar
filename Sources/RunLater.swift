@@ -14,7 +14,8 @@ import IOKit.ps
 //    message goes only once macOS has said that the very process it goes to is kept (`LaterProof`).
 //  - A question it asks is never answered for the person: the task waits, and the list says so.
 //  - "Passed its check" is said only of a check that ran after the last change, passed, and whose tests the task left alone.
-//  - It ends: by itself, by its time, in circles, or with the list. After a quit or a crash nothing starts by itself.
+//  - It ends: by itself, by its time, in circles after it was told so once (OneMoreTry.swift), or with the list. After a quit or a
+//    crash nothing starts by itself.
 //  - Nothing is committed, merged, pushed or removed.
 
 // MARK: A task
@@ -204,6 +205,8 @@ struct LaterResult: Equatable, Sendable, Codable {
         case unanswered
         case late(minutes: Int)
         case circles(String)
+        /// Its last tool call stands in the reply as text, once more: nothing of it ran.
+        case unrun
         case nothing
         /// The person wrote in the chat, or answered it: it is theirs since.
         case yours
@@ -243,6 +246,8 @@ struct LaterResult: Equatable, Sendable, Codable {
     var note: String?
     /// Why it had to ask: something of it was not kept to its folder.
     var because: String?
+    /// What it was told once, and went on.
+    var told: [AloneTold]?
 
     /// The last lines a failed check printed, as plain text.
     static func tail(_ output: String) -> String? {
@@ -263,7 +268,7 @@ struct LaterResult: Equatable, Sendable, Codable {
         case .passed: .good
         case .unchecked: .plain
         case .failing: .bad
-        case .testsChanged, .doubtful, .asks, .unanswered, .late, .circles, .interrupted, .fault, .halted: .warning
+        case .testsChanged, .doubtful, .asks, .unanswered, .late, .circles, .unrun, .interrupted, .fault, .halted: .warning
         case .nothing, .yours, .stopped, .unstarted: .quiet
         }
     }
@@ -272,7 +277,7 @@ struct LaterResult: Equatable, Sendable, Codable {
         case .passed, .unchecked: [.review, .commit]
         case .testsChanged, .doubtful: [.review]
         case .failing, .asks, .circles, .nothing, .yours: [.open]
-        case .unanswered, .late, .stopped, .interrupted, .fault, .halted: [.open, .runAgain]
+        case .unanswered, .late, .unrun, .stopped, .interrupted, .fault, .halted: [.open, .runAgain]
         case .unstarted: [.runAgain]
         }
     }
@@ -290,6 +295,7 @@ struct LaterResult: Equatable, Sendable, Codable {
         case .unanswered: "Stopped with a question nobody answered"
         case .late(let minutes): "Stopped after " + LaterClock.length(TimeInterval(minutes * 60))
         case .circles(let what): "Stopped: " + what
+        case .unrun: "Stopped: " + AloneSlip.unrunEnd
         case .nothing: "Changed nothing"
         case .yours: "You went on with it"
         case .stopped: "You stopped it"
@@ -320,6 +326,8 @@ struct LaterResult: Equatable, Sendable, Codable {
         case .error(let why): return .fault(.turn(why))
         case .maxTokens: return .fault(.turn("the answer reached the longest the model may write"))
         case .refusal: return .fault(.turn("the model refused"))
+        // It meant to go on, whatever its check says of what it did before.
+        case .endTurn where AloneSlip.of(rest) == .unrun: return .unrun
         case .endTurn: break
         }
         if changed?.isEmpty == true { return .nothing }
@@ -714,6 +722,8 @@ struct LaterSight: Equatable, Sendable {
         /// How many times its failure went back, and that the same one came again.
         var tries = 0
         var same = false
+        /// The last tool call stands in the reply as text, and nothing of it ran (`ChatCheck.unrun`).
+        var unrun = false
     }
     var doing: Doing
     /// What it asks, while it does, and why it asks at all, where Don't Ask in This Folder would have answered.
@@ -725,6 +735,12 @@ struct LaterSight: Equatable, Sendable {
     var stuck: StuckFinding?
     /// The person wrote in the chat since the task began.
     var person = false
+    /// The app's word about what went wrong is on its way to the model (`AloneSlip`), and what it has been told of since the night or the
+    /// task began.
+    var telling = false
+    var told: Set<AloneSlip> = []
+    /// A turn that ended with a call as text was followed by a message of the person's that waited.
+    var followed = false
 }
 
 /// Says when a task is over. A plain value: it is shown the chat every few seconds, with the clocks, and answers with the
@@ -759,6 +775,9 @@ struct LaterWatch: Equatable, Sendable {
     let harness: String
     private(set) var worked: TimeInterval = 0
     private(set) var slept: [LaterResult.Sleep] = []
+    private(set) var tries = AloneTries()
+    /// The line it is to be told after this look, once for each cause, instead of ending for it.
+    private(set) var tells: String?
     private var last: LaterMoment
     private var doing: LaterSight.Doing?
     private var waited: TimeInterval = 0, asked: TimeInterval = 0, idle: TimeInterval = 0, absent: TimeInterval = 0
@@ -785,6 +804,8 @@ struct LaterWatch: Equatable, Sendable {
         absent = before != nil && sight.proof == .nothing && Self.busy(sight.doing) ? absent + passed : 0
         last = now
         doing = sight.doing
+        tells = nil
+        tries.look(sight, at: now.date)
 
         if sight.doing == .gone { return .gone }
         if sight.person { return .yours }
@@ -798,15 +819,30 @@ struct LaterWatch: Equatable, Sendable {
                 return idle >= Self.gap ? .fault(.start(harness, "its turn did not begin")) : nil
             }
             // At rest in two looks: between a turn, its check and what goes back there may be a moment with nothing in it.
-            return before == sight.doing && wrong == nil ? .rest(rest) : nil
+            guard before == sight.doing, wrong == nil else { return nil }
+            // Told only while its program is there, and both proofs hold for it: the message starts none.
+            guard let slip = AloneSlip.of(rest), sight.proof == .holds, worked < limit, tries.takes(slip, at: now.date) else { return .rest(rest) }
+            tells = slip == .cut ? AloneSlip.cutLine : AloneSlip.unrunLine
+            return nil
         }
         idle = 0
         if absent >= Self.gap { return .fault(.ended(harness)) }
-        if let stuck = sight.stuck, stuck.ends { return .circles(Self.words(stuck)) }
+        // One that asks is told nothing: its question waits for the morning, as any other.
+        if let stuck = sight.stuck, stuck.ends, sight.doing != .asking || !tries.open(.circles) {
+            guard worked < limit, let line = AloneSlip.line(stuck), tries.takes(.circles, at: now.date) else { return .circles(Self.words(stuck)) }
+            tells = line
+            return nil
+        }
         if asked >= Self.patience { return .asks }
         if worked >= limit { return .late(minutes: Int(limit / 60)) }
         if waited >= Self.longestWait { return .fault(.busy(Int(Self.longestWait / 3_600))) }
         return nil
+    }
+
+    /// The line did not go: it is over as it is.
+    mutating func unsent(_ sight: LaterSight, at now: LaterMoment) -> End? {
+        tries.unsent()
+        return look(sight, at: now)
     }
 
     private static func busy(_ doing: LaterSight.Doing) -> Bool {

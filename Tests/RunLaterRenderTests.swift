@@ -14,9 +14,9 @@ extension Tests {
         let evening = laterDate(21, 20, 15)
         let model = "Qwen4-35B"
         func task(_ name: String, _ project: String = "coffee-store", _ harness: String = "claude", _ kind: LaterResult.Kind? = nil, files: Int? = nil, minutes: Double = 0,
-                  slept: [LaterResult.Sleep] = []) -> LaterTask {
+                  slept: [LaterResult.Sleep] = [], told: [AloneTold]? = nil) -> LaterTask {
             var task = LaterTask(folder: "/work/" + project, message: name, harness: harness, model: model, engine: "omlx", engineName: "oMLX", added: evening)
-            if let kind { task.state = .over(LaterResult(kind: kind, files: files, seconds: minutes * 60, ended: evening, slept: slept)) }
+            if let kind { task.state = .over(LaterResult(kind: kind, files: files, seconds: minutes * 60, ended: evening, slept: slept, told: told)) }
             return task
         }
         let kept = Fence.Setting(.keepUnasked), npm = ProjectCheck(command: "npm test")
@@ -129,6 +129,10 @@ extension Tests {
                                         .fault(.fence), .fault(.online), .fault(.turn("API Error: 500 the model runner has stopped")), .halted(.hot(unplugged)), .unstarted(.fault(.worktree("git: fatal: not enough space"))),
                                         .unstarted(.needs("needs “This folder only, and don’t ask”: nobody is there to answer")), .unstarted(.halted(.closed))]
         try draw("new-results", width: 620, rows(more.enumerated().map { task("Fix the expired code test", "coffee-store", "claude", $1, files: $0 == 2 ? nil : 4, minutes: 22, slept: $0 == 0 ? [sleep] : []) }))
+        // What it was told once, and went on.
+        let circled = AloneTold(slip: .circles, at: laterDate(22, 1, 12)), unrun = AloneTold(slip: .unrun, at: laterDate(22, 1, 30)), cut = AloneTold(slip: .cut, at: laterDate(22, 1, 40))
+        try draw("new-told", width: 560, rows([task("Fix the expired code test", "coffee-store", "claude", .passed, files: 4, minutes: 22, told: [circled]), task("Move the prices to integer cents", "coffee-store", "claude", .unrun, files: 1, minutes: 9, told: [unrun]),
+                                               task("Speed up the search page", "coffee-store", "pi", .circles("the same step 5 times"), minutes: 31, slept: [sleep], told: [circled, cut])]))
         let long = later([task("Move every price in the shop, the cart, the mails and the invoices to integer cents, and check the sums against last month's orders", "a-project-with-a-rather-long-name-that-goes-on"),
                           task("Update the button docs", "design-system", "pi")])
         try draw("new-sheet-long", sheet(long))

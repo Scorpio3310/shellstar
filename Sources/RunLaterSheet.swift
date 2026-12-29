@@ -256,7 +256,8 @@ struct LaterRow: View {
     }
     private var notes: [LaterNote] {
         if let result = task.result {
-            return [result.because.map { LaterNote(words: $0, tint: .orange, symbol: "lock.open") },
+            return (result.told ?? []).map { LaterNote(words: $0.words(clock), tint: .secondary, symbol: "arrow.clockwise") }
+                + [result.because.map { LaterNote(words: $0, tint: .orange, symbol: "lock.open") },
                     result.sleeping(clock).map { LaterNote(words: $0, tint: .secondary, symbol: "moon.zzz") }].compactMap { $0 }
         }
         guard task.waiting, let ready else { return [] }

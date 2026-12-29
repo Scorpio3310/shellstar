@@ -115,14 +115,9 @@ struct ChatChecks {
             guard case .assistant(let text)? = transcript.item(id)?.content else { break }
             found += Self.text(text.text)
         case .turnEnded:
-            // The turn's last words, after which no call came: a call in them was never made.
-            let last = turn.items.last { item in
-                guard item.parent == nil else { return false }
-                switch item.content { case .assistant, .tool: return true; default: return false }
-            }
-            if case .assistant(let text)? = last?.content {
-                if ChatCheck.toolAsText(text.text) { found.append((.toolAsText, "")) }
-                found += Self.text(text.text)
+            if let text = ChatCheck.lastWords(turn) {
+                if ChatCheck.unrun(turn) { found.append((.toolAsText, "")) }
+                found += Self.text(text)
             }
         default:
             break

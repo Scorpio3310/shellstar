@@ -103,6 +103,19 @@ extension Tests {
         let ended = await until { if case .resting(let rest) = window.sight().doing { rest.turn != nil && rest.stop == .endTurn } else { false } }
         check(ended, "A turn that ended is at rest: \(window.sight().doing)")
         check(window.session == "later-1", "The list knows its conversation")
+        // One more try, as the app's word and not the person's.
+        await engine.say(.turnStarted(id: "t2"))
+        await engine.say(.text(id: "w1", "<tool_call>{\"name\": \"Bash\", \"arguments\": {\"command\": \"npm test\"}}</tool_call>"))
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { if case .resting(let rest) = window.sight().doing { rest.unrun } else { false } }, "A call that stands in its reply as text is seen: \(window.sight().doing)")
+        check(await window.tell(AloneSlip.unrunLine), "It is told")
+        let sent = await engine.sent
+        check(sent.last == AloneSlip.told(AloneSlip.unrunLine) && !window.sight().person && { if case .resting(let rest) = window.sight().doing { rest.turn == nil } else { true } }(), "in the app's words, and it waits for that turn: \(sent), \(window.sight())")
+        await engine.say(.turnStarted(id: "t3"))
+        await engine.say(.user(id: "u3", ChatUserMessage(text: sent.last ?? "")))
+        check(await until { window.sight().told == [.unrun] && window.sight().doing == .working }, "The list sees that the model has it: \(window.sight().told)")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { if case .resting(let rest) = window.sight().doing { rest.turn != nil } else { false } }
         chat.conversation?.sends += 1
         check(window.sight().person, "What the person sends makes it theirs")
         chat.conversation?.passes += 1

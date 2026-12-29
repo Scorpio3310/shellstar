@@ -41,23 +41,27 @@ What a chat needs:
 
 ## First start
 
-While the project list is empty, the window says what a chat needs and where each stands, and the item in the menu bar lists the chats once they run.
+The first time Shellstar opens, the window has the **First Steps** in it: at the left what you choose, at the right a made-up piece of the app that shows it at once. Everything is chosen already as far as the app can tell, so you can press Return through them. Each choice is saved as you make it, **Back** goes to the step before, and **Later** leaves them at any point.
 
-- **Engine**, the first row: the engine new projects run on. oMLX runs them unless you choose another, and on a Mac that has Ollama and no oMLX, Ollama does from the start. The row is always there; an engine that cannot run yet says so in the menu, as **Ollama (Not Installed)** or **Custom Endpoint (No Address)**, and the rows below then say what to do.
-- **oMLX**, or the engine chosen: running, starting, not running (with **Start oMLX**) or not installed (with **Use Ollama** where Ollama is there, else a link to oMLX).
-- **Harness**: which ones the engine can start, and the one a new project starts with, as in **Settings › Harnesses**: Claude Code, or where that is not installed the first that is, until you choose. When none is installed, **How to Install** shows the command for the one you choose. The launcher installs nothing itself.
-- **Models**: how many the engine has that the harness can use, and how many are loaded. Where all are too small for the harness, a line under the rows says so with what to do. Where there is none, and you never had one here, it names one that fits this Mac's memory, with its maker, its size, where it comes from and the month it was suggested. **Get It…** says how your engine gets it: the name to paste into oMLX, or the `ollama pull` line for Terminal. Shellstar downloads nothing itself and asks nobody for this: the suggestions are part of the app, and end by themselves after half a year. They go by published results and people's reports, not by runs of ours, except for Qwen3.8-27B, which has run in the Harness Benchmark. **Open oMLX** or **Browse Models** is the way to every other model. On a Mac with less than 16 GB none is suggested.
+1. **Your harness and model.** The harness lets the model read your files, change them and run commands: Claude Code, or where that is not installed the first that is. The model is one that is in memory, else the first that fits, and never one in the cloud by itself. Each list has three rows, and the button under it opens the app's whole panel. Beside **Model** is the engine that runs the models and how it is: oMLX unless you choose another, and on a Mac that has Ollama and no oMLX, Ollama. What is missing is said there with what helps:
+   - No engine: **Get oMLX** and **Get Ollama** open their pages. One that is stopped has **Start oMLX**.
+   - No harness: **Copy Command** copies the command that installs one, for the Terminal app.
+   - No model, and you never had one here: one that fits this Mac's memory, with its maker, its size and the month it was suggested. **Get It…** says how your engine gets it: the name to paste into oMLX, or the `ollama pull` line for the Terminal app. The suggestions are part of the app and end by themselves after half a year. They go by published results and people's reports, not by runs of ours, except for Qwen3.8-27B, which has run in the Harness Benchmark. On a Mac with less than 16 GB none is suggested.
+   - All models are too small for the harness, or too large for the Mac: each row says why, and a harness that is here and takes a shorter context is one click away.
 
-Another line shows up only when it is needed: when the default harness is Claude Code and Claude Code's own settings send its requests elsewhere than the engine (see [Claude Code's settings](#claude-codes-settings)). With two harnesses or more and a model, **Compare Harnesses…** opens the [Harness Benchmark](#the-harness-benchmark). Each project keeps its own engine, harness and model, and you can change them at any time.
+   Shellstar installs and downloads nothing itself. Once the thing is there, the step goes on by itself.
+2. **Chat or terminal?** Where new chats begin, as in **Settings › Chats › Open New Chats In**. **⌘J** switches in any chat.
+3. **How should it look?** The style of the model's words, light or dark, and Aster, the star over the field. With the terminal chosen this step is left out.
+4. **What may go online?** **Settings › Chats › Block Internet in New Chats**, off at first, with what it costs. Where the harness or the model you chose can't be kept off the internet, as with OpenClaw or a model in the cloud, this step is left out and the last one says so.
+5. **Where to begin?** Without a project ([Chats without a project](#chats-without-a-project)), or in a folder of yours, which becomes one. Below is the switch for the daily question to GitHub, the same as in **Settings › About**: it is not asked before the first project is opened or the first chat has begun.
 
-Below, two things the app does while you work, each with its switch, before either is first used:
+After **Later**, or when something else was opened meanwhile, a small card in the sidebar says which step is next. **Go On** opens it there, and the × puts it away. The steps never open by themselves again, also not after an update. To see them once more: **Help › First Steps…**, or **Settings › General › First Steps**. They then show what is set, and change only what you change.
 
-- **Notifications**: whether a chat that waits for you, finishes or stops can say so while you are elsewhere. **Allow…** lets macOS ask now rather than at the first chat; where notifications for Shellstar are off in System Settings, **Open System Settings…** goes there.
-- **Check for Updates Automatically**: the same switch as in **Settings › About**. On a first start the daily question to GitHub waits until the first project is opened, so that this choice comes first.
+The folder you open first gets the model of the steps, and new projects begin with the engine and the harness. Each project keeps its own, and you can change them at any time.
 
-**Just Chat** asks for no folder: write a question on the page it shows, and Return begins the chat, on the model that is loaded ([Chats without a project](#chats-without-a-project)). It is on once the rows above it are there.
+Another line shows up only when it is needed: when the harness is Claude Code and Claude Code's own settings send its requests elsewhere than the engine (see [Claude Code's settings](#claude-codes-settings)).
 
-Or choose a folder: **Open Folder…**, or drop one on the window or on the app icon. Its [page](#a-projects-page) opens. Choose the model there the first time, write what you want done, and press **Return**. The folder remembers the model.
+To begin in a folder later: **Open Folder…**, or drop one on the window or on the app icon. Its [page](#a-projects-page) opens. Write what you want done, and press **Return**.
 
 ## Chats
 
@@ -1077,7 +1081,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 
 **Settings** (⌘,) is a window of its own. Its panes are in a sidebar, and each row says in a line what a change does. A change applies at once.
 
-- **General**: what opens at the start (the project window or the Terminal menu), whether the chats you had open are listed again, light or dark, the item in the menu bar, and the shortcut for a new chat from any app.
+- **General**: the First Steps once more, what opens at the start (the project window or the Terminal menu), whether the chats you had open are listed again, light or dark, the item in the menu bar, and the shortcut for a new chat from any app.
 - **Engine**: the engine of new projects, whether the chats on an engine take turns, and the custom endpoint's address and key.
 - **Chats**: whether chats run in the window or in Terminal, whether a new chat in the window begins in the Chat view or its terminal, the style of the model's words there, Aster over the composer, with its small stars and its motion, how long Claude Code keeps its chats, whether stuck chats are noticed, notifications, the copies kept for Undo, and the network: watching each chat's connections, keeping their history, and whether new chats skip statistics and updates or start without the internet. **Search Inside Chats** is here too, with the size of its index and **Delete Index…**.
 - **Terminal**: the font and text size of every chat.

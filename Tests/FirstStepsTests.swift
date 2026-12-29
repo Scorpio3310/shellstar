@@ -82,6 +82,7 @@ extension Tests {
         }
         /// The engine is asked again, and what comes of it settles.
         func answer() async {
+            await rest()
             await state.survey()
             await state.refresh()
             for _ in 0 ..< 4 {
@@ -188,7 +189,7 @@ extension Tests {
         state.pickModel("Qwen4-4B-oQ4")
         await mac.answer()
         state.bringFirst()
-        check(state.stepModels.rows.map(\.id).first == "Qwen4-4B-oQ4", "What was chosen in the panel comes first: \(state.stepModels.rows.map(\.id))")
+        check(state.stepModels.rows.map(\.id).first == "Qwen4-4B-oQ4", "What was chosen in the panel comes first: \(state.stepModels.rows.map(\.id)) \(state.modelID) \(state.tool) \(state.notice) \(state.firstSteps.topModel)")
         state.pickModel("Gemma-4-12B-oQ8e")
         await mac.answer()
         state.nextFirstStep()
@@ -456,29 +457,42 @@ extension Tests {
         state.setNewChats(.chat)
         let window = LauncherWindow.make(root: MainView(state: state), size: LauncherLayout.standard)
         defer { window.contentViewController = nil; window.close() }
-        func words() -> String { firstStepsSaid(window.contentView) }
+        func asked(_ on: Bool) { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface") }
+        asked(true)
+        defer { asked(false) }
+        func words() -> [String] { stepsSaid(window).map(\.words).filter { !$0.isEmpty } }
+        func has(_ text: String) -> Bool { words().contains { $0.contains(text) } }
         func soon(_ what: () -> Bool) async -> Bool {
-            for _ in 0 ..< 60 { window.contentView?.layoutSubtreeIfNeeded(); if what() { return true }; try? await Task.sleep(for: .milliseconds(50)) }
+            for _ in 0 ..< 200 { if what() { return true }; try? await Task.sleep(for: .milliseconds(25)) }
             return what()
         }
-        check(await soon { words().contains("Your harness and model") && words().contains("Continue") }, "The window has the first step in it: \(words().prefix(400))")
-        check(!words().contains("Open Folder"), "and nothing else beside it")
-        state.nextFirstStep()
-        check(await soon { words().contains("Chat or terminal?") }, "Continue shows the next")
-        state.leaveFirstSteps()
-        check(await soon { words().contains("Go On") }, "After Later the window is there, with the card: \(words().prefix(400))")
+        func press(_ title: String) -> Bool { stepsSaid(window).first { $0.words == title }?.node.accessibilityPerformPress?() ?? false }
+        check(await soon { has("Your harness and model") && has("Step 1 of 5") && has("Claude Code") && has("Qwen4-35B-A3B-oQ6e-mtp") }, "The window has the first step in it: \(words())")
+        check(!has("Open Folder") && !has("Search"), "and nothing else beside it")
+        check(has("Qwen4-35B-A3B-oQ6e-mtp, In memory, answers at once, 29 GB, 512K") && has("Memory for models"), "VoiceOver has a row as one element, with all it says")
+        check(press("Codex") || press("Codex, 0.153.0"), "A row is pressed")
+        check(await soon { state.tool == "codex" }, "and chosen")
+        check(press("Continue") && state.firstStep == .place, "Continue goes on")
+        check(await soon { has("Chat or terminal?") && has("Step 2 of 5") }, "and the window shows it: \(words())")
+        check(press("Terminal. The harness’s own screen, as you know it.") && state.newChats == .terminal, "A card is pressed")
+        check(await soon { has("Step 2 of 4") && has("Example of a chat in its terminal") }, "The count and the piece at the right go with it at once")
+        check(press("Back") && state.firstStep == .model && press("Later") && state.firstStepsCard == .model, "Back and Later do what they say")
+        check(await soon { has("Go On") && has("First Steps") }, "After Later the window is there, with the card: \(words())")
+        check(press("Put First Steps away") && state.firstStepsCard == nil, "whose × puts it away")
     }
-    /// What VoiceOver finds in a view: labels, values and titles.
-    @MainActor private static func firstStepsSaid(_ view: NSView?) -> String {
-        var said: [String] = [], seen = 0
-        func walk(_ element: Any?) {
-            seen += 1
-            guard seen < 4_000, let element = element as? NSAccessibilityProtocol else { return }
-            for words in [element.accessibilityLabel(), element.accessibilityTitle(), element.accessibilityValue() as? String] { if let words, !words.isEmpty { said.append(words) } }
-            for child in element.accessibilityChildren() ?? [] { walk(child) }
+    /// Every element of a window as VoiceOver has it: what it is called, and how it is pressed.
+    @MainActor private static func stepsSaid(_ window: NSWindow) -> [(node: StepsAccessibility, words: String)] {
+        func walk(_ object: NSObject, _ depth: Int = 0) -> [(node: StepsAccessibility, words: String)] {
+            guard depth < 60 else { return [] }
+            let node = unsafeBitCast(object, to: StepsAccessibility.self)
+            func says(_ selector: Selector) -> Bool { object.responds(to: selector) }
+            let children = says(#selector(StepsAccessibility.accessibilityChildren)) ? (node.accessibilityChildren?() ?? []).compactMap { $0 as? NSObject } : []
+            let label = says(#selector(StepsAccessibility.accessibilityLabel)) ? node.accessibilityLabel?() ?? "" : ""
+            let value = says(#selector(StepsAccessibility.accessibilityValue)) ? node.accessibilityValue?() as? String ?? "" : ""
+            return [(node, (label.isEmpty ? value : label).replacingOccurrences(of: "\u{A0}", with: " "))] + children.flatMap { walk($0, depth + 1) }
         }
-        walk(view)
-        return said.joined(separator: " | ")
+        window.contentView?.layoutSubtreeIfNeeded()
+        return walk(window)
     }
 
     // MARK: Pictures
@@ -504,7 +518,7 @@ extension Tests {
         let whole = LauncherLayout.standard, narrow = CGSize(width: 778, height: 698), least = LauncherLayout.minimum
         var all: [(name: String, size: CGSize, state: PickerState, set: @MainActor (PickerState) -> Void)] = []
         func at(_ step: FirstStep, _ more: @escaping @MainActor (PickerState) -> Void = { _ in }) -> @MainActor (PickerState) -> Void {
-            { state in (state.firstSteps.at, state.firstSteps.open, state.newChats) = (step, true, .chat); state.path = LooseChats.folder; more(state) }
+            { state in (state.firstSteps.at, state.firstSteps.open) = (step, true); state.setNewChats(.chat); state.path = LooseChats.folder; more(state) }
         }
         func mac(_ name: String, here: [String]? = ["claude", "codex", "pi"], omlx: @escaping @Sendable (String) -> Catalog = { Tests.stepCatalog(tool: $0) }, ollama: @escaping @Sendable (String) -> Catalog = { _ in Catalog(state: .offline) }) -> StepsMac {
             StepsMac(base.appendingPathComponent(name), here: here, omlx: omlx, ollama: ollama)
@@ -515,9 +529,9 @@ extension Tests {
         for (size, word) in [(whole, ""), (narrow, "-778"), (least, "-least")] {
             for step in FirstStep.allCases { all.append(("\(step.rawValue)\(word)", size, usual.state, at(step))) }
         }
-        all.append(("2-terminal", whole, usual.state, at(.place) { $0.newChats = .terminal }))
-        all.append(("3-colour", whole, usual.state, at(.look) { ($0.reading, $0.firstSteps.acts) = (.colour, .reads) }))
-        all.append(("4-blocked", whole, usual.state, at(.network) { $0.reading = .plain; $0.network.policy.blockNewChats = true }))
+        all.append(("2-terminal", whole, usual.state, at(.place) { $0.setNewChats(.terminal) }))
+        all.append(("3-colour", whole, usual.state, at(.look) { $0.setReading(.colour); $0.firstSteps.acts = .reads }))
+        all.append(("4-blocked", whole, usual.state, at(.network) { $0.setReading(.plain); $0.network.policy.blockNewChats = true }))
         all.append(("4-blocked-778", narrow, usual.state, at(.network)))
         all.append(("5-folder", whole, usual.state, at(.begin) { $0.network.policy.blockNewChats = false; $0.firstSteps.begins = .folder }))
         all.append(("left", whole, usual.state, at(.look) { $0.firstSteps.open = false }))
@@ -560,4 +574,11 @@ extension Tests {
         all.append(("5-cloud", whole, cloud.state, at(.begin)))
         return all
     }
+}
+
+@MainActor @objc private protocol StepsAccessibility {
+    @objc optional func accessibilityChildren() -> [Any]?
+    @objc optional func accessibilityLabel() -> String?
+    @objc optional func accessibilityValue() -> Any?
+    @objc optional func accessibilityPerformPress() -> Bool
 }

@@ -350,7 +350,7 @@ private struct FirstModelStep: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(harness.name)
-                        FirstLine(state.firstSteps.awaited == harness.id ? "Copied. Run it in Terminal, and it is found here." : FirstStepsLists.needs(harness))
+                        FirstLine(state.firstSteps.awaited == harness.id ? "Copied. Run it in the Terminal app, and it is found here." : FirstStepsLists.needs(harness))
                     }
                     Spacer(minLength: 0)
                     if state.firstSteps.awaited == harness.id { ProgressView().controlSize(.small) }
@@ -463,7 +463,7 @@ private struct FirstModelStep: View {
                 FirstBox {
                     row("oMLX", "Made for Apple silicon.") { Link("Get oMLX", destination: state.engines(.omlx, state.store).source).buttonStyle(.borderedProminent) }
                     Divider()
-                    row("Ollama", "Models by a command in Terminal.") { Link("Get Ollama", destination: state.engines(.ollama, state.store).source).buttonStyle(.bordered) }
+                    row("Ollama", "Models by a command in the Terminal app.") { Link("Get Ollama", destination: state.engines(.ollama, state.store).source).buttonStyle(.bordered) }
                 }
                 FirstMore(title: "I Have a Server of My Own…") { state.openSettings(pane: .engine) }.help("Opens Settings › Engine, where its address goes")
             }
@@ -594,7 +594,7 @@ struct FirstFlow: Layout {
 
 // MARK: - 4: what may go online
 
-private struct FirstNetworkStep: View {
+struct FirstNetworkStep: View {
     let state: PickerState
 
     var body: some View {
@@ -619,7 +619,7 @@ private struct FirstNetworkStep: View {
                 if outside != nil {
                     FirstLine("With this on, the chats you chose don’t start.", warns: true)
                 } else if let untold { FirstLine(untold, warns: true) } else if blocked, state.chatPlace == .terminal {
-                    FirstLine("Chats open in Terminal, which can’t be blocked. No new chat starts while this is on.", warns: true)
+                    FirstLine("Chats open in the Terminal app, which can’t be blocked. No new chat starts while this is on.", warns: true)
                 } else {
                     FirstLine("Installing packages, web pages and web search then don’t work until you allow them.")
                 }
@@ -670,9 +670,9 @@ struct FirstBeginStep: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("You can do the other one at any time.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 13)
             VStack(spacing: 9) {
-                FirstCard(symbol: "bubble.left", title: "Without a folder", line: lacks.map { $0 + " The window says what helps, and you can write there already." } ?? "For any question. It works in a folder that \(appName) keeps, not in yours, and stands under Chats in the sidebar.",
+                FirstCard(symbol: "bubble.left", title: "Without a project", line: lacks.map { $0 + " The window says what helps, and you can write there already." } ?? "For any question. It works in a folder that \(appName) keeps, and stands under Chats in the sidebar.",
                           chosen: begins == .chat) { state.firstSteps.begins = .chat }
-                FirstCard(symbol: "folder", title: "In a folder of yours", line: "An agent reads and changes the files in it. Its chats stand under the folder’s name.",
+                FirstCard(symbol: "folder", title: "In a folder of yours", line: "The folder becomes a project: an agent reads and changes its files, and its chats stand under its name.",
                           chosen: begins == .folder) { state.firstSteps.begins = .folder }
             }
             .modifier(FirstKeys(ids: ["chat", "folder"], chosen: begins == .chat ? "chat" : "folder") { state.firstSteps.begins = $0 == "chat" ? .chat : .folder })

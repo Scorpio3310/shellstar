@@ -4639,7 +4639,7 @@ final class PickerState {
         // Nothing acts behind the First Steps.
         if firstStep != nil, !PickerState.besideFirstSteps.contains(command) { return false }
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && blockRequest == nil && leavingAlone == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
+        return closeRequest == nil && moveRequest == nil && blockRequest == nil && leavingAlone == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }

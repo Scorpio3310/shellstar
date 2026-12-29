@@ -586,7 +586,7 @@ extension Tests {
         both.runNow(both.list.tasks[3].id)
         await pair.night(both, start: false)
         let four = both.list.tasks.first { $0.name == "Four" }
-        check(pair.opened.map(\.task.name) == ["Two", "Three"] && both.list.waiting.map(\.name) == ["One"] && four?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true,
+        check(pair.opened.map(\.task.name) == ["Two", "Three"] && both.list.waiting.map(\.name) == ["One"] && four?.result?.words().hasPrefix("Not started: needs “This folder only, and don’t ask”") == true,
               "Run Now for a second one runs it next, and one that can't start says why: \(pair.opened.map(\.task.name)), \(four?.result?.words() ?? "-")")
         let before = later.list[once.id]?.work
         later.runAgain(once.id)

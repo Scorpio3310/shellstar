@@ -13,7 +13,7 @@ extension Tests {
             return one
         }
         let state = picker(), before = store.signature, file = store.file(ReadingSettings.file)
-        check(state.reading == .plain && ChatReading.allCases == [.plain, .colour], "Plain at first")
+        check(state.reading == .plain && ChatReading.allCases.first == .plain, "Plain at first")
         state.setReading(.colour)
         check(state.reading == .colour, "The other at once")
         await state.settled()
@@ -49,19 +49,21 @@ extension Tests {
         try await settle(window)
         func cards() -> [Element] { ChatReading.allCases.compactMap { reading in elements(window).first { $0.role == "AXButton" && $0.text == reading.name + ". " + reading.line } } }
         func chosen() -> [Bool] { cards().map { unsafeBitCast($0.object, to: ChosenNode.self).isAccessibilitySelected?() ?? false } }
-        check(cards().count == 2 && chosen() == [true, false], "Two cards by their name and line, and which is chosen: \(cards().map(\.text)), \(chosen())")
+        let all = ChatReading.allCases
+        check(cards().count == all.count && chosen() == all.map { $0 == .plain }, "A card for each by its name and line, and which is chosen: \(cards().map(\.text)), \(chosen())")
         check(!elements(window).contains { $0.text.contains("What was wrong") || $0.text.contains("ROAST3") }, "The words in them are a picture")
         let texts = (window.contentView?.descendants ?? []).compactMap { $0 as? ChatProseTextView }
-        check(texts.count == 2 && texts.allSatisfy { !$0.isSelectable && !$0.acceptsFirstResponder } && texts[0].string == texts[1].string && texts[0].frame.size.height == texts[1].frame.size.height,
-              "Each draws the reply by the chat's own view, as tall in both: \(texts.map(\.frame.size))")
+        check(texts.count == all.count && texts.allSatisfy { !$0.isSelectable && !$0.acceptsFirstResponder && $0.string == texts[0].string && $0.frame.size.height == texts[0].frame.size.height },
+              "Each draws the reply by the chat's own view, as tall in all: \(texts.map(\.frame.size))")
         check(cards().last?.press() == true, "A click chooses")
         await state.settled()
         try await settle(window)
-        check(state.reading == .colour && store.reading == .colour && chosen() == [false, true], "And is kept: \(chosen())")
+        check(state.reading == all.last && store.reading == all.last && chosen() == all.map { $0 == all.last }, "And is kept: \(chosen())")
 
         // Tab comes to the row in a window that has the keys, which no check has. The arrows choose what stands on their side.
-        check([.leftArrow, .upArrow].allSatisfy { ReadingSettingLine.chosen(by: $0) == .plain } && [.rightArrow, .downArrow].allSatisfy { ReadingSettingLine.chosen(by: $0) == .colour }
-              && ReadingSettingLine.chosen(by: .space) == nil, "The arrows go between the two")
+        check([.leftArrow, .upArrow].allSatisfy { ReadingSettingLine.chosen(by: $0, from: .marker) == .colour && ReadingSettingLine.chosen(by: $0, from: .plain) == .plain }
+              && [.rightArrow, .downArrow].allSatisfy { ReadingSettingLine.chosen(by: $0, from: .marker) == .ink && ReadingSettingLine.chosen(by: $0, from: all[all.count - 1]) == all.last }
+              && ReadingSettingLine.chosen(by: .space, from: .plain) == nil, "The arrows go from one to the next, and stay at an end")
     }
 
     /// An open chat follows at once, and what was read stays where it was.
@@ -94,7 +96,7 @@ extension Tests {
             bench.scroll(to: end * part)
             for _ in 0 ..< 5 { await bench.rest(80) }
             guard let was = seen() else { check(false, "There is text at \(part)"); continue }
-            for reading in [ChatReading.colour, .plain] {
+            for reading in ChatReading.allCases.reversed() {
                 bench.state.setReading(reading)
                 for _ in 0 ..< 8 { await bench.rest(60) }
                 let now = stands(was.words, near: was.y)

@@ -13,16 +13,18 @@ extension Tests {
             let end = dark ? "dark" : "light"
             for reading in ChatReading.allCases { try stylesPicture(StylePage(text: stylesReply, reading: reading, width: 608), "long-\(reading.rawValue)-\(end)", dark) }
             if part == "long" { continue }
-            try stylesPicture(beside { StylePage(text: report, reading: $0) }, "report-\(end)", dark)
-            try stylesPicture(beside { StylePage(text: stylesNested, reading: $0) }, "lists-\(end)", dark)
-            try stylesPicture(beside { StylePage(text: Self.readingAnswer, reading: $0, width: 420) }, "narrow-\(end)", dark)
-            try stylesPicture(beside { StyleQuiet(reading: $0) }, "smaller-\(end)", dark)
-            try stylesPicture(beside { StylePage(text: stylesNested, reading: $0, width: 560, points: 18) }, "larger-\(end)", dark)
+            try stylesPicture(HStack(alignment: .top, spacing: 0) { ForEach(stylesBold, id: \.self) { StylePage(text: $0, reading: .marker, width: 480) } }, "bold-\(end)", dark)
+            if part == "bold" { continue }
+            try stylesPictures("report-\(end)", dark) { StylePage(text: report, reading: $0) }
+            try stylesPictures("lists-\(end)", dark) { StylePage(text: stylesNested, reading: $0) }
+            try stylesPictures("narrow-\(end)", dark) { StylePage(text: Self.readingAnswer, reading: $0, width: 420) }
+            try stylesPictures("smaller-\(end)", dark) { StyleQuiet(reading: $0) }
+            try stylesPictures("larger-\(end)", dark) { StylePage(text: stylesNested, reading: $0, width: 560, points: 18) }
             // One over the other, each at half: where they part, both can be seen.
             try stylesPicture(ZStack(alignment: .topLeading) { StylePage(text: report, reading: .plain); StylePage(text: report, reading: .colour).opacity(0.5) }, "over-each-other-\(end)", dark)
             let before = ChatColumn.strong
             ChatColumn.strong = true
-            try stylesPicture(beside { StylePage(text: stylesNested, reading: $0) }, "contrast-\(end)", dark)
+            try stylesPictures("contrast-\(end)", dark) { StylePage(text: stylesNested, reading: $0) }
             ChatColumn.strong = before
             for reading in ChatReading.allCases {
                 let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
@@ -33,9 +35,58 @@ extension Tests {
         }
     }
 
-    private static func beside(@ViewBuilder _ page: (ChatReading) -> some View) -> some View {
-        HStack(alignment: .top, spacing: 0) { page(.plain); Divider(); page(.colour) }
+    /// The styles two beside each other in each picture.
+    @MainActor private static func stylesPictures(_ name: String, _ dark: Bool, @ViewBuilder _ page: (ChatReading) -> some View) throws {
+        let all = ChatReading.allCases
+        for at in stride(from: 0, to: all.count, by: 2) {
+            try stylesPicture(HStack(alignment: .top, spacing: 0) { page(all[at]); if at + 1 < all.count { Divider(); page(all[at + 1]) } }, "\(name)-\(at / 2 + 1)", dark)
+        }
     }
+
+    /// Three replies as small models that run on a Mac write them, with very much in bold. Made up.
+    static let stylesBold = ["""
+        **Great question!** Let's look at **why the total is a cent too high** and **how to fix it**.
+
+        ### **1. The Problem**
+
+        The function `orderTotal` **rounds every line** and then **rounds the sum again**. This means that:
+
+        - **Rounding error:** Each line can be **up to half a cent** off.
+        - **Accumulation:** With **three or more lines**, the errors **add up**.
+        - **Result:** The **receipt** and the **cart** show **different totals**.
+
+        ### **2. The Solution**
+
+        **Round only once**, at the **very end**. In `src/cart.js`, change the **return statement** so that the **raw values** are summed first.
+
+        **Important:** Don't forget to **run the tests** after the change!
+        """, """
+        ## **Summary of Changes**
+
+        1. **File:** `src/cart.js`
+           - **Change:** **Removed** the inner `round()` call
+           - **Reason:** It caused **double rounding**
+           - **Impact:** **Low risk**, only the total changes
+        2. **File:** `src/receipt.js`
+           - **Change:** **Uses** `orderTotal()` instead of **its own sum**
+           - **Reason:** **Consistency** between **cart** and **receipt**
+
+        **Key takeaway:** **Always round at the end**, never **in between**. This is a **common mistake** in **financial calculations**.
+
+        **Next steps:** **Review** the change, **run** `npm test`, and **commit** when you are **ready**.
+        """, """
+        **To answer your question directly:** yes, the discount **is applied twice**, and **here is exactly where it happens**.
+
+        **First**, `applyCode()` takes **10 %** off **each line**. **Then**, `cartTotal()` takes **another 10 %** off **the whole order**. So a customer with **three items** and the code **SPRING10** pays **19 % less** instead of **10 %**.
+
+        **What I recommend:**
+
+        - **Keep** the discount in `cartTotal()` — **one place**, easy to test
+        - **Remove** it from `applyCode()`, which should **only validate** the code
+        - **Add a test** with **three lines** and **one code**
+
+        **Note:** Orders **before March** may have been **affected**. **Would you like me to check them?**
+        """]
 
     /// A long reply with all that a style sets apart, as the drafts of the styles have it.
     static let stylesReply = """

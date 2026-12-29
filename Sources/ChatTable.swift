@@ -81,7 +81,7 @@ enum ChatTable {
     /// How far the copy button stands from the frame's right edge: at it, or before the last header's words where those stand there.
     static func beside(_ content: ChatTableText.Content) -> CGFloat {
         guard let last = content.header.last, content.header.count == columns(content), side(content, content.header.count - 1, figures: ChatTableView.figures(content.rows, content.header.count - 1)) == .right else { return 3 }
-        return close + ceil(ChatProse.inline(last, font: headFont(content.size), colour: .labelColor, look: content.look).size().width) + 5
+        return close + ceil(ChatProse.inline(last, font: headFont(content.size), colour: .labelColor, look: content.look.line).size().width) + 5
     }
 
     // MARK: Copied
@@ -93,7 +93,7 @@ enum ChatTable {
     }
     static func whole(_ content: ChatTableText.Content) -> Copied {
         let count = columns(content), font = NSFont.systemFont(ofSize: content.size)
-        let cells = ([content.header] + content.rows).map { row in (0 ..< count).map { ChatProse.inline($0 < row.count ? row[$0] : "", font: font, colour: .labelColor, look: content.look) as NSAttributedString } }
+        let cells = ([content.header] + content.rows).map { row in (0 ..< count).map { ChatProse.inline($0 < row.count ? row[$0] : "", font: font, colour: .labelColor, look: content.look.line) as NSAttributedString } }
         return copied(cells, headed: true)
     }
     /// `headed`: the first row is the header's.
@@ -246,8 +246,11 @@ struct ChatTableText: NSViewRepresentable {
         /// The project's folder, for code that names its files.
         var folder: String?
         var reading = ChatReading.plain
-        /// What is set apart in a cell. Words that stand back have no colour.
-        var look: ChatLook.Line { reading == .colour && !secondary ? .coloured : .standard }
+        /// The inks of its cells, and what is set apart in them. Words that stand back have one.
+        var look: ChatLook.Cells {
+            let cells = reading.look.cells
+            return secondary ? cells.quiet : cells
+        }
     }
     let content: Content
     let markdown: String
@@ -378,7 +381,6 @@ final class ChatTableTextView: ChatProseTextView {
         view.isHorizontallyResizable = false
         view.autoresizingMask = []
         view.usesFindBar = false
-        view.linkTextAttributes = ChatProse.links(ChatLook.Line.standard.link)
         return view
     }
     // TextKit begins a table where a line's words begin; the frame begins there.
@@ -404,8 +406,8 @@ final class ChatTableTextView: ChatProseTextView {
         table = new
         measured = nil
         let figures = (0 ..< count).map { ChatTableView.figures(new.rows, $0) }, aligned = (0 ..< count).map { ChatTable.side(new, $0, figures: figures[$0]) }
-        (layoutManager as? ChatProseLayout)?.ground = new.look.code.ground
         let anew = old == nil || count != sides.count || old?.size != new.size || old?.reading != new.reading
+        if anew || old?.secondary != new.secondary { show(new.look.line, size: new.size) }
         if anew {
             grid = NSTextTable()
             grid.numberOfColumns = count
@@ -465,10 +467,13 @@ final class ChatTableTextView: ChatProseTextView {
     private func line(_ cells: [String], at row: Int, was: Row?, count: Int, _ content: ChatTableText.Content) -> Row {
         made += 1
         let blocks = was?.blocks ?? (0 ..< count).map { NSTextTableBlock(table: grid, startingRow: row, rowSpan: 1, startingColumn: $0, columnSpan: 1) }
-        let colour: NSColor = row == 0 || content.secondary ? ChatInk.secondaryColor : .labelColor
+        let look = content.look, colour = row == 0 ? look.head : content.secondary ? ChatInk.secondaryColor : look.words
+        // All of the header is bold: what is so in it has no ground of its own.
+        var set = look.line
+        if row == 0 { (set.title, set.marker) = (nil, nil) }
         let words = (0 ..< count).map { column in
             let font = row > 0 && figures[column] ? NSFont.monospacedDigitSystemFont(ofSize: content.size, weight: .regular) : font(row, content)
-            return ChatProse.inline(column < cells.count ? cells[column] : "", font: font, colour: colour, folder: content.folder, look: content.look) as NSAttributedString
+            return ChatProse.inline(column < cells.count ? cells[column] : "", font: font, colour: colour, folder: content.folder, look: set) as NSAttributedString
         }
         var line = Row(cells: cells, words: words, whole: words.map(Self.width), blocks: blocks)
         if row == 0, let last = line.whole.indices.last { line.whole[last] += ChatTable.button * (sides[last] == .center ? 2 : 1) }
@@ -571,7 +576,7 @@ final class ChatTableTextView: ChatProseTextView {
             NSColor(ChatColumn.inset).setFill()
             whole.intersection(dirty).fill(using: .sourceOver)
             for (at, top) in tops.dropFirst().dropLast().enumerated() where top >= dirty.minY - 1 && top <= dirty.maxY + 1 {
-                ChatColumn.lineColor.withAlphaComponent(ChatColumn.lineColor.alphaComponent * (at == 0 ? 1 : 0.7)).setFill()
+                if at == 0, let under = table?.look.under { under.setFill() } else { ChatColumn.lineColor.withAlphaComponent(ChatColumn.lineColor.alphaComponent * (at == 0 ? 1 : 0.7)).setFill() }
                 NSRect(x: 0, y: top - (at == 0 ? 1 : 0), width: bounds.width, height: 1).fill(using: .sourceOver)
             }
         }

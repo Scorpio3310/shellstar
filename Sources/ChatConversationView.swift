@@ -1202,15 +1202,15 @@ struct ChatMarkdownView: View {
                 let last = index == segments.count - 1, room = index == 0 ? 0 : ChatProse.room(segments[index - 1], segment, size: size)
                 switch segment {
                 case .prose(let blocks):
-                    let edge = ChatProse.edge(size, type.reading)
+                    let style = ChatProse.Style(size: size, secondary: secondary, reading: type.reading), edge = ChatProse.edge(style)
                     ChatProseText(content: ChatProseText.Content(
-                        blocks: blocks, style: ChatProse.Style(size: size, secondary: secondary, reading: type.reading),
+                        blocks: blocks, style: style,
                         caret: streaming && last, mark: mark, first: firsts[index],
                         // Words that still come link their files once they have come.
                         folder: streaming ? nil : links?.folder),
                         markdown: text, conversation: conversation, links: links, pictured: pictured)
                         // The text view has the room for the grounds of code at a line's ends besides the column's width.
-                        .padding(.horizontal, -edge).padding(.bottom, -ChatProse.foot)
+                        .padding(.horizontal, -edge).padding(.bottom, -ChatProse.foot(size))
                         .padding(.top, room)
                 case .alone(let block):
                     // In an item or a quote it stands at the edge of their words.
@@ -1280,6 +1280,7 @@ struct ChatCodeBlock: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .chatInset()
+        .overlay { if let frame = type.reading.look.frame { RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous).strokeBorder(Color(nsColor: frame)).allowsHitTesting(false) } }
         .contextMenu { Button("Copy Code") { ChatCopy.put(code) } }
     }
 

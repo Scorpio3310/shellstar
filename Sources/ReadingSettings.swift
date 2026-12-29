@@ -26,9 +26,23 @@ enum ReadingSettings {
 }
 
 extension ChatReading {
-    var name: String { self == .plain ? "Plain" : "Colour" }
+    var name: String {
+        switch self {
+        case .plain: "Plain"
+        case .colour: "Colour"
+        case .marker: "Marker"
+        case .ink: "Ink"
+        }
+    }
     /// What it is, in a line.
-    var line: String { self == .plain ? "One ink, code on a soft ground." : "Headings and code in colour, as in a terminal." }
+    var line: String {
+        switch self {
+        case .plain: "One ink, code on a soft ground."
+        case .colour: "Headings and code in colour, as in a terminal."
+        case .marker: "One ink. Colour lies behind the words, as from a highlighter."
+        case .ink: "No colour. Weight, lines and frames say it."
+        }
+    }
 }
 
 /// The row: a card for each style. A click chooses it, and so do the arrow keys once Tab has come to the row.
@@ -44,7 +58,7 @@ struct ReadingSettingLine: View {
                 Text(text.detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .help(text.help)
-            HStack(alignment: .top, spacing: 14) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 14) {
                 ForEach(ChatReading.allCases, id: \.self) { reading in
                     ReadingCard(reading: reading, chosen: state.reading == reading, keyed: keyed && state.reading == reading) { state.setReading(reading) }
                 }
@@ -53,7 +67,7 @@ struct ReadingSettingLine: View {
             .focused($keyed)
             .focusEffectDisabled()
             .onKeyPress(phases: [.down, .repeat]) { press in
-                guard let next = Self.chosen(by: press.key) else { return .ignored }
+                guard let next = Self.chosen(by: press.key, from: state.reading) else { return .ignored }
                 state.setReading(next)
                 return .handled
             }
@@ -63,13 +77,16 @@ struct ReadingSettingLine: View {
         .padding(.vertical, 2)
     }
 
-    /// What an arrow key chooses: the card on its side.
-    static func chosen(by key: KeyEquivalent) -> ChatReading? {
+    /// What an arrow key chooses: the one before or after, in their order. At an end it stays.
+    static func chosen(by key: KeyEquivalent, from now: ChatReading, of all: [ChatReading] = ChatReading.allCases) -> ChatReading? {
+        let step: Int
         switch key {
-        case .leftArrow, .upArrow: .plain
-        case .rightArrow, .downArrow: .colour
-        default: nil
+        case .leftArrow, .upArrow: step = -1
+        case .rightArrow, .downArrow: step = 1
+        default: return nil
         }
+        guard let at = all.firstIndex(of: now) else { return all.first }
+        return all[min(max(0, at + step), all.count - 1)]
     }
 }
 

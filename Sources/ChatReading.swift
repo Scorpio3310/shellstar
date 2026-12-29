@@ -1,8 +1,8 @@
 import SwiftUI
 import AppKit
 
-// The two styles of the model's words, chosen in Settings › Chats › Reading, and all that they are made of: the room and the
-// indents, which are the same in both, and the inks and letters, which are not. ChatProse.swift sets the words by them.
+// The styles of the model's words, chosen in Settings › Chats › Reading, and all that they are made of: the room and the
+// indents, which are the same in all, and the inks and letters, which are not. ChatProse.swift sets the words by them.
 
 /// How the model's words are set in the Chat view.
 enum ChatReading: String, CaseIterable, Sendable {
@@ -10,12 +10,23 @@ enum ChatReading: String, CaseIterable, Sendable {
     case plain
     /// Headings, marks and code in colours, as in a terminal.
     case colour
+    /// One ink, and violet behind bold words, beside headings and under links.
+    case marker
+    /// No colour: weight, a rule under headings, and a frame around code. Running text steps back a little.
+    case ink
 
-    var look: ChatLook { self == .plain ? .plain : .colour }
+    var look: ChatLook {
+        switch self {
+        case .plain: .plain
+        case .colour: .colour
+        case .marker: .marker
+        case .ink: .ink
+        }
+    }
 }
 
 /// The room between the words and the indents of lists, for text of 14 points: all of it goes with the text's size (`at`).
-/// Both styles stand on these, so that nothing moves as one is chosen for the other.
+/// All styles stand on these, so that nothing moves as one is chosen for another.
 struct ChatMeasure: Equatable, Sendable {
     /// From one line to the next, in a paragraph and in a heading.
     var line: CGFloat = 22, headline: CGFloat = 24
@@ -36,6 +47,9 @@ struct ChatMeasure: Equatable, Sendable {
     var gap: CGFloat = 6
     /// How far quoted words stand in from their bar's left edge.
     var quote: CGFloat = 14
+    /// The bar that Marker has beside a heading: how far to the left of the words it begins, and its own measures, with its room from the
+    /// letters' top.
+    var bar: CGFloat = 12, thick: CGFloat = 4, tall: CGFloat = 16, drop: CGFloat = 2
 
     static let standard = ChatMeasure()
     static let size: CGFloat = 14
@@ -59,32 +73,58 @@ struct ChatLook: Sendable {
     /// The size of each level's heading beside text of 14 points; those after the last are as the last.
     var headings: [CGFloat]
     var headed: NSFont.Weight
+    /// They are as wide as Plain's, whose letters they aren't, so that a long one breaks in both at the same word.
+    var fitted = false
     /// What is said, a heading, and the marks of lists.
     var words: NSColor, heading: NSColor, mark: NSColor
     var line: Line
+    /// What a heading has besides its letters.
+    var sign: Sign? = nil
+    var cells = Cells()
+    /// The line around a block of code, where it isn't the usual one.
+    var frame: NSColor? = nil
+
+    /// Its headings have a bar.
+    var barred: Bool { if case .bar = sign { true } else { false } }
+    enum Sign: Sendable {
+        /// A bar at its left, in the margin.
+        case bar(NSColor)
+        /// A rule under it, as wide as the column.
+        case rule(NSColor)
+    }
+    /// A table: its words, those of its header, what is set apart in both, and the line under the header, where it isn't the usual one.
+    struct Cells: Sendable {
+        var words: NSColor = .labelColor, head: NSColor = ChatInk.secondaryColor
+        var line = Line.standard
+        var under: NSColor? = nil
+        /// Words that stand back are as in Plain, in one ink.
+        var quiet: Cells { Cells(line: line.quiet) }
+    }
 
     /// What is set apart within a line.
     struct Line: Sendable {
-        /// Bold words: their weight, or the font's own bold, and their ink, or that of the words around them.
+        /// Bold words: their weight, or the font's own bold, their ink, or that of the words around them, and what they stand on.
         var strong: NSFont.Weight?
+        /// The weight whose width they keep, where another style has one: so a line breaks in both at the same word.
+        var wide: NSFont.Weight? = nil
         var title: NSColor?
+        var marker: Ground? = nil
         var code: Code
         var link = Link(ink: .linkColor, line: ChatLook.soft(.linkColor))
 
         /// In a table's cells in Plain, and wherever no style is.
         static let standard = Line(code: Code(size: 0.92, weight: .regular, ground: Ground(edge: 3, over: 0.5, radius: 4, colour: ChatColumn.wellColor)))
-        /// In a table's cells in Colour: code as in the text around the table.
-        static let coloured = Line(code: ChatLook.colour.line.code)
         /// For running text of this size.
         func at(_ size: CGFloat) -> Line {
             var line = self
             if let edge = code.ground?.edge { line.code.ground?.edge = ChatMeasure.at(size, edge) }
+            if let edge = marker?.edge { line.marker?.edge = ChatMeasure.at(size, edge) }
             return line
         }
         /// The same in one ink, for words that stand back, such as thinking.
         var quiet: Line {
             var line = self
-            (line.title, line.code.ink) = (nil, nil)
+            (line.title, line.marker, line.code.ink) = (nil, nil, nil)
             return line
         }
     }
@@ -99,14 +139,20 @@ struct ChatLook: Sendable {
     /// A link: its ink, and the line under it. By its colour alone a link stands off the words by 2.2:1 in dark and 2.8:1 in light, where 3:1
     /// is asked of one that has nothing else.
     struct Link: Sendable {
-        var ink: NSColor
+        /// Its ink, or that of the words around it.
+        var ink: NSColor?
         var line: NSColor
         var thick: CGFloat = 1
     }
-    /// What inline code stands on: how far it reaches past the letters beside them, and over and under them.
+    /// What inline code and bold words stand on: how far it reaches past the letters beside them, and over and under them. It is drawn,
+    /// and widens nothing: only code has room for its edges.
     struct Ground: Sendable {
         var edge: CGFloat, over: CGFloat, radius: CGFloat
-        var colour: NSColor
+        var colour: NSColor?
+        /// A thin line around it.
+        var frame: NSColor? = nil
+        /// How much less it reaches past the last letter than past the first.
+        var less: CGFloat = 0
     }
 
     /// What is said is a hair softer than bold words and headings, which stand out by that. With Increase Contrast all of it is as
@@ -135,5 +181,31 @@ struct ChatLook: Sendable {
     static let plain = ChatLook(headings: [16.5, 16.5, 15.5, 14.5], headed: .semibold, words: soft, heading: full, mark: ChatInk.secondaryColor,
                                 line: Line(strong: .semibold, title: full, code: Code(size: 0.9, weight: .regular, ground: Ground(edge: 4, over: 2, radius: 5, colour: well))))
     static let colour = ChatLook(headings: [15, 15, 15, 14], headed: .bold, words: soft, heading: violet, mark: violet,
-                                 line: Line(strong: .semibold, title: full, code: Code(size: 0.92, weight: .medium, ink: green)))
+                                 line: Line(strong: .semibold, title: full, code: Code(size: 0.92, weight: .medium, ink: green)),
+                                 // Code in a cell is as in the text around the table.
+                                 cells: Cells(line: Line(code: Code(size: 0.92, weight: .medium, ink: green))))
+
+    /// The ground behind bold words, on which they have 11:1 in dark and 15:1 in light, and the violet of the bar and of a link's line.
+    private static let lilac = ChatColumn.shade(NSColor(srgbRed: 0xEA / 255, green: 0xE3 / 255, blue: 0xFC / 255, alpha: 1), NSColor(srgbRed: 0x3D / 255, green: 0x34 / 255, blue: 0x5C / 255, alpha: 1))
+    private static let accent = ChatColumn.shade(NSColor(srgbRed: 0x7A / 255, green: 0x4F / 255, blue: 0xE0 / 255, alpha: 1), NSColor(srgbRed: 0xA7 / 255, green: 0x8B / 255, blue: 0xFA / 255, alpha: 1),
+                                                 contrast: (NSColor(srgbRed: 0.27, green: 0.1, blue: 0.62, alpha: 1), NSColor(srgbRed: 0.84, green: 0.78, blue: 1, alpha: 1)))
+    private static let highlight = Ground(edge: 3, over: 1, radius: 4, colour: lilac, less: 1), violetLine = Link(ink: nil, line: accent, thick: 1.5)
+    static let marker = {
+        var look = plain
+        (look.mark, look.sign, look.line.marker, look.line.link) = (violet, .bar(accent), highlight, violetLine)
+        (look.cells.line.marker, look.cells.line.link) = (highlight, violetLine)
+        return look
+    }()
+
+    /// Ink's words: 9.2:1 in dark and 8.5:1 in light, a step quieter than what is bold, which has all there is.
+    private static let back = ChatColumn.shade(NSColor(white: 0, alpha: 0.7), NSColor(white: 1, alpha: 0.72), contrast: (.black, .white))
+    private static let whole = ChatColumn.shade(.black, .white)
+    private static let rule = ChatColumn.shade(NSColor(white: 0, alpha: 0.85), NSColor(white: 1, alpha: 0.85), contrast: (.black, .white))
+    private static let framed = ChatColumn.shade(NSColor(white: 0, alpha: 0.45), NSColor(white: 1, alpha: 0.45), contrast: (NSColor(white: 0, alpha: 0.75), NSColor(white: 1, alpha: 0.8)))
+    private static let inkLine = Link(ink: whole, line: ChatColumn.shade(NSColor(white: 0, alpha: 0.55), NSColor(white: 1, alpha: 0.6), contrast: (.black, .white)), thick: 1.5)
+    static let ink = ChatLook(headings: plain.headings, headed: .bold, fitted: true, words: back, heading: whole, mark: whole,
+                              line: Line(strong: .bold, wide: .semibold, title: whole, code: Code(size: 0.9, weight: .regular, ink: whole, ground: Ground(edge: 4, over: 2, radius: 5, frame: framed)), link: inkLine),
+                              sign: .rule(rule),
+                              cells: Cells(words: back, head: whole, line: Line(title: whole, code: Code(size: 0.92, weight: .regular, ink: whole, ground: Ground(edge: 3, over: 0.5, radius: 4, frame: framed)), link: inkLine), under: rule),
+                              frame: framed)
 }

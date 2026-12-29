@@ -129,8 +129,9 @@ extension Tests {
             let (coded, _, _) = table(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], reading: reading == .plain ? .colour : .plain))
             coded.show(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], reading: reading))
             let at = (coded.string as NSString).range(of: "net_price").location
-            let ink = coded.textStorage!.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor, ground = (coded.layoutManager as? ChatProseLayout)?.ground != nil
-            check(reading == .colour ? ink == ChatLook.colour.line.code.ink && !ground : ink == .labelColor && ground, "Code in a cell is as in the text around the table, \(reading): \(String(describing: ink)) \(ground)")
+            let ink = coded.textStorage!.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor, ground = (coded.layoutManager as? ChatProseLayout)?.look.code.ground != nil
+            let own = reading.look.line.code
+            check(ink == own.ink ?? .labelColor && ground == (own.ground != nil), "Code in a cell is as in the text around the table, \(reading): \(String(describing: ink)) \(ground)")
         }
     }
 

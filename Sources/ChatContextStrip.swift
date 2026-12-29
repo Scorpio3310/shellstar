@@ -40,7 +40,7 @@ struct ChatContextStrip: View {
     private func fresh(_ refusal: String?, _ button: (String, @escaping () -> Void) -> some View) -> some View {
         button("New Chat from Summary") { state.newChatFromSummary(chat) }
             .help(refusal ?? "Opens a new \(chat.harness.name) chat in this folder, in the Chat view, "
-                + "with a summary of this one in its composer to change or send.")
+                + "with a summary of this one in its field to change or send.")
     }
 }
 

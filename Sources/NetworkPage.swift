@@ -172,11 +172,13 @@ extension OpenChat {
         }
     }
     /// Under Skip Statistics and Updates: that it is asked for, and what of it stays.
-    static func skip(on: Bool, wait: NetworkWait?, blocked: Bool, harness: String, name: String) -> String {
+    /// `closed`: the chat's commands have no internet for another reason than Block Internet.
+    static func skip(on: Bool, wait: NetworkWait?, blocked: Bool, closed: Bool = false, harness: String, name: String) -> String {
         if let wait { return waits(wait) }
         if blocked { return "Not needed while the internet is blocked." }
-        guard on else { return "Asks \(name) to leave them out. Commands still go out." }
-        guard let gap = NetworkHub.quietGaps[harness] else { return "\(name) is asked. Commands still go out." }
+        let commands = closed ? "" : " Commands still go out."
+        guard on else { return "Asks \(name) to leave them out." + commands }
+        guard let gap = NetworkHub.quietGaps[harness] else { return "\(name) is asked." + commands }
         return "\(name) is asked. " + gap
     }
     /// Whether Skip Statistics and Updates has nothing to do: the internet is blocked, and stays so.

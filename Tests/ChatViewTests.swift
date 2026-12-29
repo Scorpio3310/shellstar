@@ -605,6 +605,7 @@ extension Tests {
         // An address that the chat's proxy refused, as Claude Code 2.1.353 tells the model of it.
         func shown(_ text: String, failed: Bool = true) -> String { ClaudeStreamTools.output(ClaudeStreamToolResult(toolUseID: "fetch-1", content: [.text(text)], isError: failed)) }
         func failed(_ text: String, _ error: Bool = true) -> String { ClaudeStreamTools.output(ClaudeStreamToolResult(toolUseID: "t", content: [.text(text)], isError: error)) }
+        check(failed("<tool_use_error>String to replace not found in file.\nString: nothing like it</tool_use_error>") == "String to replace not found in file.\nString: nothing like it", "What was looked for stays under it")
         check(failed("<tool_use_error>String to replace not found in file.</tool_use_error>") == "String to replace not found in file." && failed("<tool_use_error>", true) == "<tool_use_error>" && failed("<tool_use_error>a</tool_use_error>", false) == "<tool_use_error>a</tool_use_error>",
               "Why an edit failed is said without Claude Code's marks: \(failed("<tool_use_error>String to replace not found in file.</tool_use_error>"))")
         let told = #"{"error_type":"EGRESS_BLOCKED","domain":"www.youtube.com","message":"Access to www.youtube.com is blocked by the network egress proxy."}"#

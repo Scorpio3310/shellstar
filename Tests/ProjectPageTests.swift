@@ -667,7 +667,16 @@ extension Tests {
         state.settleDraft()
         check(state.draft?.folder == folder && state.draft?.conversation?.hint("Claude Code") == "Ask anything" && ChatOpening.title(folder) == "New chat" && ChatOpening.title("/tmp/shop") == "New chat in shop",
               "The page of the chats without a project asks for a question, not for a task")
-        check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its tray has no instructions, no check and no network of a project: there is none for them to be about")
+        check(ProjectSetting.all(state).map(\.kind) == [.fence, .network, .options], "Its tray has no instructions and no check of a project: there is none for them to be about")
+        func online() -> ProjectSetting? { ProjectSetting.all(state).first { $0.kind == .network } }
+        check(online()?.text == "Internet allowed" && online()?.set == false && !state.newSwitches(in: folder).blocked, "What these chats can reach is said there too")
+        let before = state.network.policy
+        state.setFirstBlock(true)
+        check(online()?.text == "Internet blocked" && online()?.set == true && state.newSwitches(in: folder).blocked, "With Block Internet in New Chats it says so before the first of them begins")
+        state.networks.save(folder) { $0.blocked = false }
+        check(online()?.text == "Internet allowed" && !state.newSwitches(in: folder).blocked && state.newSwitches(in: "/tmp/shop").blocked, "Its own switch is for these chats alone")
+        state.networks.save(folder) { $0.blocked = nil }
+        state.setNetworkPolicy(before, saysNewChats: true)
         check(!ProjectPage.lists(state, folder), "Without a chat there is no heading over nothing")
         // No model is chosen there yet: Return takes the one that a first chat takes, and asks for none.
         try fm.removeItem(atPath: folder)

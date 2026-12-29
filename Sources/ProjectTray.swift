@@ -115,7 +115,8 @@ struct ProjectTrayLine: View {
     var given: [ProjectSetting]?
 
     var body: some View {
-        let settings = given ?? ProjectSetting.all(state), loose = LooseChats.is(state.path), repository = loose ? nil : state.repository
+        let loose = LooseChats.is(state.path), settings = (given ?? ProjectSetting.all(state)).filter { !loose || $0.kind != .network || Self.tells($0) || open == .network }
+        let repository = loose ? nil : state.repository
         let end = repository.map { (ProjectPlaceMenu.said(state, $0).width, ProjectPlaceMenu.said(state, $0, short: true).width) } ?? (loose && !state.unmade ? (Self.finder, Self.finder) : (0, 0))
         let room = ProjectTrayRoom.of(width, settings, end: end)
         let first = settings.filter { ProjectTrayRoom.reach.contains($0.kind) }, rest = settings.filter { !ProjectTrayRoom.reach.contains($0.kind) }
@@ -129,6 +130,10 @@ struct ProjectTrayLine: View {
         }
         .padding(.horizontal, ProjectTrayRoom.side).padding(.vertical, ProjectTrayRoom.above)
     }
+
+    /// On the page of the chats without a project the network is there while it is not as anybody would think: blocked, or a site of it.
+    /// It stays while its popover is open, whatever is switched there.
+    static func tells(_ network: ProjectSetting) -> Bool { network.set || network.note != nil }
 
     static let inFinder = "Show in Finder"
     private static var finder: CGFloat { ProjectTrayRoom.wide(inFinder) + ProjectTrayRoom.edge * 2 }
@@ -245,14 +250,14 @@ struct ProjectFolderPanel: View {
     static let width: CGFloat = 384, foot = "Also Allowed and What Works Differently…"
 
     var body: some View {
-        let setting = state.fence(for: path), home = Fence.holdsHome(path), can = Fence.availability(state.tool), choice: Fence.Setting.Choice = home ? .off : setting.choice
+        let loose = LooseChats.is(path), setting = state.fence(for: path), home = Fence.holdsHome(path), can = Fence.availability(state.tool), choice: Fence.Setting.Choice = home ? .off : setting.choice
         VStack(alignment: .leading, spacing: 0) {
-            ProjectPanelLook.head("Keep to This Folder", LooseChats.is(path) ? "For chats without a project, from their next start" : "For chats in \(URL(fileURLWithPath: path).lastPathComponent), from their next start")
-            if let why = Self.why(home: home, can: can, setting: setting, name: state.harness.name, terminal: state.chatPlace == .terminal, byBlock: ProjectSetting.byBlock(state, path)) { ProjectPanelLook.note(why.words, warns: why.warns) }
+            ProjectPanelLook.head("Keep to This Folder", loose ? "For chats without a project, from their next start" : "For chats in \(URL(fileURLWithPath: path).lastPathComponent), from their next start")
+            if let why = Self.why(home: home, can: can, setting: setting, name: state.harness.name, terminal: state.chatPlace == .terminal, byBlock: ProjectSetting.byBlock(state, path), loose: loose) { ProjectPanelLook.note(why.words, warns: why.warns) }
             VStack(spacing: 0) {
                 row(.off, choice, "Files anywhere", "Chats can read and change whatever you can")
-                row(.keep, choice, "This folder only", "They change files only here and in temporary folders, and can’t read your keys or your other projects", off: home || !can.offered)
-                row(.keepUnasked, choice, "This folder only, and don’t ask", "Edits and commands run without asking, as they can’t leave the folder. In the Chat view only", off: home || !can.offered)
+                row(.keep, choice, ProjectSetting.only(loose), "They change files only \(loose ? "in the folder that \(appName) keeps for them" : "here") and in temporary folders, and can’t read your keys or your \(loose ? "projects" : "other projects")", off: home || !can.offered)
+                row(.keepUnasked, choice, ProjectSetting.only(loose) + ", and don’t ask", "Edits and commands run without asking, as they can’t leave the folder. In the Chat view only", off: home || !can.offered)
             }
             .padding(.horizontal, 6).padding(.bottom, 6)
             // Where it can't be, there is nothing more to choose.
@@ -271,9 +276,9 @@ struct ProjectFolderPanel: View {
     }
 
     /// What doesn't hold, or why it can't be.
-    static func why(home: Bool, can: Fence.Availability, setting: Fence.Setting, name: String, terminal: Bool, byBlock: Bool = false) -> (words: String, warns: Bool)? {
+    static func why(home: Bool, can: Fence.Availability, setting: Fence.Setting, name: String, terminal: Bool, byBlock: Bool = false, loose: Bool = false) -> (words: String, warns: Bool)? {
         if home { return ("This folder holds your home folder, so there is nothing to keep the chat out of.", true) }
-        let row = ProjectSetting.fence(name: name, availability: can, setting: setting, terminal: terminal, byBlock: byBlock)
+        let row = ProjectSetting.fence(name: name, availability: can, setting: setting, terminal: terminal, byBlock: byBlock, loose: loose)
         return (can.offered ? row.note : row.tip).map { ($0, row.warns) }
     }
     static func also(_ count: Int) -> String { count == 0 ? "No other folder" : count == 1 ? "1 other folder" : "\(count) other folders" }
@@ -309,7 +314,7 @@ private struct ProjectFolderRow: View {
             .overlay { if marked { RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.5) } }
             .contentShape(Rectangle())
         }
-        .buttonStyle(ProjectRowStyle()).disabled(off).opacity(off ? 0.45 : 1)
+        .buttonStyle(ProjectRowStyle()).focusable(false).disabled(off).opacity(off ? 0.45 : 1)
         .onHover { over = $0 }
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
@@ -354,7 +359,7 @@ struct ProjectNetworkPanel: View {
     var body: some View {
         let row = ProjectSetting.all(state).first { $0.kind == .network }, known = state.networks.of(path)
         VStack(alignment: .leading, spacing: 0) {
-            ProjectPanelLook.head("Network", "For new chats in \(ProjectPanelLook.name(path))")
+            ProjectPanelLook.head("Network", LooseChats.is(path) ? "For new chats without a project" : "For new chats in \(ProjectPanelLook.name(path))")
             if let row, let note = row.note { ProjectPanelLook.note(ProjectSetting.sentences([note, known.doubted ? "Until you decide, only what it blocks counts." : nil]), warns: row.warns) }
             ProjectSwitches(state: state, path: path, flat: true).disabled(known.doubted)
             if state.stands(project: path).count > Self.most {

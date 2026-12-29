@@ -43,10 +43,12 @@ struct ClaudeOverride: Identifiable, Equatable, Sendable {
     }
     /// One line: `~/.claude/settings.json sets ANTHROPIC_BASE_URL (not this Mac)`.
     var line: String { name + " sets " + names }
+    /// Its chats go to another server than the engine's.
+    var leaves: Bool { keys.contains(where: ClaudeSettings.elsewhere.contains) || keys.contains(ClaudeSettings.baseURL) && local != true }
     /// What that does to a chat on an engine, in a sentence. What weighs most is said: another server before another
     /// key, and a key before a model.
     func effect(_ engine: String) -> String {
-        if keys.contains(where: ClaudeSettings.elsewhere.contains) || keys.contains(ClaudeSettings.baseURL) && local != true {
+        if leaves {
             return "Claude Code sends its requests there instead of to \(engine)."
         }
         if keys.contains(ClaudeSettings.baseURL) { return "Claude Code sends its requests to that address, which may not be \(engine)'s." }

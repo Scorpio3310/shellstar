@@ -78,7 +78,7 @@ extension Tests {
         func on(_ change: (inout AwayFacts) -> Void) -> String { awayFacts(change).goesOn(both) }
         check(on { $0.doing = .works; $0.draft = nil } == "It goes on with this turn.", "What it goes on with: a turn")
         check(on { $0.doing = .works; $0.waiting = 2; $0.draft = nil } == "It goes on with this turn, then with 2 messages that wait.", "a turn and messages")
-        check(on { $0.doing = .works; $0.waiting = 1 } == "It goes on with this turn, then with the message that waits. What you’re writing stays in the composer.", "a turn, a message, and words that stay")
+        check(on { $0.doing = .works; $0.waiting = 1 } == "It goes on with this turn, then with the message that waits. What you’re writing stays in the field.", "a turn, a message, and words that stay")
         check(on { $0.waiting = 1; $0.draft = nil } == "It goes on with the message that waits." && on { $0.waiting = 3; $0.draft = nil } == "It goes on with 3 messages that wait.", "messages alone")
         check(on { _ in } == "It begins with what you wrote: “Add the CSV export, with tests”", "words in the composer")
         check(on { $0.doing = .waits("design-system"); $0.draft = nil; $0.waiting = 1 } == "It goes on once design-system is done.", "a turn on the engine")

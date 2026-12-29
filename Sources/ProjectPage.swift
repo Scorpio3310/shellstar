@@ -262,7 +262,7 @@ struct ProjectTerminalField: View {
     let field: ProjectField
 
     var body: some View {
-        let place = state.chatPlace == .terminal ? "Terminal" : "its terminal"
+        let place = state.chatPlace == .terminal ? "the Terminal app" : "its terminal"
         let ready = state.available(state.path) && state.catalog.state == .ready && !state.launching && !state.worktreeBusy
         VStack(alignment: .leading, spacing: 10) {
             Text("\(state.harness.name) opens in \(place). The first message is written there.")

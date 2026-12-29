@@ -51,7 +51,7 @@ enum LauncherError: String, LocalizedError {
     case locked = "Launcher settings are in use. Try again in a moment."
     case missing = "This folder is unavailable. Check your drive."
     case unlistable = "This folder's name has a tab, line break or other invisible character. Rename it to use it here."
-    case terminal = "Could not open Terminal."
+    case terminal = "Could not open the Terminal app."
     case script = "Launcher script is missing. Rebuild the app."
     var errorDescription: String? { rawValue }
 }

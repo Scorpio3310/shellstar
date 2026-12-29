@@ -184,7 +184,7 @@ struct ChatChoices: View {
         }
         .buttonStyle(ProjectChoiceStyle()).fixedSize()
         .panel(isPresented: panels.shows(.harness), arrowEdge: .bottom) { HarnessPanel(state: state, panels: state.drafts.panels) }
-        .help("\(said.harness) works in this project’s new chats")
+        .help("\(said.harness) works in \(Self.whose(state))")
         .accessibilityLabel("Harness").accessibilityValue(said.harness)
     }
 
@@ -202,15 +202,17 @@ struct ChatChoices: View {
             Color.clear.frame(width: 140)
                 .panel(isPresented: panels.shows(.model), arrowEdge: page == nil ? .top : .bottom) { ModelPanel(state: state, chat: page == nil ? chat : nil, conversation: conversation, panels: panels) }
         }
-        .help(Self.help(said))
+        .help(Self.help(said, for: Self.whose(state)))
         .accessibilityLabel("Model").accessibilityValue([words, said.word.spoken, "on " + said.engine].filter { !$0.isEmpty }.joined(separator: ", "))
         .task(id: chat.flatMap { state.listing($0) }) { if let chat { await state.keepList(for: chat) } }
     }
 
-    static func help(_ said: ChatChoicesSaid) -> String {
+    /// Whose chats a page's choices are for.
+    private static func whose(_ state: PickerState) -> String { LooseChats.is(state.path) ? "new chats without a project" : "this project’s new chats" }
+    static func help(_ said: ChatChoicesSaid, for whose: String = "this project’s new chats") -> String {
         guard !said.fixed else { return "\(said.harness) changes its model when it starts again" }
         guard !said.word.warns else { return said.word.help }
-        return "\(said.model) on \(said.engine)" + (said.chooses ? ", for this project’s new chats" : ", for the next message")
+        return "\(said.model) on \(said.engine)" + (said.chooses ? ", for " + whose : ", for the next message")
             + (said.badges.contains { $0.kind == .blind } ? ". This one can’t see pictures" : "")
             + (said.word.help.isEmpty ? "" : "\n" + said.word.help)
     }

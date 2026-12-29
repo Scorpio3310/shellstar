@@ -246,7 +246,7 @@ extension ChatCommand {
         "claude-api": "Build apps with the Claude API", "workflow-authoring": "Reference for workflow scripts",
         "run": "Run the app to see your change", "run-skill-generator": "Make a skill that runs the app",
         "plugin-authoring": "Write a Claude Code mod", "auto-mode-setup": "Teach auto mode your setup",
-        "autocompact": "When to summarize on its own", "color": "Color of the prompt bar", "config": "Set a setting by key",
+        "autocompact": "When to summarize on its own", "color": "Colour of the prompt bar", "config": "Set a setting by key",
         "output-style": "Choose an output style", "effort": "Set the model's effort", "fast": "Turn fast mode on or off",
         "focus": "Show only prompt and answer", "reload-plugins": "Turn on changed plugins",
         "security-review": "Review the branch for security", "insights": "Report on your sessions",

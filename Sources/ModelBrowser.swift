@@ -91,11 +91,11 @@ struct ModelBrowser: View {
                         .help(state.hint(model))
                 }
                 if let ceiling = state.catalog.ceiling {
-                    Text("\(Catalog.share(state.catalog.used, of: ceiling)) in use")
+                    Text("\(Catalog.share(state.catalog.taken, of: ceiling)) in use")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                         .help("The memory \(state.engine.name)'s loaded models take, and the most it allows them")
-                } else if state.catalog.used > 0 {
-                    Text("\(Catalog.bytes(state.catalog.used)) in use")
+                } else if state.catalog.taken > 0 {
+                    Text("\(Catalog.bytes(state.catalog.taken)) in use")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                         .help("The memory \(state.engine.name)'s loaded models take together")
                 }

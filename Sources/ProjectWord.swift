@@ -41,7 +41,7 @@ struct ProjectWord: Equatable {
         let facts = ChatHeader.Facts(state), engine = state.engine.name, harness = state.harness, catalog = state.catalog
         // Nothing runs without the engine.
         if state.starts, let word = first(state, facts) { return word }
-        if state.lacksOnlyOMLX { return warning("oMLX is not installed. Ollama is.", "Use Ollama", .useOllama, help: "Runs this project on Ollama") }
+        if state.lacksOnlyOMLX { return warning("oMLX is not installed. Ollama is.", "Use Ollama", .useOllama, help: LooseChats.is(state.path) ? "Runs these chats on Ollama" : "Runs this project on Ollama") }
         if let said = state.firstModel {
             var word = said.model == nil ? warning("\(engine) has no model yet.", "Get a Model…", .source)
                 : warning("\(engine) has no model yet.", "Get It…", .firstModel, help: "Says how \(engine) gets it. Nothing is downloaded before you start it there.")
@@ -65,9 +65,9 @@ struct ProjectWord: Equatable {
         if !harness.unavailable.isEmpty { return warning("\(harness.name) can't run on \(engine)", "Choose…", .choose, help: harness.unavailable) }
         if !harness.installed {
             var word = warning("\(harness.name) is not installed", "How to Install…", .install,
-                               help: "\(engine) does not find it. Install it, or choose another harness for this project.")
+                               help: "\(engine) does not find it. Install it, or choose another harness.")
             // Nobody has met the word yet.
-            if state.starts { (word.text, word.rest) = (word.text + ".", "A harness lets the model work on your files. The others are in the field.") }
+            if state.starts { (word.text, word.rest) = (word.text + ".", "A harness lets the model work on your files. To choose another, click \(harness.name) above.") }
             return word
         }
         if !catalog.need.isEmpty { return catalog.lacksModel ? warning(catalog.need, "Get a Model…", .source) : warning(catalog.need) }

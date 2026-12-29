@@ -14,7 +14,7 @@ extension OpenCodeSearch {
         return version.flatMap { Int($0.prefix { $0.isASCII && $0.isNumber }) } == 1 ? missing : nil
     }
     static let missing = "OpenCode can’t search the files in this chat: it needs ripgrep, which this Mac doesn’t have, and a chat with Block Internet "
-        + "or Keep to This Folder can’t fetch it. Run “brew install ripgrep” in Terminal, or let OpenCode search once in a chat without them."
+        + "or Keep to This Folder can’t fetch it. Run “brew install ripgrep” in the Terminal app, or let OpenCode search once in a chat without them."
 
     /// Whether a tool's failure is that of OpenCode's own search without ripgrep, as 1.19.6 and 2.6.6 say it to the model. The
     /// second is also what 2.6.6 says of a search that failed for something else.
@@ -24,5 +24,5 @@ extension OpenCodeSearch {
     }
     /// What the chat says then, once: the model searches on in the dark, and nobody else would know.
     static let failure = "OpenCode’s search failed in this chat. If that is for want of ripgrep, which a chat with Block Internet or Keep to This Folder can’t "
-        + "fetch, “brew install ripgrep” in Terminal brings it, and the chat finds it once it is opened again."
+        + "fetch, “brew install ripgrep” in the Terminal app brings it, and the chat finds it once it is opened again."
 }

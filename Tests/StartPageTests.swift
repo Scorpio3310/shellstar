@@ -222,7 +222,7 @@ extension Tests {
         for _ in 0 ..< 200 where bare.state.engine.kind != .ollama || bare.state.catalog.state != .ready { try? await Task.sleep(for: .milliseconds(10)); await bare.state.settled() }
         await bare.look()
         let harness = bare.word
-        check(bare.state.engine.kind == .ollama && harness.text == "Claude Code is not installed." && harness.rest == "A harness lets the model work on your files. The others are in the field." && harness.act == .install,
+        check(bare.state.engine.kind == .ollama && harness.text == "Claude Code is not installed." && harness.rest == "A harness lets the model work on your files. To choose another, click Claude Code above." && harness.act == .install,
               "The page goes on by itself, to the harness that is missing: \(bare.state.engine.kind) \(harness.text) \(harness.rest)")
         bare.state.act(on: harness) {}
         check(bare.state.installRequest?.id == "claude", "whose command it shows")

@@ -110,7 +110,7 @@ extension Catalog {
         case .empty:
             let enough = floor.map { " \(harness.name) needs one with a context window of \($0) or more." } ?? ""
             return switch engine {
-            case EngineKind.ollama.name: "Ollama lists no chat model. Download one in its app, or with “ollama pull” and its name in Terminal.\(enough)"
+            case EngineKind.ollama.name: "Ollama lists no chat model. Download one in its app, or with “ollama pull” and its name in the Terminal app.\(enough)"
             case EngineKind.endpoint.name: "The endpoint's server lists no chat model. Load one there, and it shows up here.\(enough)"
             default: "\(engine) lists no chat model. Download one in \(engine).\(enough)"
             }

@@ -65,7 +65,7 @@ struct AwayFacts: Equatable, Sendable {
     // MARK: What it goes on with
 
     func goesOn(_ limits: AwayLimits) -> String {
-        let later = waiting > 0 && draft != nil || doing == .works && draft != nil ? " What you’re writing stays in the composer." : ""
+        let later = waiting > 0 && draft != nil || doing == .works && draft != nil ? " What you’re writing stays in the field." : ""
         let queue = waiting == 1 ? "the message that waits" : "\(waiting) messages that wait"
         return switch doing {
         case .works: "It goes on with this turn" + (waiting == 0 ? "" : ", then with " + queue) + "." + later

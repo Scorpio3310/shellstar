@@ -266,7 +266,7 @@ struct EngineStatusMenu: View {
             }
             Divider()
             if chat.conversation != nil {
-                Button("Change Engine or Model…") { Self.change(state, chat) }
+                Button("Model and Engine…") { Self.change(state, chat) }
             }
             Button(CheckSetupWindow.menuTitle) { state.checkSetup(of: chat) }
             Button("Engine Settings…") { state.openSettings(pane: .engine) }

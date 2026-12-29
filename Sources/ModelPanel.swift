@@ -125,7 +125,7 @@ struct ModelChoices: Equatable {
             if catalog.state == .ready, target.has(.loadUnload), catalog.models.contains(where: { !$0.served && !$0.cloud }) {
                 keeps = true
                 // oMLX says for all of them a little less than for each, and one row under it would say more than the sum.
-                let used = max(catalog.used, catalog.models.filter { $0.loaded && !$0.cloud }.compactMap(\.memory).reduce(0, +))
+                let used = catalog.taken
                 if let ceiling = catalog.ceiling, ceiling > 0 {
                     figures.append((kind, used > 0 ? Catalog.share(used, of: ceiling) : "0 of " + Catalog.bytes(ceiling)))
                     bar = Self.bar(catalog, ceiling, loading: { state.loading($0, on: target) })

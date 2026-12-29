@@ -40,9 +40,15 @@ extension PickerState {
     /// Why the chats that were chosen can't be kept off the internet. Nil where they can.
     enum FirstOutside: Equatable { case harness(String), model(String, host: String) }
     var firstOutside: FirstOutside? {
-        if NetworkBlock.unheld[tool] != nil { return .harness(harness.name) }
+        // Where the model runs weighs more than what its harness can do: that is where one's words go.
         if let model = chosen, let host = model.remote { return .model(model.id, host: host) }
-        return NetEngine.elsewhere(engine).map { .model(chosen?.id ?? engine.name, host: $0) }
+        if let host = NetEngine.elsewhere(engine) { return .model(chosen?.id ?? engine.name, host: host) }
+        return NetworkBlock.unheld[tool] != nil ? .harness(harness.name) : nil
+    }
+    /// What Claude Code's own settings do that sends its chats to another server, in two sentences. Nil where they don't.
+    var firstElsewhere: String? {
+        guard tool == Harness.standard else { return nil }
+        return claudeOverrides.first(where: \.leaves).map { $0.line + ". " + $0.effect(engine.name) }
     }
 
     // MARK: Into them
@@ -66,6 +72,8 @@ extension PickerState {
     func resumeFirstSteps() {
         guard opensFirstSteps, let step = firstStepsCard else { return }
         clearForFirstSteps()
+        // What new projects have was perhaps set in Settings since. Only what is changed here from now on is theirs.
+        firstSteps.basis = FirstStepsDesk.Basis(engine: projectEngine, harness: tool)
         (firstSteps.at, firstSteps.open) = (step, true)
         // What was there may have come or gone meanwhile.
         Task { await survey() }
@@ -207,6 +215,14 @@ extension PickerState {
         if let rows = stepHarnesses?.rows, !rows.contains(where: { $0.id == tool }) { firstSteps.topHarness = tool }
         if let chosen, !stepModels.rows.contains(where: { $0.id == chosen.id }) { firstSteps.topModel[engine.kind] = chosen.id }
     }
+    /// A choice on the first step, by whatever way, is kept at once, as Settings keeps one: a folder that is dropped on the window, or ⌘Q,
+    /// takes nothing of it away.
+    func choseFirst() {
+        bringFirst()
+        guard firstStep == .model else { return }
+        keepFirstSteps()
+        markFirstSteps()
+    }
     func pickFirst(_ kind: EngineKind) {
         // The chats without a project may have an engine of their own.
         if engineChoices[path] != nil { pickEngine(kind) }
@@ -218,8 +234,9 @@ extension PickerState {
     func keepFirstSteps() {
         guard LooseChats.is(path) else { return }
         let kind = projectEngine, tool = tool, basis = firstSteps.basis
-        if basis?.engine != kind { setDefaultEngine(kind) }
-        if basis?.harness != tool, firstStepsFound?.contains(where: { $0.id == tool && $0.usable }) == true { setDefaultHarness(tool) }
+        // One that is changed back is a change too.
+        if basis?.engine != kind { setDefaultEngine(kind); firstSteps.basis?.engine = kind }
+        if basis?.harness != tool, firstStepsFound?.contains(where: { $0.id == tool && $0.usable }) == true { setDefaultHarness(tool); firstSteps.basis?.harness = tool }
         guard !firstSteps.again, catalog.state == .ready, let chosen, !chosen.blocked else { return }
         firstSteps.model = FirstStepsRecord.Model(engine: engine.kind, id: chosen.id)
     }

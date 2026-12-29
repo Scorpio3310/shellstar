@@ -17,8 +17,8 @@ struct ProjectField {
 
     /// How many lines an empty field is tall, here and in a chat without a message.
     static let lines = 3
-    static func terminalHint(_ harness: String, _ fits: (String) -> Bool = { _ in true }) -> String {
-        let whole = "Write a task. \(harness) opens in its terminal with it"
+    static func terminalHint(_ harness: String, app: Bool, _ fits: (String) -> Bool = { _ in true }) -> String {
+        let whole = "Write a task. \(harness) opens in \(app ? "the Terminal app" : "its terminal") with it"
         return fits(whole) ? whole : "Write a task…"
     }
 }

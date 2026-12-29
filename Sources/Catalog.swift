@@ -227,6 +227,8 @@ struct Catalog {
     var ceiling: Int? = nil
     /// What the loaded models take together.
     var used = 0
+    /// The same, and at least what their rows say: the engine's own sum comes a little later than a model, and is of its file alone.
+    var taken: Int { max(used, models.filter { $0.loaded && !$0.cloud }.compactMap(\.memory).reduce(0, +)) }
     /// Seconds per gigabyte, measured by oMLX on earlier loads. Nil until it has timed one.
     var loadRate: Double? = nil
     /// Loaded models that are not in the list: embeddings, helpers and hidden ones. They answer requests too.

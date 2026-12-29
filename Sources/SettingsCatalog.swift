@@ -158,7 +158,7 @@ enum SettingsCatalog {
                     keywords: ["oMLX", "Ollama", "llama-server", "LM Studio", "server", "backend", "inference", "provider"]),
         SettingText(id: Store.turns, pane: .engine, section: "Engine", title: "Chats Take Turns",
                     detail: "Chats on this engine answer one after another: two at once are slower.",
-                    help: "Two chats at once are slower, each of them, and need more memory. So while one chat's model works, a message in another chat on the same engine waits over its composer and goes by itself when it is its turn. Send Anyway sends it at once. A chat that asks you something holds nobody. llama-server says how many it answers at once, and that many go. Switch it off if your engine serves several at once well. The choice is the engine's named above.",
+                    help: "Two chats at once are slower, each of them, and need more memory. So while one chat's model works, a message in another chat on the same engine waits over its field and goes by itself when it is its turn. Send Anyway sends it at once. A chat that asks you something holds nobody. llama-server says how many it answers at once, and that many go. Switch it off if your engine serves several at once well. The choice is the engine's named above.",
                     keywords: ["wait", "queue", "parallel", "one at a time", "concurrent", "GPU", "memory", "slow", "Send Anyway"]),
         SettingText(id: EndpointSettings.file, pane: .engine, section: "Custom Endpoint", title: "Address",
                     detail: "A server with OpenAI's model list, such as llama-server or LM Studio.",
@@ -207,11 +207,11 @@ enum SettingsCatalog {
                     keywords: ["history", "log", "record", "privacy", "disk", "network.sqlite", "clear", "delete", "remove", "wipe"]),
         SettingText(id: "network-quiet", pane: .chats, section: "Network", title: "Skip Statistics and Updates",
                     detail: "New chats ask their harness not to send statistics or seek updates.",
-                    help: "The harness of a new chat is told, through its own switches, not to send usage statistics and not to look for updates, where it has such switches. No file of the harness's is changed. Each chat's Network page switches it, from the next message on. It is for chats in this window: one that opens in Terminal starts without it.",
+                    help: "The harness of a new chat is told, through its own switches, not to send usage statistics and not to look for updates, where it has such switches. No file of the harness's is changed. Each chat's Network page switches it, from the next message on. It is for chats in this window: one that opens in the Terminal app starts without it.",
                     keywords: ["telemetry", "statistics", "updates", "analytics", "privacy", "quiet", "opt out"]),
         SettingText(id: "network-block", pane: .chats, section: "Network", title: "Block Internet in New Chats",
                     detail: "What new chats run reaches only this Mac and the local model.",
-                    help: "New chats start with Block Internet: the harness and the programs it starts reach only this Mac and the chat's local model, and every other connection of theirs is refused at once. Each chat's Network page switches it, from the next message on. Hermes Agent runs its tools outside the chat, so they are not covered. A chat in Terminal can't be blocked: with Open Chats In set to Terminal, no new chat starts while this is on.",
+                    help: "New chats start with Block Internet: the harness and the programs it starts reach only this Mac and the chat's local model, and every other connection of theirs is refused at once. Each chat's Network page switches it, from the next message on. Hermes Agent runs its tools in a gateway outside the chat. That is blocked too, and its chats don't start while one runs that isn't. OpenClaw can't be blocked, so none of its chats starts while this is on. Nor can a chat in the Terminal app: with Open Chats In set to Terminal App, no new chat starts either.",
                     keywords: ["offline", "block", "internet", "sandbox", "air gap", "privacy", "firewall"]),
 
         SettingText(id: "font-family", pane: .terminal, section: "Text", title: "Font",
@@ -316,7 +316,7 @@ enum SettingsCatalog {
     private static func itemDetail(_ kind: StatusItem.Kind) -> String {
         switch kind {
         case .model: "The model that gave the newest reply."
-        case .effort: "The effort of the newest reply, in a terminal. A composer names it."
+        case .effort: "The effort of the newest reply, in a terminal. The field names it."
         case .context: "Tokens the conversation takes, of the model's context window."
         case .speed: "Tokens generated a second, live while the model writes."
         case .prefill: "Prompt tokens read a second, live while the engine reads them."

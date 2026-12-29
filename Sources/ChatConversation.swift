@@ -596,7 +596,9 @@ enum ChatToolWords {
         // The browser says why first, and then what the page has: its last line is one of the page's.
         if ChatMCPTool.alone(call), let said = ChatBrowserReply.reason(call) { return ChatMarks.shown(said) }
         let lines = String(decoding: call.output.utf8.suffix(4_000), as: UTF8.self).replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "").split(whereSeparator: \.isNewline)
-        let said = fell(call) != nil ? lines.last { failing($0) } : lines.last { $0.contains { $0.isLetter || $0.isNumber } }
+        // An edit that didn't go in: the reason comes first, and then the words that were looked for.
+        func says(_ line: Substring) -> Bool { line.contains { $0.isLetter || $0.isNumber } }
+        let said = fell(call) != nil ? lines.last { failing($0) } : call.kind == .edit ? lines.first(where: says) : lines.last(where: says)
         return said.flatMap { line in
             let words = TerminalText.plain(String(line), limit: 200).trimmingCharacters(in: .whitespaces)
             return words.isEmpty ? nil : ChatMarks.shown(words)

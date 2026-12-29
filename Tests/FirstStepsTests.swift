@@ -117,6 +117,26 @@ extension Tests {
             check(!store.isNew, "Whoever has \(name) is not new")
             try? fm.removeItem(at: store.file(name))
         }
+        // Written out, so that one that is taken out of the list is missed: what 1.0.0 to 1.0.5 leave behind.
+        for name in ["recent-folders", "pinned-folders", "config", "interface", "chats", "new-chats", "harness", "engine", "project-engines.json", "project-harnesses.json", "project-options.json",
+                     "project-models.json", "project-models-ollama.json", "project-models-endpoint.json", "project-checks.json", "open-chats.json", "chat-view-chats.json", "chat-switches.json", "project-drafts.json", "project-fence.json", "notifications", "stuck-chats",
+                     "restore-chats", "harness-updates", "app-updates", "app-update.json", "update-channel", "font-size", "font-family", "status-bar", "status-bar-items", "menu-bar", "shortcut", "turns-off",
+                     "undo-copies", "network-sites.json", "network.json", "browser.json", "benchmark", "benchmark-keep", "prompts", "run-later.json", "away.json"] {
+            check(Store.used.contains(name), "\(name) is known to be somebody's")
+        }
+        // What can't be looked into says nothing, and nobody is new for it.
+        let shut = temp.appendingPathComponent("first-steps/shut"), closed = shut.appendingPathComponent("shellstar"), gone = temp.appendingPathComponent("first-steps/link")
+        try? fm.createDirectory(at: closed, withIntermediateDirectories: true)
+        check(Store(closed).isNew && Store(closed.appendingPathComponent("deeper/still")).isNew, "An empty folder is new, and so is one that isn't there yet")
+        for folder in [closed, shut] {
+            try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+            check(!Store(closed).isNew, "A settings folder that can't be read is nobody new's · \(folder.lastPathComponent)")
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        }
+        try? fm.createSymbolicLink(at: gone, withDestinationURL: URL(fileURLWithPath: "/Volumes/Not Connected/shellstar"))
+        check(!Store(gone).isNew && !Store(gone.appendingPathComponent("shellstar")).isNew, "nor is a link to a disk that isn't connected")
+        try? fm.createSymbolicLink(at: closed.appendingPathComponent("recent-folders"), withDestinationURL: URL(fileURLWithPath: "/Volumes/Not Connected/recent-folders"))
+        check(!Store(closed).isNew, "nor one whose files lead there")
         check(["new-chats", "open-chats.json", "config", "recent-folders", "project-models.json", "harness"].allSatisfy(Store.used.contains),
               "Among them are new chats set to Terminal, chats of last time, and the Terminal menu's files")
     }
@@ -134,11 +154,11 @@ extension Tests {
         check(FirstStepsLists.own(stepCatalog([stepModels[2], stepModels[3]])) == nil, "and none where all are too small or too large")
         check(FirstStepsLists.own(stepCatalog([stepModel("big-cloud", gb: 0, k: 256, loaded: true, remote: "ollama.com")])) == nil, "nor is one in the cloud chosen by itself")
         let claude = Harness.named("claude")
-        check(FirstStepsLists.reason(catalog.models[2], in: catalog, for: claude) == "Claude Code needs 48K, this one has 32K" && FirstStepsLists.reason(catalog.models[3], in: catalog, for: claude) == "Too large for this Mac’s memory"
+        check(FirstStepsLists.reason(catalog.models[2], in: catalog, for: claude) == "Needs a context of 48K, this one has 32K" && FirstStepsLists.reason(catalog.models[3], in: catalog, for: claude) == "Too large for this Mac’s memory"
               && FirstStepsLists.reason(catalog.models[0], in: catalog, for: claude) == nil, "Why a model can't be had stands in its row")
         check(FirstStepsLists.meaning(stepModel("x", gb: 1, k: 1, remote: "ollama.com")) == "In the cloud: what you write leaves this Mac" && FirstStepsLists.meaning(catalog.models[1]) == "In memory, answers at once", "and what choosing it means")
         check(FirstStepsLists.reason(stepModel("Odd", gb: 1, k: nil), in: catalog, for: claude) == nil, "A model whose context isn't known can be chosen")
-        check(FirstStepsLists.needs(claude) == "Needs Node.js, and a model with 48K." && FirstStepsLists.needs(Harness.named("opencode")) == "Its installer needs nothing else." && FirstStepsLists.needs(Harness.named("vibe")) == "Needs uv.",
+        check(FirstStepsLists.needs(claude) == "Needs Node.js, and a model with a context of 48K." && FirstStepsLists.needs(Harness.named("opencode")) == "Its installer needs nothing else." && FirstStepsLists.needs(Harness.named("vibe")) == "Needs uv.",
               "A harness that isn't here says what it needs, by its command")
         check(FirstKeys.next(.downArrow, ["a", "b"], "a") == "b" && FirstKeys.next(.downArrow, ["a", "b"], "b") == "b" && FirstKeys.next(.upArrow, ["a", "b"], nil) == "a" && FirstKeys.next(.return, ["a", "b"], "a") == nil, "The arrows go through the rows and stop at the ends")
     }
@@ -151,6 +171,13 @@ extension Tests {
         await new.begin()
         check(new.state.firstStep == .model && new.written?.at == .model && new.state.firstStepsCard == nil, "Somebody new sees the first step, which is written down as it opens")
         check(new.state.updates.held && new.npm.get() == 0 && !fm.fileExists(atPath: new.loose), "GitHub and npm are asked nothing, and no folder is made")
+        // By the way the window goes, not by the checks' own.
+        let whole = StepsMac(root.appendingPathComponent("whole"))
+        whole.state.begin()
+        await whole.answer()
+        check(whole.state.firstStep == .model && whole.written?.at == .model, "They come as the window begins, before anything is read")
+        let launcher = try String(contentsOfFile: "Sources/Launcher.swift", encoding: .utf8)
+        check(launcher.contains("if notification.object as? NSWindow === window { state.leaveFirstSteps() }"), "and a window that is closed leaves them, as Later does")
         // The app is ended, or falls, with the steps open.
         let next = StepsMac(root.appendingPathComponent("new"))
         await next.begin()
@@ -261,6 +288,13 @@ extension Tests {
         await mac.answer()
         check(state.chosen?.id == "coder:480b-cloud" && !state.firstStepsFlow.contains(.network) && FirstBeginStep.honest(state) == ("coder:480b-cloud runs at ollama.com: what you write goes there.", true),
               "The person can choose one, and then nothing is said to stay on this Mac")
+        mac.here.set(["claude", "openclaw"])
+        await mac.answer()
+        state.pickHarness("openclaw")
+        await mac.answer()
+        state.pickModel("coder:480b-cloud")
+        await mac.answer()
+        check(state.tool == "openclaw" && FirstBeginStep.honest(state) == ("coder:480b-cloud runs at ollama.com: what you write goes there.", true), "also with OpenClaw, which says something else of a model on this Mac: \(FirstBeginStep.honest(state).words)")
     }
 
     // MARK: While they are open
@@ -354,6 +388,45 @@ extension Tests {
         after.state.choose(one.path)
         await after.answer()
         check(after.state.saved[one.path] == "Qwen4-35B-A3B-oQ6e-mtp" && after.state.firstStepsCard == .model, "The first folder has the model also when it is opened on another day, and the card stays")
+        let third = root.appendingPathComponent("third").path, waits = FirstStepsRecord.Model(engine: .omlx, id: "Gemma-4-12B-oQ8e")
+        after.state.firstSteps.model = waits
+        after.state.giveFirstModel(to: third)
+        check(after.state.saved[third] == nil && after.state.firstSteps.model == nil, "Beside another project a folder doesn't, and the model waits no longer")
+        after.state.firstSteps.model = waits
+        after.state.giveFirstModel(to: one.path)
+        check(after.state.saved[one.path] == "Qwen4-35B-A3B-oQ6e-mtp", "nor does one that has a model")
+
+        // Chosen, and then a folder is dropped on the window, or the app is ended: as after Later.
+        let dropped = StepsMac(root.appendingPathComponent("dropped"))
+        await dropped.begin()
+        dropped.state.pickHarness("codex")
+        await dropped.answer()
+        dropped.state.choseFirst()
+        dropped.state.pickModel("Gemma-4-12B-oQ8e")
+        await dropped.answer()
+        dropped.state.choseFirst()
+        await dropped.rest()
+        check(dropped.store.tool == "codex" && dropped.written == FirstStepsRecord(at: .model, model: waits), "What is chosen on the first step is kept at once: \(dropped.store.tool) \(dropped.written?.written ?? "-")")
+        dropped.state.open([two])
+        await dropped.answer()
+        check(dropped.state.path == two.path && dropped.state.tool == "codex" && dropped.state.modelID == "Gemma-4-12B-oQ8e", "The folder has it: \(dropped.state.tool) \(dropped.state.modelID)")
+        // Days later new projects are given another harness in Settings, and then the card is gone on with.
+        dropped.state.setDefaultHarness("claude")
+        await dropped.rest()
+        dropped.state.resumeFirstSteps()
+        await dropped.answer()
+        dropped.state.leaveFirstSteps()
+        await dropped.rest()
+        check(dropped.store.tool == "claude", "Go On and Later change nothing that wasn't touched: \(dropped.store.tool)")
+        dropped.state.resumeFirstSteps()
+        await dropped.answer()
+        for (id, says) in [("pi", "changed there"), ("codex", "changed back")] {
+            dropped.state.pickHarness(id)
+            await dropped.answer()
+            dropped.state.choseFirst()
+            await dropped.rest()
+            check(dropped.store.tool == id, "but what is \(says) does: \(dropped.store.tool)")
+        }
     }
 
     /// The network settings can't be read, and folders that are more than a new one.
@@ -472,6 +545,13 @@ extension Tests {
         state.leaveFirstSteps()
         await mac.answer()
         check(before == kept(), "Gone through without a choice they change nothing: \(before) \(kept())")
+        // The page of the chats had begun to choose for itself as they came over it.
+        state.repeatFirstSteps()
+        await state.settleLoose()
+        await mac.answer()
+        check(state.tool == "codex" && before.tool == kept().tool, "Nothing is chosen behind them: \(state.tool)")
+        state.leaveFirstSteps()
+        await mac.answer()
         check(state.path == folder.path && state.firstStepsCard == nil && mac.written == nil, "One is back where one was, and there is no card")
         state.repeatFirstSteps()
         await mac.answer()
@@ -502,6 +582,17 @@ extension Tests {
         let mac = StepsMac(temp.appendingPathComponent("first-steps/words")), state = mac.state
         await mac.begin()
         check(FirstBeginStep.honest(state) == ("What you write goes to the model on this Mac.", false), "Where what is written goes is said")
+        mac.overrides.set([ClaudeOverride(file: "/Users/x/.claude/settings.json", place: .user, keys: [ClaudeSettings.baseURL], local: false)])
+        state.readClaudeSettings()
+        await mac.answer()
+        check(FirstBeginStep.honest(state).warns && FirstBeginStep.honest(state).words.hasSuffix("sets ANTHROPIC_BASE_URL (not this Mac). Claude Code sends its requests there instead of to oMLX.") && state.firstElsewhere == FirstBeginStep.honest(state).words, "and that Claude Code's own settings send it elsewhere: \(FirstBeginStep.honest(state).words)")
+        mac.overrides.set([ClaudeOverride(file: "/Users/x/.claude/settings.json", place: .user, keys: ["ANTHROPIC_MODEL"])])
+        state.readClaudeSettings()
+        await mac.answer()
+        check(state.firstElsewhere == nil, "but not of one that only names a model")
+        mac.overrides.set([])
+        state.readClaudeSettings()
+        await mac.answer()
         check(FirstNetworkStep.sentence(.harness("OpenClaw")) == "OpenClaw can’t be kept off the internet." && FirstNetworkStep.sentence(.model("x", host: "studio.local")) == "x runs at studio.local: what you write goes there.", "and what can't be kept")
         let names = FirstNames(state)
         for phase in [FirstExample.Phase.reads, .edits, .asks, .denied, .runs, .done] {
@@ -535,7 +626,7 @@ extension Tests {
         func press(_ title: String) -> Bool { stepsSaid(window).first { $0.words == title }?.node.accessibilityPerformPress?() ?? false }
         check(await soon { has("Your harness and model") && has("Step 1 of 5") && has("Claude Code") && has("Qwen4-35B-A3B-oQ6e-mtp") }, "The window has the first step in it: \(words())")
         check(!has("Open Folder") && !has("Search"), "and nothing else beside it")
-        check(has("Qwen4-35B-A3B-oQ6e-mtp, In memory, answers at once, 29 GB, 512K") && has("Memory for models"), "VoiceOver has a row as one element, with all it says")
+        check(has("Qwen4-35B-A3B-oQ6e-mtp, In memory, answers at once, 29 GB, context 512K") && has("Memory for models"), "VoiceOver has a row as one element, with all it says")
         // Under the window's bar macOS blurs what stands there, the count of the steps too, unless what scrolls is clipped. Only a window
         // on the screen shows it, so the rule is kept here.
         for file in ["FirstStepsView.swift", "FirstStepsPane.swift"] {
@@ -560,9 +651,10 @@ extension Tests {
         check(there.count > 5 && there.isSubset(of: here), "Every question that hangs on PickerView hangs on the steps as well: \(there.subtracting(here).sorted())")
         check(press("Codex") || press("Codex, 0.153.0"), "A row is pressed")
         check(await soon { state.tool == "codex" }, "and chosen")
+        check(await soon { state.fallbackTool == "codex" }, "and that of new projects at once, before Continue")
         check(press("Continue") && state.firstStep == .place, "Continue goes on")
         check(await soon { has("Chat or terminal?") && has("Step 2 of 5") }, "and the window shows it: \(words())")
-        check(press("Terminal. The harness’s own screen, as you know it.") && state.newChats == .terminal, "A card is pressed")
+        check(press("Terminal. The harness’s own screen, as in the Terminal app.") && state.newChats == .terminal, "A card is pressed")
         check(await soon { has("Step 2 of 4") && has("Example of a chat in its terminal") }, "The count and the piece at the right go with it at once")
         check(press("Back") && state.firstStep == .model && press("Later") && state.firstStepsCard == .model, "Back and Later do what they say")
         check(await soon { has("Go On") && has("First Steps") }, "After Later the window is there, with the card: \(words())")

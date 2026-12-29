@@ -140,7 +140,7 @@ struct StatusItem: Identifiable, Equatable {
         var help: String {
             switch self {
             case .model: "The model that gave the newest reply"
-            case .effort: "The reasoning effort of the newest reply, under a terminal. In the Chat view the composer says it"
+            case .effort: "The reasoning effort of the newest reply, under a terminal. In the Chat view the field says it"
             case .context: "How much of the context window the conversation takes"
             case .speed: "Tokens the engine generates a second: live while the model writes, else as it usually is"
             case .prefill: "Prompt tokens the engine reads a second (prefill): live while it reads, else as it usually is"

@@ -46,7 +46,7 @@ struct LaunchOptionsSheet: View {
                     .focused($field)
                     .onSubmit { state.saveOptions() }
                     .accessibilityLabel("Launch options for \(harness.name)")
-                Text(Self.whole("Added each time \(harness.name) starts in this project, in the window and in the Terminal menu. "
+                Text(Self.whole("Added each time \(harness.name) starts \(LooseChats.is(state.path) ? "without a project" : "in this project"), in the window and in the Terminal menu. "
                                 + Self.note(harness) + " Quotes group words, and nothing is expanded but a leading ~."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let fault = state.optionsFault {

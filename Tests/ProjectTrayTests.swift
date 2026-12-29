@@ -25,13 +25,16 @@ extension Tests {
         check([off, keep, quiet].map(\.text) == ["Files anywhere", "This folder only", "This folder only, doesn’t ask"], "What a chat can reach on the disk is said in words: \([off, keep, quiet].map(\.text))")
         check(!off.set && keep.set && quiet.set && ![off, keep, quiet].contains(where: \.warns) && off.symbol == "lock.open" && keep.symbol == "lock", "Off is quiet and its lock is open, on is in the page's ink with the lock shut")
         let gateway = Fence.availability("hermes"), hermes = fence(.off, gateway, name: "Hermes Agent"), held = fence(.keep, gateway, name: "Hermes Agent")
-        check(hermes.text == "Folder can’t be kept" && !hermes.warns && !hermes.set && hermes.tip.contains("gateway outside this chat"), "Where the harness can't be kept that is said, with why under the pointer: \(hermes.tip)")
-        check(held.text == "Folder can’t be kept" && held.warns && held.symbol == "lock.open" && held.value.contains("starts no chat here"), "and in orange where the project says that it is to be, as no chat of it starts then: \(held.value)")
+        check(hermes.text == "Files anywhere" && !hermes.warns && !hermes.set && hermes.tip.contains("gateway outside this chat"), "Where the harness can't be kept that is said, with why under the pointer: \(hermes.tip)")
+        check(held.text == "Can’t keep to this folder" && held.warns && held.symbol == "lock.open" && held.value.contains("starts no chat here"), "and in orange where the project says that it is to be, as no chat of it starts then: \(held.value)")
         check(fence(.off, .pending("Not yet for Goose.")).tip == "Not yet for Goose.", "So is a harness that isn't known well enough")
         let first = fence(.keep, .firstStart("Start Goose once with this off first."), name: "Goose")
         check(first.warns && first.tip.hasPrefix("Start Goose once with this off first. Chats change files only") && !fence(.off, .firstStart("Start Goose once.")).warns, "One that has to be started without it first says so, and only where it is on: \(first.tip)")
         check(fence(.keep, terminal: true).warns && fence(.keep, terminal: true).note == "Chats that open in the Terminal app can’t be kept to a folder" && !fence(.off, terminal: true).warns, "In Terminal it doesn't hold, which is orange as well")
         check(fence(.keep, gateway, terminal: true).note == "Chats that open in the Terminal app can’t be kept to a folder", "There such a harness does start, and what is said is that")
+        let loose = [Fence.Setting.Choice.off, .keep, .keepUnasked].map { ProjectSetting.fence(name: "Claude Code", availability: .available, setting: .init($0), loose: true) }
+        check(loose.map(\.text) == ["Files anywhere", "Its own folder only", "Its own folder only, doesn’t ask"] && loose[1].tip.contains("the folder that Shellstar keeps for them") && !loose.contains { ($0.text + $0.tip).lowercased().contains("this folder") },
+              "Without a project nobody named a folder, so none is “this” one: \(loose.map(\.tip))")
         let block = ProjectSetting.fence(name: "Codex", availability: .available, setting: Fence.Setting(.off), byBlock: true)
         check(block.text == "This folder only" && block.set && !block.warns && block.symbol == "lock" && block.tip.hasPrefix(ProjectSetting.keptByBlock + ". Chats change files only"), "Codex is kept to the folder by Block Internet, and the tray says so and why: \(block.tip)")
         check(ProjectSetting.fence(name: "Codex", availability: .available, setting: Fence.Setting(.keep), byBlock: true).note == nil, "Where it was chosen there is nothing to explain")
@@ -83,6 +86,7 @@ extension Tests {
             let row = ProjectSetting.options(line, name: "Claude Code")
             check(row.text == words && row.short == short && row.set == (count > 0), "Launch options are counted, and not their values: \(line) is \(row.text)")
         }
+        check(ProjectSetting.options("--verbose", name: "Pi", loose: true).tip == "Pi starts in chats without a project with: --verbose" && ProjectSetting.options("", name: "Pi", loose: true).tip.contains("Pi in chats without a project"), "The chats without a project aren't called one")
         check(ProjectSetting.options("--verbose", name: "Pi").tip == "Pi starts in this project with: --verbose", "What they are is under the pointer")
         check(ProjectSetting.sentences(["One.", nil, "Two", "", "Three"]) == "One. Two. Three", "Notes and help read as sentences")
     }
@@ -228,6 +232,13 @@ extension Tests {
         _ = await traySoon { free.named("Keep to This Folder") != nil }
         check(free.named("Keep to This Folder") != nil && free.named("Launch Options") != nil && free.named("Show in Finder") != nil && ["Network", "Instructions", CheckSheet.title].allSatisfy { free.named($0) == nil } && !free.elements.contains { $0.role == "AXMenuButton" && $0.value.hasPrefix("main") },
               "Without a project the tray has the folder, the launch options and Show in Finder alone")
+        let policy = loose.state.network.policy
+        loose.state.setFirstBlock(true)
+        _ = await traySoon { free.named("Network") != nil }
+        check(free.named("Network") != nil, "and the network while the internet is blocked, as First Steps or Settings had it")
+        loose.state.setNetworkPolicy(policy, saysNewChats: true)
+        _ = await traySoon { free.named("Network") == nil }
+        check(free.named("Network") == nil, "and no longer once it isn't")
         await loose.end()
     }
 

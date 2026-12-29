@@ -170,9 +170,9 @@ private struct ChatStarterRow: View {
         }
         .buttonStyle(.plain)
         .onHover { over = $0 }
-        .help("Writes it in the composer, to change or send")
+        .help("Writes it in the field, to change or send")
         .accessibilityLabel(starter.title + ", " + starter.detail)
-        .accessibilityHint("Writes it in the composer")
+        .accessibilityHint("Writes it in the field")
     }
 
     private func line(detail: Bool) -> some View {

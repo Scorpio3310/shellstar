@@ -340,7 +340,7 @@ struct ChatConversationView: View {
     private func reveal(_ match: ChatFindMatch, _ step: (id: String, group: [ChatItem])?, in block: ChatBlock?, live: Bool) {
         guard let step else {
             guard let block, let looking = conversation.find.looking else { return scroll.find(match.block) }
-            return scroll.find(match.block, part: ChatFinding.part(of: match.index, looking, in: ChatFinding.texts(block, folder: conversation.folder)))
+            return scroll.find(match.block, part: ChatFinding.part(of: match.index, looking, in: ChatFinding.pieces(block, folder: conversation.folder)))
         }
         // An agent's task is in its frame, which opens to all of them.
         if let frame = ChatCrewPart.frame(of: step.id, in: step.group, told: conversation.agents), !conversation.folds.shows(frame, standard: false) { conversation.folds.flip(frame) }

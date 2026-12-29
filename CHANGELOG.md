@@ -5,6 +5,7 @@
 ### New
 
 - **First Steps.** Somebody new chooses the harness, the model, chat or terminal, how it looks and what may go online, one step at a time, and sees it at once in a piece of the app beside it. **Help › First Steps…** opens them again.
+- **Write before you open a folder.** A window without a project asks what you would like to do and has the field ready. **Chats**, where the chats without a project are, stands first in the sidebar, also before there are any, with **+** for a new one.
 - **A simpler start page.** Under the field it says in words what a project's chats are given: which files they may change, whether they reach the internet, the instructions, the check after each turn and the launch options. A click changes the first two at once and opens the window of the others. **Project Settings…** is gone, and all that was in it is there.
 - **One list of all models.** The models of oMLX, Ollama and your own endpoint stand in one list, those in memory first, with a search and with **Load** and **Unload** at each. The model's button says whether it is in memory, not loaded or loading.
 - **The effort has a button of its own.** It is there before a chat begins, with Claude Code also for a local model it hasn't run with yet, and **Ultracode** is under it. **⌥⌘E** opens it.

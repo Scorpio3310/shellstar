@@ -99,7 +99,7 @@ enum AcpHarness {
         return ChatSetupProblem(
             title: "OpenCode can’t reach its own server",
             words: "OpenCode \(version) started, and got no answer from the server it works through on this Mac.",
-            advice: "That happens when this Mac has more than one OpenCode and another version answered before the start. “which -a opencode” in Terminal lists them.")
+            advice: "That happens when this Mac has more than one OpenCode and another version answered before the start. “which -a opencode” in the Terminal app lists them.")
     }
     /// Why a harness's start may take minutes, in words, and nil where nothing holds it up: OpenCode 1 with plugins or tools of
     /// the person's own waits for its library (see `OpenCodePackage`), before its first answer and again before the

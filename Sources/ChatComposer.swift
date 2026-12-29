@@ -63,7 +63,7 @@ struct ChatComposer: View {
             guard conversation.draft.isEmpty, let fieldWidth else { return true }
             return (words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width + 4 <= fieldWidth
         }
-        if page?.terminal == true { return ProjectField.terminalHint(chat.harness.name, fits) }
+        if page?.terminal == true { return ProjectField.terminalHint(chat.harness.name, app: state.chatPlace == .terminal, fits) }
         return conversation.hint(chat.harness.name, fits: fits)
     }
 

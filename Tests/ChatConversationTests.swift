@@ -305,8 +305,13 @@ extension Tests {
         ]
         let matches = ChatFinding.matches(blocks, "total")
         let tale = (1 ... 100).map { "Line \($0)" + ($0 == 3 || $0 == 98 ? " zebra" : "") }.joined(separator: "\n")
-        let places = [ChatFinding.part(of: 0, "zebra", in: [tale]), ChatFinding.part(of: 1, "zebra", in: [tale]), ChatFinding.part(of: 1, "zebra", in: ["zebra", tale]), ChatFinding.part(of: 9, "zebra", in: [tale])]
+        func part(_ index: Int, _ texts: [String]) -> CGFloat { ChatFinding.part(of: index, "zebra", in: texts.map { ChatFinding.Piece(text: $0) }) }
+        let places = [part(0, [tale]), part(1, [tale]), part(1, ["zebra", tale]), part(9, [tale])]
         check(abs(places[0] - 0.025) < 0.001 && abs(places[1] - 0.975) < 0.001 && places[2] < 0.05 && places[3] == 0.5, "In a long reply find goes to where the match is: \(places)")
+        // 120 items of a list, each with room under it, and then 250 lines of code, which stand close.
+        let uneven = ChatText(text: (1 ... 120).map { "- Item \($0)" }.joined(separator: "\n") + "\n- zebra\n\n```\n" + (1 ... 250).map { "line \($0)" }.joined(separator: "\n") + "\nzebra\n```", streaming: false)
+        let long = ChatFinding.pieces(.text(ChatItem(id: "l", content: .assistant(uneven)), uneven)), ends = [0, 1].map { ChatFinding.part(of: $0, "zebra", in: long) }
+        check(long.map(\.text) == ChatFinding.texts(.text(ChatItem(id: "l", content: .assistant(uneven)), uneven)) && abs(ends[0] - 0.435) < 0.02 && ends[1] > 0.99, "also where a list and code follow each other: \(ends)")
         check(matches == [ChatFindMatch(block: "u", index: 0), ChatFindMatch(block: "m", index: 0), ChatFindMatch(block: "m", index: 1), ChatFindMatch(block: "m", index: 2)],
               "Find looks through the person's messages and the replies with their code, not through notes")
         let marked = ChatFinding.marked("a total and a total", ChatFindMark(query: "total", current: 1))

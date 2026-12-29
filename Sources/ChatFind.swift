@@ -99,18 +99,43 @@ enum ChatFinding {
     }
 
     /// About where in a block one of its matches is, from its top to its end, for a reply that is taller than the window: by the lines of
-    /// its texts, a long one counted as the lines it takes.
-    static func part(of index: Int, _ query: String, in texts: [String]) -> CGFloat {
-        func tall(_ text: Substring) -> CGFloat { text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + 1 + CGFloat($1.utf8.count / 90) } }
-        let all = texts.reduce(0) { $0 + tall($1[...]) }
+    /// its texts, a long one counted as the lines it takes. A line of code is not as tall as one of a list, which has room under it.
+    static func part(of index: Int, _ query: String, in pieces: [Piece]) -> CGFloat {
+        func tall(_ text: Substring, _ piece: Piece) -> CGFloat {
+            text.split(separator: "\n", omittingEmptySubsequences: false).reduce(piece.above) { $0 + piece.line * (piece.wraps ? 1 + CGFloat($1.utf8.count / 90) : 1) + piece.room }
+        }
+        let all = pieces.reduce(0) { $0 + tall($1.text[...], $1) }
         var left = index, over: CGFloat = 0
-        for text in texts {
-            let found = ranges(of: query, in: text)
-            if found.indices.contains(left) { return min(1, (over + tall(text[..<found[left].lowerBound]) - 0.5) / all) }
+        for piece in pieces {
+            let found = ranges(of: query, in: piece.text)
+            if found.indices.contains(left) { return min(1, (over + tall(piece.text[..<found[left].lowerBound], piece) - (piece.line + piece.room) / 2) / all) }
             left -= found.count
-            over += tall(text[...])
+            over += tall(piece.text[...], piece)
         }
         return 0.5
+    }
+    /// One of a block's texts with about how tall it is drawn, in points at the standard size: all that counts is how they stand to each other.
+    struct Piece {
+        var text: String
+        var line: CGFloat = 22, room: CGFloat = 0, above: CGFloat = 0
+        /// A long line takes several. Code goes on beside what shows.
+        var wraps = true
+    }
+    /// A block's texts (`texts`), each as tall as its kind is.
+    static func pieces(_ block: ChatBlock, folder: String = "") -> [Piece] {
+        let words: String
+        switch block {
+        case .text(_, let text), .planned(_, let text): words = text.text
+        case .approval(_, let approval) where approval.plan != nil: words = approval.plan ?? ""
+        case .proposal(_, let plan, _): words = plan
+        default: return texts(block, folder: folder).map { Piece(text: $0) }
+        }
+        return ChatMarkdown.segments(words).compactMap { segment in
+            guard let text = segment.searchable else { return nil }
+            guard case .alone(let block) = segment else { return Piece(text: text, room: 6) }
+            if case .code = block.kind { return Piece(text: text, line: 17, above: 46, wraps: false) }
+            return Piece(text: text, room: 9, above: 12)
+        }
     }
 
     /// What one block marks, with the chosen match of the whole column.

@@ -23,8 +23,13 @@ struct FirstStepsPane: View {
     var harness: String, model: String
     /// In memory, as the sign before its name says it in every field.
     var loaded = true
-    init(_ state: PickerState) {
+    /// `real`: as the window has them that comes next. Without a model there is none in it then, and no light of one.
+    init(_ state: PickerState, real: Bool = false) {
         harness = state.harness.name
+        if real, state.chosen.map(\.blocked) != false {
+            (model, loaded) = ("Choose a Model", false)
+            return
+        }
         let chosen = state.chosen.flatMap { $0.blocked ? nil : $0.id }
         if chosen != nil { loaded = state.chosen?.loaded == true || state.chosen?.served == true }
         model = LooseChats.short(chosen ?? state.firstModel?.model?.name ?? FirstStepsLists.own(state.catalog)?.id ?? "Gemma-4-12B")
@@ -273,6 +278,8 @@ private struct FirstNetworkPage: View {
 
     var body: some View {
         let blocked = state.network.newChat.blocked && state.firstOutside == nil, sites = allowed ? 2 : 1
+        // A harness whose chats share one program has no single sites.
+        let single = !NetworkGateway.harnesses.contains(state.tool)
         VStack(spacing: 0) {
             HStack {
                 FirstCapsule(words: [("globe", "Browser"), ("arrow.up.arrow.down.circle", "Network")], chosen: 1)
@@ -282,12 +289,12 @@ private struct FirstNetworkPage: View {
             .padding(.horizontal, 17).frame(height: FirstStepsView.head).overlay(alignment: .bottom) { Rectangle().fill(ChatColumn.line).frame(height: 1) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(blocked ? sites == 1 ? "Only registry.npmjs.org can be reached" : "Only 2 sites can be reached" : "2 sites were reached").font(.system(size: 16, weight: .semibold))
-                    Text(blocked ? "You allowed \(sites == 1 ? "it" : "them") in coffee-store, until you take \(sites == 1 ? "it" : "them") back." + (sites == 1 ? " 1 attempt was stopped." : "")
-                         : NetBytes.both(sent: 3_000, received: 564_000) + "." + (state.firstOutside.map { if case .model = $0 { "" } else { " The model runs on this Mac." } } ?? " The model runs on this Mac."))
+                    Text(blocked && !single ? "The internet is blocked" : blocked ? sites == 1 ? "Only registry.npmjs.org can be reached" : "Only 2 sites can be reached" : "2 sites were reached").font(.system(size: 16, weight: .semibold))
+                    Text(blocked && !single ? "Only this Mac and the model on it can be reached. 1 attempt was stopped." : blocked ? "You allowed \(sites == 1 ? "it" : "them") in coffee-store, until you take \(sites == 1 ? "it" : "them") back." + (sites == 1 ? " 1 attempt was stopped." : "")
+                         : NetBytes.both(sent: 3_000, received: 564_000) + "." + (state.firstElsewhere != nil ? "" : state.firstOutside.map { if case .model = $0 { "" } else { " The model runs on this Mac." } } ?? " The model runs on this Mac."))
                         .foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2).padding(.bottom, 13)
                     VStack(spacing: 0) {
-                        NetworkSwitch(title: "Block Internet", line: NetworkWords.block(on: blocked, wait: nil, place: nil, allowed: blocked ? sites : 0, harness: state.tool), on: blocked) { _ in }
+                        NetworkSwitch(title: "Block Internet", line: NetworkWords.block(on: blocked, wait: nil, place: nil, allowed: blocked && single ? sites : 0, harness: state.tool), on: blocked) { _ in }
                         if blocked {
                             Divider().padding(.leading, 12)
                             NetworkSwitch(title: "Local Network", line: NetworkWords.lan(on: false, blocked: true), on: false) { _ in }
@@ -295,15 +302,17 @@ private struct FirstNetworkPage: View {
                     }
                     .networkGroup().allowsHitTesting(false)
                     if blocked {
+                        if single {
                         heading("Your Sites", nil, "")
                         VStack(spacing: 0) {
                             site("registry.npmjs.org", "Allowed · coffee-store", mark: true) {}
                             if allowed { Divider().padding(.leading, 12); site("zod.dev", "Allowed · coffee-store", mark: true) {} }
                         }
                         .networkGroup()
+                        }
                         if !allowed {
                             heading("Stopped", "hand.raised", "1 site")
-                            VStack(spacing: 0) { site("zod.dev", "\(reader) wanted to read a page") { Button("Allow…") { allowed = true }.controlSize(.small) } }.networkGroup()
+                            VStack(spacing: 0) { site("zod.dev", "\(reader) wanted to read a page") { if single { Button("Allow…") { allowed = true }.controlSize(.small) } } }.networkGroup()
                         }
                     } else {
                         heading("Went Out", "arrow.up.right", "2 sites")
@@ -366,7 +375,7 @@ private struct FirstWindow: View {
                     }
                 }
                 .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
-            Text(folder ? "Your window, with a made-up folder open." : "Your window, with the field to begin in.").font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
+            Text(folder ? "Your window, with a made-up folder open." : "Your window, where a new chat begins.").font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
         }
         .padding(.horizontal, 20).frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .ignore).accessibilityLabel(folder ? "A picture of your window, with a made-up folder open and a chat under its name" : "A picture of your window, with Chats chosen and the field to begin in")
@@ -378,7 +387,8 @@ private struct FirstWindow: View {
             .background { if chosen { RoundedRectangle(cornerRadius: 7).fill(.primary.opacity(0.1)) } }
     }
     private func picture(_ folder: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous), names = FirstNames(state)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous), names = FirstNames(state, real: true)
+        let hint = !ChatSurface.begins(state.tool) ? "The first message is written in its terminal" : folder ? "Write a task, / for commands, @ for files" : "Ask anything"
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) { ForEach([Color.red, .yellow, .green], id: \.self) { Circle().fill($0).frame(width: 12, height: 12) } }.padding(.leading, 4).frame(height: 48)
@@ -398,7 +408,7 @@ private struct FirstWindow: View {
             VStack(alignment: .leading, spacing: 0) {
                 Spacer().frame(height: 130)
                 Text(folder ? "New chat in coffee-store" : "What would you like to do?").font(.system(size: 22, weight: .semibold)).frame(maxWidth: .infinity, alignment: folder ? .center : .leading).padding(.horizontal, 22).padding(.bottom, 14)
-                FirstField(names: names, hint: "Write a task")
+                FirstField(names: names, hint: hint)
                 if !folder { Text("Or work in a folder").fontWeight(.semibold).padding(.horizontal, 30).padding(.top, 10) }
                 Spacer()
             }

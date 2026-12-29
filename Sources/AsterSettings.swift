@@ -11,8 +11,8 @@ enum AsterSettings {
 
     static let rows: [SettingText] = [
         SettingText(id: shows, pane: .chats, section: section, title: "Show Aster in the Chat View",
-                    detail: "A small star over the composer that shows what the chat is doing.",
-                    help: "Aster stands at the right over the composer and shows what the chat does: it thinks, reads, edits, runs a command, waits for you or has finished its turn. The chat says all of it in words too. Right-click it to hide it.",
+                    detail: "A small star over the field that shows what the chat is doing.",
+                    help: "Aster stands at the right over the field and shows what the chat does: it thinks, reads, edits, runs a command, waits for you or has finished its turn. The chat says all of it in words too. Right-click it to hide it.",
                     keywords: ["mascot", "character", "pet", "star", "animation", "motion", "agents", "distracting", "hide"]),
         SettingText(id: agents, pane: .chats, section: section, title: "Show a Small Star for Each Agent",
                     detail: "While agents work, up to five small stars stand beside Aster.",

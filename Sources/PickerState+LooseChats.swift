@@ -182,10 +182,11 @@ extension PickerState {
     /// Chooses them on the page, where it came before the engine's answer.
     func settleLoose() async {
         let folder = path
-        guard LooseChats.is(folder), !loose.settling else { return }
+        guard LooseChats.is(folder), !loose.settling, !firstSteps.open else { return }
         loose.settling = true
         defer { loose.settling = false }
-        if await known(folder, patience: loose.patience), catalog.state == .ready { await settle(folder) }
+        // First Steps may have come over the page meanwhile: there the person chooses.
+        if await known(folder, patience: loose.patience), catalog.state == .ready, !firstSteps.open { await settle(folder) }
     }
 
     /// Return came before the folder's first harness and model were chosen: they are now, and the chat begins with them.

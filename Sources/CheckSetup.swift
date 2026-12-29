@@ -472,7 +472,7 @@ enum Checks {
         let id = "harness-" + harness.id
         guard harness.installed else {
             return CheckRow(id: id, verdict: .attention, title: "\(harness.name) is not installed", detail: "Install it, then check again.",
-                            explanation: harness.install.isEmpty ? "" : "Install it in Terminal with: \(harness.install)")
+                            explanation: harness.install.isEmpty ? "" : "Install it in the Terminal app with: \(harness.install)")
         }
         if !harness.unavailable.isEmpty {
             return CheckRow(id: id, verdict: .attention, title: "\(harness.name) is not available", detail: harness.unavailable)

@@ -387,7 +387,7 @@ struct ChatProblemCard: View {
             case .connection: return engine.engine == .running ? "It runs again now." : "Try again once it runs."
             // As the bar over a terminal says it, which has the same ways on.
             case .memory: return ChatStopBar.advice(.memory, compacting: conversation.compacts, freeing: !others.isEmpty)
-            case .server: return "Try again, or choose another model in the composer."
+            case .server: return "Try again, or choose another model in the field."
             }
         case .cut: return newest ? "Continue asks the model to go on where it stopped." : nil
         case .tooLarge:

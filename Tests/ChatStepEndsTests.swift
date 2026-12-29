@@ -101,6 +101,11 @@ extension Tests {
             call.names = names
             return ChatToolWords.why(call)
         }
+        for (kind, says) in [(ChatToolCall.Kind.edit, "String to replace not found in file."), (.execute, "String: nothing like it")] {
+            var call = ChatToolCall(name: "Edit", kind: kind, title: "step", input: "{}", inputState: .whole, status: .failed)
+            call.output = "String to replace not found in file.\nString: nothing like it"
+            check(ChatToolWords.why(call) == says, "Of an edit that failed the reason is said, not what was looked for: \(ChatToolWords.why(call) ?? "nothing")")
+        }
         let list = "\nPage: Start — http://localhost:3000/\n- button \"Save\" [e6]\n- link \"Slow page\" [e7]"
         for (output, names, says) in [("Nothing on the page is called \"Nobody3\". The page as it is now:" + list, [:], "Nothing on the page is called \"Nobody3\""),
                                       ("Nothing on the page is called \"Mr. Nobody. Jr\". These come near:" + list, [:], "Nothing on the page is called \"Mr. Nobody. Jr\""),

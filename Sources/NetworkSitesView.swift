@@ -70,6 +70,7 @@ extension NetworkWords {
         guard allowed > 0 else { return lan ? "New chats reach only this Mac, the model on it and your network." : "New chats reach only this Mac and the model on it." }
         return "New chats reach \(shares ? "" : "only ")this Mac, its model" + (lan ? ", your network" : "") + " and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
     }
+    static let closed = "Off. Keep to This Folder closes the internet all the same."
     static let doubt = (title: "This list may have been changed outside Shellstar",
                         text: "Shellstar’s own copy of it in the Keychain is missing or can’t be read. Until you decide, only what it blocks counts.")
 }
@@ -464,8 +465,10 @@ struct ProjectSwitches: View {
     var body: some View {
         let book = state.networks, known = book.of(path), stands = state.stands(project: path)
         let blocked = known.network.blocked ?? state.network.newChat.blocked, quiet = known.network.quiet ?? state.network.newChat.quiet
+        // Codex kept to its folder has no internet either way: then the lines say so, as the tray does.
+        let closed = !blocked && ProjectSetting.closed(state, path)
         let both = VStack(alignment: .leading, spacing: 0) {
-            NetworkSwitch(title: "Block Internet", line: NetworkWords.project(blocked: blocked, lan: known.network.lan == true, allowed: stands.count(where: \.allowed), shares: stands.contains(where: \.shares)), help: NetworkWords.blockHelp, on: blocked) { on in
+            NetworkSwitch(title: "Block Internet", line: closed ? NetworkWords.closed : NetworkWords.project(blocked: blocked, lan: known.network.lan == true, allowed: stands.count(where: \.allowed), shares: stands.contains(where: \.shares)), help: NetworkWords.blockHelp, on: blocked) { on in
                 book.save(path) { $0.blocked = on == state.network.newChat.blocked ? nil : on }
             }
             if !flat { Divider().padding(.leading, 12) }
@@ -475,7 +478,7 @@ struct ProjectSwitches: View {
                     book.save(path) { $0.lan = on ? true : nil }
                 }
             } else {
-                NetworkSwitch(title: NetworkWords.skip, line: NetworkWords.skip(on: quiet, wait: nil, blocked: false, harness: state.tool, name: state.harness.name), help: NetworkWords.skipHelp, on: quiet) { on in
+                NetworkSwitch(title: NetworkWords.skip, line: NetworkWords.skip(on: quiet, wait: nil, blocked: false, closed: closed, harness: state.tool, name: state.harness.name), help: NetworkWords.skipHelp, on: quiet) { on in
                     book.save(path) { $0.quiet = on == state.network.newChat.quiet ? nil : on }
                 }
             }

@@ -57,9 +57,27 @@ extension Store {
     static let used: [String] = ["recent-folders", "pinned-folders", "config", "interface", "chats", "new-chats", "harness", engine, engines, harnesses, options,
                                  Store.chats, viewChats, chatSwitches, drafts, fence, "notifications", "stuck-chats", "restore-chats", "harness-updates", appUpdates, appUpdate, updateChannel,
                                  AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, ReadingSettings.file, "font-size", "font-family", "status-bar", statusItems, "menu-bar", "shortcut",
-                                 turns, "undo-copies", EndpointSettings.file, ProjectChecks.file, NetworkBook.file, firstSteps] + EngineKind.allCases.map(Store.models)
+                                 turns, "undo-copies", EndpointSettings.file, ProjectChecks.file, NetworkBook.file, firstSteps,
+                                 "network.json", "browser.json", "benchmark", "benchmark-keep", "prompts", "run-later.json", "away.json", "chat-engines.json", "chat-labels.json",
+                                 "project-instructions.json", "instructions", "folded-folders", "claude-chats-let-go", "open-chats-unread.json", "chat-view-chats-unread.json"] + EngineKind.allCases.map(Store.models)
     /// Whether nobody has used the app here yet. Asked before the window reads anything: what it finds on the Mac it writes down itself.
-    var isNew: Bool { !Set(Store.used).contains { fm.fileExists(atPath: file($0).path) } }
+    /// Only a place that is known to be empty is a new person's: a folder that can't be looked into, or a link to a disk that isn't there,
+    /// says nothing, and somebody who has used the app for months never gets these by an update.
+    var isNew: Bool {
+        var info = stat()
+        // The names alone count, also of what can't be read itself.
+        func there(_ url: URL) -> Bool? { lstat(url.path, &info) == 0 ? true : errno == ENOENT ? false : nil }
+        guard let found = there(dir) else { return false }
+        if found { return (try? fm.contentsOfDirectory(atPath: dir.path)).map(Set(Store.used).isDisjoint) ?? false }
+        // It isn't there. What it would be in may be a link that leads nowhere.
+        var above = dir.deletingLastPathComponent()
+        while above.path != "/" {
+            guard let found = there(above) else { return false }
+            if found { return stat(above.path, &info) == 0 }
+            above.deleteLastPathComponent()
+        }
+        return true
+    }
 
     /// Nil: nothing was ever written of them.
     var firstSteps: FirstStepsRecord? {
@@ -156,7 +174,7 @@ enum FirstStepsLists {
     static func reason(_ model: Model, in catalog: Catalog, for harness: Harness) -> String? {
         if model.blocked {
             guard let floor = harness.minimum, let limit = model.limit, limit < floor else { return model.reason.isEmpty ? "Can’t be used with \(harness.name)" : model.reason }
-            return "\(harness.name) needs \(Catalog.size(floor)), this one has \(Catalog.size(limit))"
+            return "Needs a context of \(Catalog.size(floor)), this one has \(Catalog.size(limit))"
         }
         return catalog.fits(model) ? nil : "Too large for this Mac’s memory"
     }
@@ -169,7 +187,7 @@ enum FirstStepsLists {
     }
     /// What a harness that isn't there needs first, by how it is installed.
     static func needs(_ harness: Harness) -> String {
-        let model = harness.minimum.map { "a model with \(Catalog.size($0))" }
+        let model = harness.minimum.map { "a model with a context of \(Catalog.size($0))" }
         if harness.install.hasPrefix("npm ") { return "Needs Node.js" + (model.map { ", and " + $0 } ?? "") + "." }
         if harness.install.hasPrefix("uv ") { return "Needs uv" + (model.map { ", and " + $0 } ?? "") + "." }
         return model.map { "Needs " + $0 + "." } ?? "Its installer needs nothing else."

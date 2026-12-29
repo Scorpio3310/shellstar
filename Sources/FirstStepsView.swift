@@ -54,8 +54,11 @@ struct FirstStepsView: View {
         // With each answer of the engine, and as the person goes on: what they have not chosen is chosen for them.
         .task(id: Answer(state)) { state.settleFirstSteps() }
         .task(id: step == .model) {
+            var looked = false
             while step == .model, !Task.isCancelled {
-                await state.lookForFirstSteps()
+                // Each look starts a shell: not while the person is somewhere else. Back from the Terminal app they have the answer soon.
+                if !looked || NSApp.isActive { await state.lookForFirstSteps() }
+                looked = true
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -261,7 +264,7 @@ struct FirstRow: View {
         .allowsHitTesting(refusal == nil && chosen != nil)
         .help(name)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([name, refusal ?? line, end, under].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityLabel([name, refusal ?? line, end, under.isEmpty ? "" : "context " + under].filter { !$0.isEmpty }.joined(separator: ", "))
         .accessibilityAddTraits(chosen == true ? [.isButton, .isSelected] : chosen == nil || refusal != nil ? .isStaticText : .isButton)
         .accessibilityAction { if refusal == nil, chosen != nil { choose() } }
     }
@@ -353,9 +356,9 @@ private struct FirstModelStep: View {
             .padding(.top, 16).padding(.bottom, 6)
             models
         }
-        .onChange(of: state.tool) { state.bringFirst() }
+        .onChange(of: state.tool) { state.choseFirst() }
         .onChange(of: state.chosen?.id) { _, id in
-            state.bringFirst()
+            state.choseFirst()
             if id != nil, panels.open == nil, state.firstSteps.gone == id { state.firstSteps.gone = nil }
         }
     }
@@ -488,12 +491,14 @@ private struct FirstModelStep: View {
                     .overlay(alignment: .leading) {
                         GeometryReader { bar in Capsule().fill(chosen.loaded ? AnyShapeStyle(Color.green) : AnyShapeStyle(.primary.opacity(0.35))).frame(width: bar.size.width * min(1, CGFloat(size) / CGFloat(ceiling))) }
                     }
-                Text(Catalog.share(size, of: ceiling)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
+                Text(Catalog.share(size, of: ceiling) + " for models").font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
             }
             .padding(.top, 9)
             .help("What \(chosen.id) takes of the memory that \(state.engine.name) gives models")
             .accessibilityElement(children: .ignore).accessibilityLabel("Memory for models").accessibilityValue(Catalog.share(size, of: ceiling))
         }
+        // The two figures of a row, for who meets them here for the first time.
+        if found.rows.contains(where: { !$0.cloud && $0.limit != nil }) { FirstLine("At the right a model’s size and its context, which is how much text it keeps in mind at once.").padding(.top, 8) }
     }
     private func pick(_ id: String) {
         state.firstSteps.gone = nil
@@ -529,7 +534,7 @@ private struct FirstModelStep: View {
                 FirstBox {
                     row("oMLX", "Made for Apple silicon.") { Link("Get oMLX", destination: state.engines(.omlx, state.store).source).buttonStyle(.borderedProminent) }
                     Divider()
-                    row("Ollama", "Models by a command in the Terminal app.") { Link("Get Ollama", destination: state.engines(.ollama, state.store).source).buttonStyle(.bordered) }
+                    row("Ollama", "Models in its app, or by a command.") { Link("Get Ollama", destination: state.engines(.ollama, state.store).source).buttonStyle(.bordered) }
                 }
                 FirstMore(title: "I Have a Server of My Own…") { state.openSettings(pane: .engine) }.help("Opens Settings › Engine, where its address goes")
             }
@@ -579,11 +584,11 @@ private struct FirstPlaceStep: View {
     var body: some View {
         let viewed = ChatSurface.begins(state.tool), place = state.firstPlace
         VStack(alignment: .leading, spacing: 9) {
-            Text("The same harness, in two ways." + (viewed ? " You can switch in any chat with ⌘J." : "")).fixedSize(horizontal: false, vertical: true).padding(.bottom, 5)
+            Text(viewed ? "The same harness, in two ways. You can switch in any chat with ⌘J." : "\(state.harness.name) has only its own screen.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 5)
             VStack(spacing: 9) {
                 FirstCard(symbol: "bubble.left", title: "Chat", line: viewed ? "Replies, files and questions, easy to read." : "\(state.harness.name) has no Chat view.",
                           chosen: place == .chat, off: !viewed) { state.setNewChats(.chat) }
-                FirstCard(symbol: "terminal", title: "Terminal", line: "The harness’s own screen, as you know it.", chosen: place == .terminal) { if viewed { state.setNewChats(.terminal) } }
+                FirstCard(symbol: "terminal", title: "Terminal", line: "The harness’s own screen, as in the Terminal app.", chosen: place == .terminal) { if viewed { state.setNewChats(.terminal) } }
             }
             .modifier(FirstKeys(ids: viewed ? ["chat", "terminal"] : [], chosen: place.rawValue) { if let next = ChatSurface(rawValue: $0) { state.setNewChats(next) } })
             if viewed { FirstLine("Hold ⌥ as you start a chat, and it begins in the other one.").padding(.top, 4) }
@@ -666,10 +671,12 @@ struct FirstNetworkStep: View {
     let state: PickerState
 
     var body: some View {
-        let blocked = state.network.newChat.blocked, outside = state.firstOutside
+        let blocked = state.network.newChat.blocked, outside = state.firstOutside, name = state.harness.name
+        // One program of the harness's own runs the tools of all its chats: no site can be told apart there.
+        let single = !NetworkGateway.harnesses.contains(state.tool)
         let untold = NetworkWords.untold(project: state.networks.reading, locked: state.networks.locked)
         VStack(alignment: .leading, spacing: 0) {
-            Text(outside.map(FirstNetworkStep.sentence) ?? "The model runs on this Mac. A harness and its tools can still use the internet.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 14)
+            Text(outside.map(FirstNetworkStep.sentence) ?? state.firstElsewhere ?? "The model runs on this Mac. A harness and its tools can still use the internet.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 14)
             FirstBox {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
@@ -679,7 +686,7 @@ struct FirstNetworkStep: View {
                         // Where it can't hold it can only be switched off.
                         .disabled(outside != nil && !blocked)
                     }
-                    FirstLine("New chats reach only this Mac and the model on it. You can allow single sites, for a project or for a chat.")
+                    FirstLine("New chats reach only this Mac and the model on it." + (single ? " You can allow single sites, for a project or for a chat." : ""))
                 }
                 .padding(.horizontal, 13).padding(.vertical, 11)
             }
@@ -689,7 +696,8 @@ struct FirstNetworkStep: View {
                 } else if let untold { FirstLine(untold, warns: true) } else if blocked, state.chatPlace == .terminal {
                     FirstLine("Chats open in the Terminal app, which can’t be blocked. No new chat starts while this is on.", warns: true)
                 } else {
-                    FirstLine("Installing packages, web pages and web search then don’t work until you allow them.")
+                    FirstLine("Installing packages, web pages and web search then don’t work" + (single ? " until you allow them." : "."))
+                    if !single { FirstLine(NetworkWords.gateway(name)) }
                 }
                 if outside == nil, let gap = NetworkBlock.gaps[state.tool] { FirstLine(gap) }
             }
@@ -697,7 +705,7 @@ struct FirstNetworkStep: View {
             Divider().padding(.vertical, 13)
             VStack(alignment: .leading, spacing: 7) {
                 FirstLine("Each chat’s Network page shows what it reached.")
-                FirstLine("Under the field of each project you can keep its chats to their folder as well.")
+                if Fence.availability(state.tool).offered { FirstLine("Under the field of each project you can keep its chats to their folder as well.") }
             }
             .padding(.horizontal, 2)
         }
@@ -726,7 +734,8 @@ struct FirstBeginStep: View {
     }
     /// Where what is written goes, true for what was chosen.
     static func honest(_ state: PickerState) -> (words: String, warns: Bool) {
-        switch state.firstOutside {
+        if state.firstOutside == nil, let elsewhere = state.firstElsewhere { return (elsewhere, true) }
+        return switch state.firstOutside {
         case .model(let name, let host)?: ("\(name) runs at \(host): what you write goes there.", true)
         case .harness(let name)?: ("What you write goes to the model on this Mac. \(name) can’t be kept off the internet: each chat’s Network page shows what it reached.", false)
         case nil: (lacks(state) == nil ? "What you write goes to the model on this Mac." : "What you write goes to the model you choose.", false)
@@ -738,7 +747,7 @@ struct FirstBeginStep: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("You can do the other one at any time.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 13)
             VStack(spacing: 9) {
-                FirstCard(symbol: "bubble.left", title: "Without a project", line: lacks.map { $0 + " The window says what helps, and you can write there already." } ?? "For any question. It works in a folder that \(appName) keeps, and stands under Chats in the sidebar.",
+                FirstCard(symbol: "bubble.left", title: "Without a project", line: lacks.map { $0 + " The window says what helps, and you can write there already." } ?? "For any question. The chat works in a folder that \(appName) keeps, and stands under Chats in the sidebar.",
                           chosen: begins == .chat) { state.firstSteps.begins = .chat }
                 FirstCard(symbol: "folder", title: "In a folder of yours", line: "The folder becomes a project: an agent reads and changes its files, and its chats stand under its name.",
                           chosen: begins == .folder) { state.firstSteps.begins = .folder }

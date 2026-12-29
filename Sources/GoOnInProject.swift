@@ -90,7 +90,7 @@ struct GoOnSheet: View {
             }
             .padding([.top, .horizontal], 18)
             VStack(alignment: .leading, spacing: 14) {
-                Text("A new chat opens in the project, with a summary of this one in its composer for you to read, change and send. This chat stays where it is.")
+                Text("A new chat opens in the project, with a summary of this one in its field for you to read, change and send. This chat stays where it is.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 box {
                     HStack(spacing: 12) {

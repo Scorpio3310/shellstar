@@ -126,7 +126,7 @@ extension FirstModel.Said {
     var words: String {
         guard let model, let build else { return "" }
         let how = engine == .ollama
-            ? "Run this in Terminal. Ollama downloads \(size) from ollama.com and shows how far it is. Once it is there, this page shows it."
+            ? "Run this in the Terminal app. Ollama downloads \(size) from ollama.com and shows how far it is. Once it is there, this page shows it."
             : "In oMLX choose Downloads, paste this name under Add Model from Hugging Face and press Download. oMLX then downloads \(size) from huggingface.co. Once it is there, this page shows it."
         let by = engine == .ollama ? "" : build.name.hasPrefix("Jundot/") ? " This build is by oMLX's maker." : " This build is by \(build.name.prefix { $0 != "/" }), on Hugging Face."
         return "\(how)\n\n\(copied)\n\nThe model is \(model.maker)'s, free to use under the \(model.licence) licence.\(by)"

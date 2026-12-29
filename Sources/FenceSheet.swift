@@ -28,6 +28,7 @@ struct FenceSheet: View {
     }
 
     private var home: Bool { Fence.holdsHome(path) }
+    private var loose: Bool { LooseChats.is(path) }
     private var name: String { home ? "Home Folder" : URL(fileURLWithPath: path).lastPathComponent }
 
     var body: some View {
@@ -52,9 +53,9 @@ struct FenceSheet: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     choiceRow(.off, "Files anywhere", "Chats can read and change whatever you can.")
-                    choiceRow(.keep, "This folder only",
-                              "Chats change files only here and in temporary folders. They can't read your keys, your other projects or the rest of your home folder.")
-                    choiceRow(.keepUnasked, "This folder only, and don't ask",
+                    choiceRow(.keep, ProjectSetting.only(loose),
+                              "Chats change files only \(loose ? "in the folder that \(appName) keeps for them" : "here") and in temporary folders. They can't read your keys, your \(loose ? "projects" : "other projects") or the rest of your home folder.")
+                    choiceRow(.keepUnasked, ProjectSetting.only(loose) + ", and don't ask",
                               "Edits and commands run without asking, because they can't leave the folder. Plans, questions, web pages and MCP tools still ask. In the Chat view only.")
                 }
 

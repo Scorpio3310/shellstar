@@ -40,12 +40,14 @@ struct ProjectSetting: Equatable, Identifiable {
     /// project have no folder of the person's for instructions and a check to be about.
     @MainActor static func all(_ state: PickerState) -> [ProjectSetting] {
         let path = state.path, loose = LooseChats.is(path), terminal = state.chatPlace == .terminal
-        let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: path), terminal: terminal, byBlock: byBlock(state, path))
-        if loose { return [fence, options(state.optionsText, name: state.harness.name)] }
+        let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: path), terminal: terminal, byBlock: byBlock(state, path), loose: loose)
         let known = state.networks.of(path)
         let untold = state.newChatsUntold(in: path) ? NetworkWords.untold(project: state.networks.reading, locked: state.networks.locked) : nil
-        return [fence, network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal, tool: state.tool, untold: untold,
-                        closed: !terminal && (state.fence(for: path).on || byBlock(state, path)) && Fence.harnesses[state.tool]?.offline == true),
+        let network = network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal, tool: state.tool, untold: untold,
+                              closed: closed(state, path))
+        // Instructions and a check are a project's. What a chat can reach is said of every one.
+        if loose { return [fence, network, options(state.optionsText, name: state.harness.name, loose: true)] }
+        return [fence, network,
                 instructions(state.instructions.summary(path), tool: state.tool, terminal: terminal), check(state.check(for: path), word: state.checkWord), options(state.optionsText, name: state.harness.name)]
     }
 
@@ -54,21 +56,27 @@ struct ProjectSetting: Equatable, Identifiable {
     @MainActor static func byBlock(_ state: PickerState, _ path: String) -> Bool {
         state.chatPlace != .terminal && !Fence.holdsHome(path) && PickerState.alwaysKept(state.tool, state.newSwitches(in: path))
     }
+    /// Keep to This Folder closes the internet to these chats as well, whatever Block Internet says.
+    @MainActor static func closed(_ state: PickerState, _ path: String) -> Bool {
+        state.chatPlace != .terminal && (state.fence(for: path).on || byBlock(state, path)) && Fence.harnesses[state.tool]?.offline == true
+    }
     static let keptByBlock = "Codex’s own sandbox can’t run inside Block Internet’s, so these chats are kept to this folder as well"
-    /// `name`: the harness's. `terminal`: new chats open in Terminal. `byBlock`: they are kept without the person's word.
-    static func fence(name: String, availability: Fence.Availability, setting: Fence.Setting, terminal: Bool = false, byBlock: Bool = false) -> ProjectSetting {
+    /// `name`: the harness's. `terminal`: new chats open in Terminal. `byBlock`: they are kept without the person's word. `loose`: they are
+    /// the chats without a project, where nobody named a folder that "this" could be.
+    static func fence(name: String, availability: Fence.Availability, setting: Fence.Setting, terminal: Bool = false, byBlock: Bool = false, loose: Bool = false) -> ProjectSetting {
+        let only = only(loose), stays = "Chats change files only in \(loose ? "the folder that \(appName) keeps for them" : "this folder") and in temporary folders"
         var row = ProjectSetting(kind: .fence, title: "Keep to This Folder", symbol: setting.on ? Fence.lockSymbol : Fence.lockSymbol + ".open",
-                                 text: setting.choice == .off ? "Files anywhere" : setting.choice == .keep ? "This folder only" : "This folder only, doesn’t ask", set: setting.on,
-                                 help: setting.on ? "Chats change files only in this folder and in temporary folders" : "Chats can read and change whatever you can")
+                                 text: setting.choice == .off ? "Files anywhere" : setting.choice == .keep ? only : only + ", doesn’t ask", set: setting.on,
+                                 help: setting.on ? stays : "Chats can read and change whatever you can")
         switch availability {
         case .gateway(let why), .pending(let why):
             // A lock would say what isn't so. With the project's yes no chat of this harness starts here: that is in the way.
-            (row.symbol, row.text, row.set, row.help) = (Fence.lockSymbol + ".open", "Folder can’t be kept", false, why)
+            (row.symbol, row.text, row.set, row.help) = (Fence.lockSymbol + ".open", setting.on ? "Can’t keep to \(loose ? "its" : "this") folder" : "Files anywhere", false, why)
             if setting.on { (row.note, row.warns) = (terminal ? inTerminal : "\(name) starts no chat here while Keep to This Folder is on", true) }
         case .firstStart(let what): if setting.on { (row.note, row.warns) = (what, true) }
         case .available:
             if setting.on, terminal { (row.note, row.warns) = (inTerminal, true) }
-            if !setting.on, byBlock { (row.symbol, row.text, row.set, row.note, row.help) = (Fence.lockSymbol, "This folder only", true, keptByBlock, "Chats change files only in this folder and in temporary folders") }
+            if !setting.on, byBlock { (row.symbol, row.text, row.set, row.note, row.help) = (Fence.lockSymbol, only, true, keptByBlock, stays) }
         }
         return row
     }
@@ -128,12 +136,14 @@ struct ProjectSetting: Equatable, Identifiable {
         }
         return row
     }
+    /// The second of a folder's three choices, in the tray, its popover and its sheet.
+    static func only(_ loose: Bool) -> String { loose ? "Its own folder only" : "This folder only" }
     /// `name`: the harness's, whose options they are.
-    static func options(_ text: String, name: String) -> ProjectSetting {
-        let count = options(text)
+    static func options(_ text: String, name: String, loose: Bool = false) -> ProjectSetting {
+        let count = options(text), here = loose ? "in chats without a project" : "in this project"
         return ProjectSetting(kind: .options, title: "Launch Options", symbol: "slider.horizontal.3", text: count == 0 ? "No launch options" : count == 1 ? "1 launch option" : "\(count) launch options",
                               short: count == 0 ? "No options" : count == 1 ? "1 option" : "\(count) options", set: count > 0,
-                              help: count == 0 ? "Extra arguments for \(name) in this project, such as a permission mode" : "\(name) starts in this project with: \(text)")
+                              help: count == 0 ? "Extra arguments for \(name) \(here), such as a permission mode" : "\(name) starts \(here) with: \(text)")
     }
     /// How many options a line has: its words that begin with a dash, or all of them where none does.
     static func options(_ text: String) -> Int {

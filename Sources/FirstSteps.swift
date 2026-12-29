@@ -112,6 +112,8 @@ extension Store {
     @ObservationIgnored var show: () -> Void = {}
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored var leads: () -> Void = {}
+    /// Whether their window, or what hangs on it, has the keyboard.
+    @ObservationIgnored var keyed: () -> Bool = { false }
     /// The person asked for them again: they show what is set, change nothing by themselves, and leave no card behind.
     var again = false
     /// The harness and the engine that were chosen here since they were last kept for new projects. What is chosen meanwhile in Settings, or

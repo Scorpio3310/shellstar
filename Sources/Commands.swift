@@ -137,9 +137,11 @@ enum Command: Int, CaseIterable {
     private let state: @MainActor () -> PickerState?
     init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
 
-    /// The state of the app's one window, found through what it shows.
+    /// The state of the app's one window, found through what it shows. None while the First Steps have the keyboard: what these menus change
+    /// is beside the chat behind them.
     static func window() -> PickerState? {
-        NSApp?.windows.lazy.compactMap { ($0.contentViewController as? NSHostingController<PickerView>)?.rootView.state }.first
+        let state = NSApp?.windows.lazy.compactMap { ($0.contentViewController as? NSHostingController<PickerView>)?.rootView.state }.first
+        return state?.firstSteps.keyed() == true ? nil : state
     }
     @objc func toggle(_ sender: NSMenuItem) {
         guard let state = state(), state.browserEnabled else { return }

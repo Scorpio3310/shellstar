@@ -422,7 +422,12 @@ extension Tests {
         state.folderFromFirstSteps()
         check(state.firstStep == .begin && !state.firstSteps.notice.isEmpty && state.notice.isEmpty, "also with a folder that isn't there, and it says why, where it was asked for")
         state.firstSteps.ask = { $0.choose(one.path) }
+        // The main window comes forward with it, and reads its lists again, before the model is written down.
+        state.firstSteps.leads = { state.reload() }
         state.folderFromFirstSteps()
+        await mac.rest()
+        check(state.saved[one.path] == "Gemma-4-12B-oQ8e", "It has the model of the steps at once: \(state.saved[one.path] ?? "-")")
+        state.firstSteps.leads = {}
         await mac.answer()
         check(state.firstStep == nil && state.path == one.path && mac.written?.at == nil && state.firstStepsCard == nil, "The folder's page opens, and they are over")
         check(state.modelID == "Gemma-4-12B-oQ8e" && mac.store.savedModels(.omlx)?[one.path] == "Gemma-4-12B-oQ8e" && state.tool == "claude", "It has the model and the harness of the steps: \(state.modelID)")
@@ -721,6 +726,13 @@ extension Tests {
         check(state.steps.engine.kind == .ollama && state.steps.shared && mac.store.engine == .ollama && state.terminals.shownID == chat.id, "Another engine is that of new projects: \(mac.store.engine)")
         state.leaveFirstSteps()
         check(state.terminals.shownID == chat.id && state.path == folder.path && state.firstSteps.looked.isEmpty, "Closed, the main window is as it was")
+        // The engine of its project was changed under a chat that goes on on its own, and the new one doesn't answer.
+        mac.answers.update { $0[.ollama] = { _ in Catalog(state: .offline) } }
+        await mac.answer()
+        chat.renew(engine: state.engine)
+        check(state.engine.kind == .ollama && state.catalog.state == .offline && state.engineCapsule, "The bar over a chat warns of an engine that is the chat's")
+        chat.renew(engine: state.engine(.omlx))
+        check(!state.engineCapsule, "and not of one that isn't")
         // Claude Code's own settings send its chats elsewhere, whatever harness the project on show has.
         mac.overrides.set([ClaudeOverride(file: "/Users/x/.claude/settings.json", place: .user, keys: [ClaudeSettings.baseURL], local: false)])
         state.repeatFirstSteps()
@@ -1078,6 +1090,33 @@ extension Tests {
         state.leaveFirstSteps()
         check(delegate.steps == nil && !state.firstSteps.open, "Later closes it")
 
+        // The main window in the Dock: it takes the front and the keyboard as it arrives, after the steps have had them.
+        var docked = true
+        delegate.inDock = { $0 === main && docked }
+        delegate.showFirstSteps(nil)
+        let arrives = fronted.count
+        docked = false
+        delegate.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: main))
+        check(await soon { fronted.count == arrives + 1 } && fronted.last === delegate.steps, "Opened while the main window is in the Dock they stand over it once it is out")
+        state.leaveFirstSteps()
+        delegate.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: main))
+        state.resumeFirstSteps()
+        let out = fronted.count
+        delegate.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: main))
+        await mac.rest()
+        check(fronted.count == out, "Taken out of the Dock by hand, the main window stays in front")
+        // Into full screen and out of it.
+        guard let along = delegate.steps else { fatalError("FAILED: The steps are open") }
+        let small = main.frame
+        delegate.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification, object: main))
+        main.setFrame(visible, display: false)
+        delegate.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: main))
+        check(fronted.count == out + 1 && fronted.last === along && along.frame == LauncherLayout.steps(over: visible, within: visible) && along.collectionBehavior.isSuperset(of: [.moveToActiveSpace, .fullScreenAuxiliary]), "They come along into the main window's full screen, and stand in its middle: \(along.frame)")
+        main.setFrame(small, display: false)
+        delegate.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: main))
+        check(fronted.count == out + 2 && fronted.last === along && along.frame == LauncherLayout.steps(over: main.frame, within: visible), "and out of it again: \(along.frame) over \(main.frame)")
+        state.leaveFirstSteps()
+
         // Beside a chat that runs, which stays on show.
         state.choose(folder.path)
         await mac.answer()
@@ -1114,6 +1153,30 @@ extension Tests {
             sheet.owner = nil
         }
         state.outsideRequest = nil
+        // With the keyboard in the steps the menus open things, and leave the chat behind them alone.
+        delegate.keyWindow = { delegate.steps }
+        let moves = item(.chatView), on = Command.allCases.filter { delegate.validateMenuItem(item($0)) }
+        check(Set(on).isSubset(of: AppDelegate.besideSteps.union([.chatView])) && [.newChat, .looseChat, .openFolder, .settings, .goTo, .close, .nextChat].allSatisfy(on.contains), "With the keyboard in the steps what changes the chat behind them is off: \(on)")
+        check(BrowserMenu.window() == nil, "and so is what is beside that chat")
+        for command in [Command.continueChat, .keepAwake, .sidebar, .load] { delegate.run(item(command)) }
+        check(!other.keepsAwake && state.columns == .all && state.terminals.shownID == other.id && state.terminals.chats.count == 2, "Chosen all the same, as by a key, it does nothing")
+        let ahead = fronted.count
+        check(state.newChats == .chat && delegate.validateMenuItem(moves) && moves.title == "Show in Terminal", "⌘J is the second step's: \(moves.title)")
+        delegate.run(moves)
+        check(state.newChats == .terminal && state.moveRequest == nil && !other.movesLater && fronted.count == ahead, "It chooses the other one there, and no chat moves")
+        delegate.run(moves)
+        await mac.rest()
+        check(state.newChats == .chat && state.firstStep == .place, "and back")
+        state.nextFirstStep()
+        check(!delegate.validateMenuItem(moves), "On another step it does nothing")
+        delegate.run(moves)
+        check(state.newChats == .chat && state.moveRequest == nil, "to the chat either")
+        state.previousFirstStep()
+        delegate.run(item(.nextChat))
+        check(fronted.last === main && state.terminals.shownID == chat.id && state.firstStep == .place, "What shows another chat brings the main window forward")
+        state.show(other)
+        delegate.keyWindow = { main }
+        check(delegate.validateMenuItem(item(.keepAwake)) && BrowserMenu.window() != nil, "With the keyboard in the main window its menus are what they always are")
         // A panel of theirs, whose search field has the keyboard.
         let panel = Hung(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .borderless, backing: .buffered, defer: true), close = item(.close)
         panel.isReleasedWhenClosed = false

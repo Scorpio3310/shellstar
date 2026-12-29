@@ -320,7 +320,11 @@ extension PickerState {
         save(firstSteps: FirstStepsRecord(at: firstSteps.again ? nil : firstSteps.at))
         guard !projects.contains(where: { $0.path != folder && !LooseChats.is($0.path) }), saved[folder] == nil, engine.kind == first.engine else { return }
         saved[folder] = first.id
-        enqueue { [self] in try? await save { try $0.assign(folder, model: first.id, engine: first.engine) } }
+        enqueue { [self] in
+            try? await save { try $0.assign(folder, model: first.id, engine: first.engine) }
+            // The lists may have been read again meanwhile, from before it was written down.
+            if engine.kind == first.engine, saved[folder] == nil { saved[folder] = first.id }
+        }
     }
 
     /// While the first step is open: a harness that was installed is found, and those that are here say their versions. Only programs of
@@ -361,6 +365,10 @@ extension PickerState {
     }
 
     // MARK: Keys
+
+    /// ⌘J, which the second step teaches, chooses the other of its two there. It is for no chat while the steps have the keyboard.
+    var turnsFirstPlace: Bool { firstStep == .place && ChatSurface.begins(steps.tool) }
+    func turnFirstPlace() { if turnsFirstPlace { setNewChats(newChats.other) } }
 
     /// A key in their window, or in the list of all models over it (`listed`). A panel of theirs has the arrows, Return and Escape. Else
     /// Return is the blue button's, and Escape closes nothing, nor does it beep.

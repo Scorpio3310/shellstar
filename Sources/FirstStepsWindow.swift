@@ -18,8 +18,9 @@ import SwiftUI
         (bar.allowsUserCustomization, bar.allowsDisplayModeCustomization) = (false, false)
         (window.toolbar, window.toolbarStyle) = (bar, .unified)
         (window.titleVisibility, window.titlebarAppearsTransparent, window.titlebarSeparatorStyle) = (.hidden, true, .none)
-        // Never a full screen of its own, but over a main window that has one.
-        window.collectionBehavior.insert(.fullScreenAuxiliary)
+        // Never a full screen of its own, but over a main window that has one. And called, it comes to where one is, rather than taking one to
+        // where it was, as out of the main window's full screen.
+        window.collectionBehavior.formUnion([.fullScreenAuxiliary, .moveToActiveSpace])
         window.delegate = delegate
         let controller = NSHostingController(rootView: root)
         (controller.sizingOptions, controller.sceneBridgingOptions) = ([], [])

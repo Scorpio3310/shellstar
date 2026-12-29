@@ -455,7 +455,7 @@ final class FirstAsterView: NSView {
         }
     }
     var scene = AsterScene.rest { didSet { if scene != oldValue { play(again: true) } } }
-    /// Settings › Chats › Let Aster Move.
+    /// Settings › Appearance › Let Aster Move.
     var moves = true { didSet { if moves != oldValue { play() } } }
     var wishes: @MainActor () -> AsterView.Wishes = { .now }
     var seen: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }

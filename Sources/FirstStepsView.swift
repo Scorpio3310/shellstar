@@ -610,6 +610,7 @@ private struct FirstLookStep: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("You see it on the right. All of it is in Settings too.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 13)
             FirstStyles(state: state)
+            FirstLine("Your own colours are in Settings › Appearance.").padding(.top, 6)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { Text("Appearance").fixedSize(); Spacer(minLength: 0); appearance }
                 VStack(alignment: .leading, spacing: 6) { Text("Appearance"); appearance }

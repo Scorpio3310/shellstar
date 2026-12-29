@@ -51,7 +51,7 @@ The first time Shellstar opens, the **First Steps** stand over its window, in a 
 
    Shellstar installs and downloads nothing itself. Once the thing is there, the step goes on by itself.
 2. **Chat or terminal?** Where new chats begin, as in **Settings › Chats › Open New Chats In**. **⌘J** switches in any chat.
-3. **How should it look?** The style of the model's words, light or dark, and Aster, the star over the field. With the terminal chosen this step is left out.
+3. **How should it look?** The style of the model's words, light or dark, and Aster, the star over the field. Your own colours are in **Settings › Appearance**. With the terminal chosen this step is left out.
 4. **What may go online?** **Settings › Chats › Block Internet in New Chats**, off at first, with what it costs. Where the harness or the model you chose can't be kept off the internet, as with OpenClaw or a model in the cloud, this step is left out and the last one says so.
 5. **Where to begin?** Without a project ([Chats without a project](#chats-without-a-project)), or in a folder of yours, which becomes one. Below is the switch for the daily question to GitHub, the same as in **Settings › About**: it is not asked before the first project is opened or the first chat has begun.
 

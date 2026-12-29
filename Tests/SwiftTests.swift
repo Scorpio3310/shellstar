@@ -603,7 +603,8 @@ struct Tests {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
                 || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") || name.hasPrefix("Page-") {
-                window = LauncherWindow.make(root: root, size: size, appearance: appearance)
+                // Settings is narrower than the main window can be.
+                window = LauncherWindow.make(root: root, size: size, appearance: appearance, minimum: name.contains("Settings-") ? LauncherLayout.settingsMinimum : LauncherLayout.minimum)
             } else if name.hasPrefix("Steps-") {
                 window = FirstStepsWindow.make(root: root, frame: CGRect(origin: .zero, size: size))
                 window.appearance = appearance

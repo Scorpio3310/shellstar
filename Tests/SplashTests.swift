@@ -25,7 +25,7 @@ extension Tests {
     }
 
     /// A stand-in in a folder of its own, and an engine of the app's on it.
-    final class SplashRig {
+    final class SplashRig: Sendable {
         let dir: URL, folder: URL, engine: SplashEngine
         init(_ root: URL, _ name: String, owner: pid_t = getpid(), at place: URL? = nil) throws {
             dir = place ?? root.appendingPathComponent(name, isDirectory: true)
@@ -57,6 +57,22 @@ extension Tests {
             return process
         }
         func server() -> SplashServer? { SplashServer.running(site).first }
+    }
+    /// A program that listens at a port.
+    final class PortHolder {
+        private let descriptor: Int32
+        init(_ port: Int) throws {
+            descriptor = socket(AF_INET, SOCK_STREAM, 0)
+            var on: Int32 = 1, address = sockaddr_in()
+            setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = in_port_t(port).bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+            guard bound == 0, listen(descriptor, 8) == 0 else { throw POSIXError(.EADDRINUSE) }
+        }
+        func end() { close(descriptor) }
     }
     static func splashSoon(_ limit: Duration = .seconds(30), _ done: () async -> Bool) async -> Bool {
         let end = ContinuousClock.now + limit
@@ -131,8 +147,8 @@ extension Tests {
         check(there.models[0].loaded && there.models[0].limit == 262_144 && !there.models[0].estimated && there.models[0].footprint == 40_000_000_000 && there.used == 40_000_000_000
               && there.models[0].traits.vision == true && there.models[0].traits.efforts == ["low", "high"] && there.models[0].traits.switchable == true, "One that runs says its window, what it can do and what it takes")
         check(ModelProfile.of(gguf, in: there).vision.source == .engine && !there.models[1].blocked, "in the engine's own words, and the others can be had")
-        let resting = list(own, said, SplashStatus(released: true))
-        check(!resting.models[0].loaded && !resting.models[0].loading && resting.models[0].limit == 262_144 && resting.used == 0, "After ten idle minutes its weights are gone, and it is not called loaded")
+        let resting = list(own, said, SplashStatus(released: true)), rests = resting.model(gguf)
+        check(rests?.loaded == false && rests?.loading == false && rests?.limit == 262_144 && resting.used == 0, "After ten idle minutes its weights are gone, and it is not called loaded")
         check(list(own, said, SplashStatus(released: true, restoring: true)).models[0].loading, "On their way back it loads")
         let small = SplashSaid(id: gguf, context: 16_384)
         check(list(own, small, SplashStatus()).models.first { $0.id == gguf }?.blocked == true && list(nil, known: [gguf: small]).models.allSatisfy { !$0.blocked },
@@ -215,6 +231,15 @@ extension Tests {
         check(gone == .done && rig.server() == nil, "Unload stops the app's own server: \(gone)")
         check(await rig.engine.health() == .ready && rig.engine.present(), "and the engine is no less there")
         check(rig.engine.port() == port, "Its address stands until it starts again")
+        // Somebody else listens there by now: the next one takes another.
+        let listener = try rig.stranger("owner/Other-4bit", port: port)
+        check(await splashSoon { rig.server()?.phase == .ready }, "Another server at that port")
+        listener.terminate()
+        listener.waitUntilExit()
+        let taken = try PortHolder(port)
+        check(await rig.engine.change(.load, gguf) == .done && rig.server()?.port != port && rig.engine.port() == rig.server()?.port, "Taken by another program, it starts at another port: \(rig.server()?.port ?? 0)")
+        taken.end()
+        _ = await rig.engine.change(.unload, gguf)
     }
 
     @MainActor private static func splashFails(_ root: URL) async throws {
@@ -614,9 +639,17 @@ extension Tests {
             state.network.set(chat.id, NetSwitches())
             return chat
         }
-        let shop = chat(folder, qwen, .working), next = chat(docs, gguf, nil)
+        let shop = chat(folder, qwen, nil), next = chat(docs, gguf, nil)
+        // One in the Chat view, on a stand-in for its harness, whose turn is open.
+        let program = FakeChatEngine(), talk = ChatSessionController(harness: "claude", folder: folder, model: qwen) { _ in program }
+        shop.enterChat(talk, resting: false)
+        talk.begin()
+        check(await splashSoon { talk.running }, "Its program runs")
+        try await talk.send("Round the total once")
+        check(await splashSoon { talk.status == .working }, "and works on a turn")
         state.setTakesTurns(.splash, false)
         await state.settled()
+        check(rig.server()?.model == qwen, "Splash had its model already")
         check(state.splashModels == [qwen, gguf] && state.terminals.turns.on(rig.engine), "On two models chats take turns, whatever is set")
         check(state.terminals.turns.atWork("splash", but: next.id) == [shop.id], "One is at work")
         let refused = await state.splash(next)?()

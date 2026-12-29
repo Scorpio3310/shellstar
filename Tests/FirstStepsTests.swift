@@ -1090,31 +1090,47 @@ extension Tests {
         state.leaveFirstSteps()
         check(delegate.steps == nil && !state.firstSteps.open, "Later closes it")
 
-        // The main window in the Dock: it takes the front and the keyboard as it arrives, after the steps have had them.
+        // The main window in the Dock. What AppKit does there no check can show, whose windows are never on screen: as seen in macOS 27 it says
+        // at once that the window is out, and gives it the front and the keyboard as it arrives, after the steps have had them.
         var docked = true
+        func said(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: main) }
         delegate.inDock = { $0 === main && docked }
+        delegate.front = { window, _ in
+            fronted.append(window)
+            if window === main, docked { docked = false; delegate.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: main)) }
+        }
         delegate.showFirstSteps(nil)
-        let arrives = fronted.count
-        docked = false
-        delegate.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: main))
-        check(await soon { fronted.count == arrives + 1 } && fronted.last === delegate.steps, "Opened while the main window is in the Dock they stand over it once it is out")
+        check(!docked && fronted.suffix(2).first === main && fronted.last === delegate.steps, "Out of the Dock comes the main window first, and the steps over it")
+        for (name, arrives) in [("with the keyboard", { said(NSWindow.didBecomeKeyNotification) }), ("over them", { delegate.steps.map { $0.delegate?.windowDidChangeOcclusionState?(Notification(name: NSWindow.didChangeOcclusionStateNotification, object: $0)) } })] as [(String, () -> Void)] {
+            fronted.append(main)
+            let before = fronted.count
+            arrives()
+            check(await soon { fronted.count > before } && fronted.last === delegate.steps, "Once it arrives \(name) they take the front and the keyboard again")
+        }
         state.leaveFirstSteps()
-        delegate.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: main))
-        state.resumeFirstSteps()
+        // Again, and closed before it arrives.
+        docked = true
+        delegate.showFirstSteps(nil)
+        state.leaveFirstSteps()
         let out = fronted.count
-        delegate.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification, object: main))
+        said(NSWindow.didBecomeKeyNotification)
         await mac.rest()
-        check(fronted.count == out, "Taken out of the Dock by hand, the main window stays in front")
+        check(fronted.count == out, "Closed meanwhile they don't come back")
+        state.resumeFirstSteps()
+        said(NSWindow.didBecomeKeyNotification)
+        await mac.rest()
+        check(fronted.count == out + 1 && fronted.last === delegate.steps, "Without the Dock the main window has the keyboard when it is wanted: they stay behind it")
+        delegate.front = { window, _ in fronted.append(window) }
         // Into full screen and out of it.
         guard let along = delegate.steps else { fatalError("FAILED: The steps are open") }
         let small = main.frame
         delegate.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification, object: main))
         main.setFrame(visible, display: false)
         delegate.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: main))
-        check(fronted.count == out + 1 && fronted.last === along && along.frame == LauncherLayout.steps(over: visible, within: visible) && along.collectionBehavior.isSuperset(of: [.moveToActiveSpace, .fullScreenAuxiliary]), "They come along into the main window's full screen, and stand in its middle: \(along.frame)")
+        check(fronted.last === along && along.frame == LauncherLayout.steps(over: visible, within: visible) && along.collectionBehavior.isSuperset(of: [.moveToActiveSpace, .fullScreenAuxiliary]), "They come along into the main window's full screen, and stand in its middle: \(along.frame)")
         main.setFrame(small, display: false)
         delegate.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: main))
-        check(fronted.count == out + 2 && fronted.last === along && along.frame == LauncherLayout.steps(over: main.frame, within: visible), "and out of it again: \(along.frame) over \(main.frame)")
+        check(fronted.last === along && along.frame == LauncherLayout.steps(over: main.frame, within: visible), "and out of it again: \(along.frame) over \(main.frame)")
         state.leaveFirstSteps()
 
         // Beside a chat that runs, which stays on show.

@@ -45,9 +45,10 @@ import SwiftUI
 
 /// Closing the window is Later, however it is closed. A delegate of its own: the main window's ends the app.
 @MainActor final class FirstStepsCloser: NSObject, NSWindowDelegate {
-    private let front: () -> Void, gone: () -> Void
-    /// `front`: the window has the keyboard.
-    init(front: @escaping () -> Void, gone: @escaping () -> Void) { (self.front, self.gone) = (front, gone) }
+    private let front: () -> Void, covered: () -> Void, gone: () -> Void
+    /// `front`: the window has the keyboard. `covered`: another one lies over it, or no longer.
+    init(front: @escaping () -> Void, covered: @escaping () -> Void, gone: @escaping () -> Void) { (self.front, self.covered, self.gone) = (front, covered, gone) }
+    func windowDidChangeOcclusionState(_ notification: Notification) { covered() }
     func windowDidBecomeKey(_ notification: Notification) { front() }
     func windowWillClose(_ notification: Notification) { gone() }
 }

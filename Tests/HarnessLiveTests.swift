@@ -1431,8 +1431,7 @@ extension Tests {
                 : ChatHistory.read(harness: harness, folder: project, session: session, claude: claude, pictures: nil) }.value
         }
         func left(_ chat: ChatSessionController, _ session: String) -> ChatLeft {
-            ChatLeft(session: session, permission: chat.permission, marks: chat.marks, turns: chat.turns, seen: chat.seen, took: chat.took, thought: chat.thought,
-                     figures: chat.meter.figures, rows: chat.rows, folds: chat.folds, stood: .end, seam: chat.seam)
+            ChatLeft(of: chat, session: session, stood: .end)
         }
         /// Comes back from the terminal, and says all that the column looked like until a second after the harness was there.
         func back(_ name: String, _ kept: ChatLeft, _ whole: Look, more: Int) async -> ChatSessionController {

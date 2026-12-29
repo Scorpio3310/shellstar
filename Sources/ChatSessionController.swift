@@ -100,6 +100,11 @@ final class ChatSessionController {
     private(set) var restored = false
     /// The last turn read from the records, while there is one.
     var restoredTurn: String? { restored ? earlier.last?.id : nil }
+    /// The turn whose end the person has had in view, once it was over (`ChatBelow`). It stays that one when the chat comes back
+    /// from its terminal, and when its harness says the turns again under other names.
+    var endSeen: String?
+    /// The same, and the last turn of the records, which is no news either.
+    var knownEnd: String? { restoredTurn.flatMap { $0 == turns.last?.id ? $0 : nil } ?? endSeen }
     /// The last turn that ended in this run of the app, as its harness said it then and not again as it goes on. Aster acts out no
     /// other's end.
     private(set) var endedHere: String?
@@ -719,6 +724,7 @@ final class ChatSessionController {
         folds = left.folds
         stood = left.stood
         seam = left.seam
+        endSeen = left.endSeen
         marks = left.marks
         seen.merge(left.seen) { mine, _ in mine }
         took.merge(left.took) { mine, _ in mine }
@@ -744,6 +750,7 @@ final class ChatSessionController {
             })
         }
         if let named = seam.flatMap({ places[$0] }) { seam = named }
+        if let named = endSeen.flatMap({ places[$0] }) { endSeen = named }
         for turn in turns {
             guard let began = turn.began, seen[turn.id] == nil else { continue }
             seen[turn.id] = began

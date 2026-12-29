@@ -74,8 +74,6 @@ struct ChatConversationView: View {
     @Bindable var conversation: ChatSessionController
     /// Keeps the column at its end, until the person scrolls away from it.
     @State private var scroll: ChatScroll
-    /// The turn whose end the person has had in view, once it was over.
-    @State private var ended: String?
     /// The turn the pointer is over, whose reply's actions show; and a count that lets a move to the next block keep
     /// them, so that they do not flicker in the room between blocks.
     @State private var hovered: String?
@@ -178,7 +176,7 @@ struct ChatConversationView: View {
         }
         .onAppear { conversation.folds.settle(but: conversation.openTurn) }
         .onChange(of: scroll.pinned && conversation.transcript.openTurn == nil ? conversation.turns.last?.id : nil, initial: true) { _, turn in
-            if let turn, scroll.pinned { ended = turn }
+            if let turn, scroll.pinned { conversation.endSeen = turn }
         }
         // Opened from a search inside the chats: to where the words were said, once the turns are there.
         .onChange(of: blocks.isEmpty ? nil : conversation.sought, initial: true) { _, spot in
@@ -270,15 +268,11 @@ struct ChatConversationView: View {
         }
         guard conversation.transcript.openTurn == nil, let start = ChatBelow.start(placed, of: conversation.turns.last),
               let first = placed.first(where: { $0.id == start }) else { return scroll.toEnd() }
-        ended = nil
+        conversation.endSeen = nil
         scroll.open(at: start, above: first.above)
     }
     /// What the button to the latest says of the column's end.
-    private var below: ChatBelow {
-        let last = conversation.turns.last
-        return ChatBelow.of(last, running: conversation.transcript.openTurn != nil, asks: [.waitingApproval, .waitingQuestion].contains(conversation.status),
-                            seen: last?.id == conversation.restoredTurn ? last?.id : ended)
-    }
+    private var below: ChatBelow { ChatBelow.of(conversation) }
 
     /// Where find goes: a match, and the step it is in. The first match of other words can have the same number in the same group.
     private struct Target: Equatable {

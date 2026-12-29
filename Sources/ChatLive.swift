@@ -336,6 +336,11 @@ enum ChatBelow: Equatable, Sendable {
         }
     }
 
+    @MainActor static func of(_ conversation: ChatSessionController) -> ChatBelow {
+        of(conversation.turns.last, running: conversation.transcript.openTurn != nil, asks: [.waitingApproval, .waitingQuestion].contains(conversation.status),
+           seen: conversation.knownEnd)
+    }
+
     /// The block that a chat opens at: the person's message that its last turn answers, the last of them if they said more in
     /// it. Nil where the end is what one looks for: a turn that was stopped or went wrong, or that said nothing.
     static func start(_ placed: [ChatBlock.Placed], of last: ChatTurn?) -> String? {

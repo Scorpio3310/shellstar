@@ -89,11 +89,7 @@ extension OpenChat {
         if let release = chatMode.release { await release(controller) } else { await controller.end() }
         // The chat may have been closed meanwhile.
         guard phase == .starting else { return .refused("The chat was closed before it could move.") }
-        leftChatView = ChatLeft(session: id, permission: controller.permission, marks: controller.marks,
-                                reverted: controller.reverted, untold: controller.untold,
-                                turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
-                                figures: controller.meter.figures, ultracode: controller.ultracodeChosen,
-                                rows: controller.rows, folds: controller.folds, stood: stood, seam: controller.seam)
+        leftChatView = ChatLeft(of: controller, session: id, stood: stood)
         let written = await recorded(id)
         guard phase == .starting else { return .refused("The chat was closed before it could move.") }
         leftChat()
@@ -249,5 +245,17 @@ extension OpenChat {
     private func recorded(_ id: String) async -> Bool {
         let ask = chatMode.recorded, harness = tool, place = folder
         return await Task.detached { ask(harness, place, id) }.value
+    }
+}
+
+extension ChatLeft {
+    /// All that a conversation has in the Chat view as it goes. `stood`: where the person was, asked before the column went.
+    @MainActor init(of controller: ChatSessionController, session: String, stood: ChatRowTable.Place?) {
+        self.init(session: session, permission: controller.permission, marks: controller.marks,
+                  reverted: controller.reverted, untold: controller.untold,
+                  turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
+                  figures: controller.meter.figures, ultracode: controller.ultracodeChosen,
+                  rows: controller.rows, folds: controller.folds, stood: stood, seam: controller.seam,
+                  endSeen: controller.knownEnd)
     }
 }

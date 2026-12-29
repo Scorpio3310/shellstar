@@ -109,8 +109,7 @@ private struct BesideView: View {
     }
     /// The chat went to its terminal and is back: another conversation with what this one left, and its column.
     func back(harness: String, _ engine: any ChatEngine) async throws {
-        let left = ChatLeft(session: "back", turns: conversation.turns, rows: conversation.rows, folds: conversation.folds, stood: conversation.rows.place,
-                            seam: conversation.seam)
+        let left = ChatLeft(of: conversation, session: "back", stood: conversation.rows.place)
         window.contentView = nil
         _ = chat.leaveChat()
         try await Task.sleep(for: .milliseconds(20))
@@ -312,8 +311,11 @@ extension Tests {
             if part < 1 { try await open.go(open.least + (open.most - open.least) * part, rest: 40) } else { try await open.toEnd() }
             let place = open.end.offset, length = open.length, pinned = open.conversation.rows.place == .end
             check(pinned == (part == 1), "It stands \(part) of the way: \(open.conversation.rows.place.map { "\($0)" } ?? "nowhere")")
-            var off: [String] = []
-            func look(_ when: String) { if abs(open.end.offset - place) > 1 || abs(open.length - length) > 1 { off.append("\(when): \(open.end.offset) of \(open.length), was \(place) of \(length)") } }
+            check(ChatBelow.of(open.conversation) == .plain, "What ended in view is no news: \(ChatBelow.of(open.conversation))")
+            var off: [String] = [], news: Set<String> = []
+            func look(_ when: String) {
+                if let words = ChatBelow.of(open.conversation).words { news.insert(when + ": " + words) }
+                if abs(open.end.offset - place) > 1 || abs(open.length - length) > 1 { off.append("\(when): \(open.end.offset) of \(open.length), was \(place) of \(length)") } }
             try await open.back(harness: "vibe", SayingAgainEngine(harness: "vibe", turns: said("again-", 24), pace: .milliseconds(1)))
             look("shown again")
             open.conversation.load(ChatHistory(turns: turns("read-", 24)))
@@ -323,6 +325,7 @@ extension Tests {
             for _ in 0 ..< 90 { try await open.rest(10); look("it has said it") }
             check(open.conversation.turns.last?.id == "again-turn-23" && off.isEmpty, "Back from the terminal it is where it was, \(part) of the way, and stays: \(off.prefix(3))")
             check((open.conversation.rows.place == .end) == pinned, "and it keeps to its end as before, or doesn't")
+            check(news.isEmpty, "and the button to the latest says nothing anew: \(news.sorted())")
             await open.close()
         }
         let open = try await ScrolledChat(root, "A chat that went on in its terminal", turns("", 24), size: CGSize(width: 824, height: 640), watch: watch)

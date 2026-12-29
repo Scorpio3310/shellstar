@@ -51,10 +51,10 @@ struct FenceSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    choiceRow(.off, "Off", "Chats can read and change whatever you can.")
-                    choiceRow(.keep, "Keep to this folder",
+                    choiceRow(.off, "Files anywhere", "Chats can read and change whatever you can.")
+                    choiceRow(.keep, "This folder only",
                               "Chats change files only here and in temporary folders. They can't read your keys, your other projects or the rest of your home folder.")
-                    choiceRow(.keepUnasked, "Keep to this folder, and don't ask",
+                    choiceRow(.keepUnasked, "This folder only, and don't ask",
                               "Edits and commands run without asking, because they can't leave the folder. Plans, questions, web pages and MCP tools still ask. In the Chat view only.")
                 }
 

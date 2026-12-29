@@ -142,12 +142,15 @@ extension Tests {
               "A harness that starts no chat with sites blocked is said to, in orange: \(by("codex", two, blocked: false).tip)")
         check(by("openclaw", ProjectNetwork(), blocked: true).note == "OpenClaw starts no chat here while Block Internet is on" && !by("openclaw", ProjectNetwork(), blocked: false).warns && !by("hermes", ProjectNetwork(), blocked: true).warns,
               "and one that can't be kept off the internet: \(by("openclaw", ProjectNetwork(), blocked: true).tip)")
+        let closed = ProjectSetting.network(ProjectNetwork(), blocked: false, tool: "codex", closed: true)
+        check(closed.text == "Internet blocked" && closed.set && !closed.warns && closed.tip == "Keep to This Folder closes the internet to Codex and its commands" && ProjectSetting.network(ProjectNetwork(), blocked: false, tool: "codex").text == "Internet allowed",
+              "Kept to its folder Codex has no internet, and the tray doesn't say that it has: \(closed.text), \(closed.tip)")
         let refused = NetworkWords.untold(project: .refused, locked: false)
         check(by("claude", ProjectNetwork(), blocked: true, untold: refused).warns && by("claude", ProjectNetwork(), blocked: true, untold: refused).tip.hasPrefix("The Keychain can’t be read. You may want new chats blocked, so they are. ")
               && NetworkWords.untold(project: .reading, locked: false) == nil && !by("claude", ProjectNetwork(), blocked: true).warns, "Blocked for want of an answer says why, once that is known: \(refused ?? "nothing")")
         check(row(ProjectNetwork(), false, false, true).text == "Internet allowed" && row(ProjectNetwork(), false, false, true).note == nil && !row(ProjectNetwork(), false, false, true).set && row(two, false, false, false).text == "2 sites blocked" && row(two, false, false, false).set
               && row(ProjectNetwork(sites: [off]), false, false, false).text == "1 site blocked" && row(two, false, true, false).text == "Internet blocked" && row(two, true, false, false).warns && row(two, true, false, false).note == NetworkWords.doubt.title
-              && row(two, false, false, true).note == "Chats that open in Terminal can’t be kept off the internet or a site" && row(two, false, false, true).warns, "The project's place in the tray")
+              && row(two, false, false, true).note == "Chats that open in the Terminal app can’t be kept off the internet or a site" && row(two, false, false, true).warns, "The project's place in the tray")
         check(row(two, false, false, false).help.contains("a.example") && row(two, false, false, false).help.contains(off.name) && !row(two, false, false, false).help.contains(on.name), "It names under the pointer what is blocked: \(row(two, false, false, false).help)")
         let four = ProjectNetwork(sites: ["a", "b", "c", "d"].map { OwnSite(name: $0 + ".example") })
         check(row(four, false, false, false).help == "New chats can’t reach a.example, b.example and 2 more", "and of many the first two: \(row(four, false, false, false).help)")

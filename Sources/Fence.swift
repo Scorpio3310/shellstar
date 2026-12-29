@@ -1077,7 +1077,7 @@ extension Fence {
     struct Setting: Codable, Equatable, Sendable {
         /// Kept to the folder.
         var on: Bool
-        /// Edits and commands run without asking ("Keep to this folder, and don't ask"). Only ever true with `on`.
+        /// Edits and commands run without asking ("This folder only, and don't ask"). Only ever true with `on`.
         var unasked: Bool = false
         /// Folders the person also allowed, beside the project.
         var also: [String] = []

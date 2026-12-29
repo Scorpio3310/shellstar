@@ -72,7 +72,7 @@ final class InstructionsEditor {
             (scope == .personal ? ProjectInstructions.personal($0)
                 : ProjectInstructions.reading($0, preview, readsClaude: previewReadsClaude)).state == .bridged
         }) else { return nil }
-        return "New chats open in Terminal, and \(appName) adds these only to chats in this window. There a harness reads what it "
+        return "New chats open in the Terminal app, and \(appName) adds these only to chats in this window. There a harness reads what it "
             + "finds in the folder by itself. Choose This Window for chats in Settings › Chats."
     }
     /// Whether Save would change anything.

@@ -3642,7 +3642,7 @@ final class PickerState {
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
                     // The menu's script goes by the project's engine.
                     if runs.identity != projects.identity {
-                        notice = "This chat runs on \(runs.name), and in Terminal, where new chats open, it would go to \(projects.name). Choose This Window for chats in Settings › Chats."
+                        notice = "This chat runs on \(runs.name), and in the Terminal app, where new chats open, it would go to \(projects.name). Choose This Window for chats in Settings › Chats."
                         return
                     }
                     // It asks about another computer too, and is not to ask again.
@@ -3693,12 +3693,12 @@ final class PickerState {
         }
     }
     /// Why a chat that is to start with Block Internet is not handed to Terminal.
-    static let unruledTerminal = "This chat has sites blocked, or its local network off, and that can’t hold for a chat in Terminal, where new chats open. "
+    static let unruledTerminal = "This chat has sites blocked, or its local network off, and that can’t hold for a chat in the Terminal app, where new chats open. "
         + "Choose This Window for chats in Settings › Chats."
-    static let unblocked = "This chat is to start with Block Internet, and it can’t hold for a chat in Terminal, where new chats open. "
+    static let unblocked = "This chat is to start with Block Internet, and it can’t hold for a chat in the Terminal app, where new chats open. "
         + "Choose This Window for chats in Settings › Chats, or turn Block Internet off there or for the chat."
     /// Why a chat that is to be kept to its folder is not handed to Terminal.
-    static let unkept = "Keep to This Folder is on for this project, and it can’t hold for a chat in Terminal, where new chats open. "
+    static let unkept = "Keep to This Folder is on for this project, and it can’t hold for a chat in the Terminal app, where new chats open. "
         + "Choose This Window for chats in Settings › Chats, or turn it off for the project."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.

@@ -355,7 +355,7 @@ struct ProjectNetworkPanel: View {
         let row = ProjectSetting.all(state).first { $0.kind == .network }, known = state.networks.of(path)
         VStack(alignment: .leading, spacing: 0) {
             ProjectPanelLook.head("Network", "For new chats in \(ProjectPanelLook.name(path))")
-            if let row, row.warns, let note = row.note { ProjectPanelLook.note(ProjectSetting.sentences([note, known.doubted ? "Until you decide, only what it blocks counts." : nil])) }
+            if let row, let note = row.note { ProjectPanelLook.note(ProjectSetting.sentences([note, known.doubted ? "Until you decide, only what it blocks counts." : nil]), warns: row.warns) }
             ProjectSwitches(state: state, path: path, flat: true).disabled(known.doubted)
             if state.stands(project: path).count > Self.most {
                 ScrollView { sites }.frame(height: Self.tall).disabled(known.doubted)

@@ -646,7 +646,7 @@ struct LaterReadiness: Equatable, Sendable {
         guard facts.commit else { self.init(.never, "This repository has no commit yet, and a worktree starts from one."); return }
         guard facts.fenceable else { self.init(.never, "This folder holds your home folder, so nothing can be kept to it."); return }
         guard facts.keeping.choice == .keepUnasked else {
-            self.init(.needs, "Needs Keep to This Folder without questions: nobody is there to answer.", fix: .fence)
+            self.init(.needs, "Needs “This folder only, and don’t ask”: nobody is there to answer.", fix: .fence)
             return
         }
         if let problem = facts.problem { self.init(.needs, problem); return }

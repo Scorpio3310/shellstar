@@ -108,7 +108,7 @@ extension PickerState {
         defer { desk.starting = false }
         desk.refusal = nil
         if chatPlace == .terminal {
-            notice = "New chats open in Terminal, so this one can't start from the small window. Choose This Window for chats first."
+            notice = "New chats open in the Terminal app, so this one can't start from the small window. Choose This Window for chats first."
             return .refused
         }
         guard let folder = await loosePlace() else { return .refused }

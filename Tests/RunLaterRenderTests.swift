@@ -127,7 +127,7 @@ extension Tests {
         let sleep = LaterResult.Sleep(from: unplugged, to: laterDate(22, 7, 30))
         let more: [LaterResult.Kind] = [.passed, .doubtful("it printed “3 failed”"), .doubtful("what it changed is not known"), .unchecked("npm was not found"), .failing(tries: 2, same: true), .failing(tries: 0, same: false), .yours, .stopped, .interrupted,
                                         .fault(.fence), .fault(.online), .fault(.turn("API Error: 500 the model runner has stopped")), .halted(.hot(unplugged)), .unstarted(.fault(.worktree("git: fatal: not enough space"))),
-                                        .unstarted(.needs("needs Keep to This Folder without questions: nobody is there to answer")), .unstarted(.halted(.closed))]
+                                        .unstarted(.needs("needs “This folder only, and don’t ask”: nobody is there to answer")), .unstarted(.halted(.closed))]
         try draw("new-results", width: 620, rows(more.enumerated().map { task("Fix the expired code test", "coffee-store", "claude", $1, files: $0 == 2 ? nil : 4, minutes: 22, slept: $0 == 0 ? [sleep] : []) }))
         let long = later([task("Move every price in the shop, the cart, the mails and the invoices to integer cents, and check the sums against last month's orders", "a-project-with-a-rather-long-name-that-goes-on"),
                           task("Update the button docs", "design-system", "pi")])

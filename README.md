@@ -155,7 +155,7 @@ The model list (⇧⌥⌘K) shows every model with its size, and which one needs
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/models-dark.png">
-  <img src="docs/images/models-light.png" alt="Choose Model: the engine's models, loaded, on disk and too large, each with its context window, memory and speed" width="840">
+  <img src="docs/images/models-light.png" alt="Models: the engine's models, loaded, on disk and too large, each with its context window, memory and speed" width="840">
 </picture></p>
 
 ### Check Setup

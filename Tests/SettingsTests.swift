@@ -49,7 +49,7 @@ extension Tests {
         check(found("dock").contains("menu-bar") && found("Dock").contains("menu-bar"), "“dock” finds Show in Menu Bar")
         check(found("JavaScript") == ["browser-scripts"] && found("scripts").contains("browser-scripts")
               && found("browser scripts") == ["browser-scripts"], "“JavaScript” and “scripts” find Allow Scripts in Pages")
-        check(found("mascot") == ["aster", "aster-agents", "aster-moves"] && found("small star over") == ["aster"] && SettingsCatalog.rows(in: .chats).prefix(6).map(\.id) == ["chats", "new-chats", "claude-chats", "aster", "aster-agents", "aster-moves"], "“mascot” finds the three rows of Aster, which come after the first three of Chats")
+        check(found("mascot") == ["aster", "aster-agents", "aster-moves"] && found("small star over") == ["aster"] && SettingsCatalog.rows(in: .chats).prefix(7).map(\.id) == ["chats", "new-chats", "claude-chats", "reading", "aster", "aster-agents", "aster-moves"], "“mascot” finds the three rows of Aster, which come after the first three of Chats and Reading")
         check(found("npm") == ["harness-updates"], "“npm” finds Check for Harness Updates")
         check(found("take over").contains("browser-ask-take-over") && found("pause").contains("browser-ask-take-over"),
               "“take over” and “pause” find Ask Before Taking Over")

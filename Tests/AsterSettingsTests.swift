@@ -14,8 +14,8 @@ extension Tests {
 
     private static func asterFound() {
         let sections = SettingsCatalog.sections(in: .chats).map(\.title), ids = [AsterSettings.shows, AsterSettings.agents, AsterSettings.moves]
-        check(sections.prefix(2) == ["Chats", "Aster"] && SettingsCatalog.sections(in: .chats)[1].rows.map(\.id) == ids && SettingsCatalog.sections(in: .chats)[1].showsHeading,
-              "Aster has a section of its own in Chats, after the first, with three rows: \(sections)")
+        check(sections.prefix(3) == ["Chats", "Reading", "Aster"] && SettingsCatalog.sections(in: .chats)[2].rows.map(\.id) == ids && SettingsCatalog.sections(in: .chats)[2].showsHeading,
+              "Aster has a section of its own in Chats, after Reading, with three rows: \(sections)")
         let missing = ["aster", "mascot", "star", "agents", "motion", "animation"].filter { word in
             !Set(ids).isSubset(of: SettingsCatalog.search(word).flatMap(\.rows).map(\.id))
         }
@@ -201,7 +201,7 @@ extension Tests {
             for dark in [true, false] {
                 let bench = AsterChat(root, [])
                 if off { bench.state.setAster(false) }
-                let rows = SettingsCatalog.sections(in: .chats)[1].rows
+                let rows = SettingsCatalog.sections(in: .chats)[2].rows
                 let view = Form {
                     Section {
                         ForEach(rows) { AsterSettingLine(state: bench.state, text: $0, reduced: reduced) }

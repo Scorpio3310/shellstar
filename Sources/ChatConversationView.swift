@@ -112,7 +112,7 @@ struct ChatConversationView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if blocks.isEmpty, !conversation.loaded { reading }
                 // Each block has its own room over it (see `ChatRhythm`). Not a `LazyVStack`: see ChatRows.swift.
-                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize))) { row in
+                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize, reading: state.reading))) { row in
                     let entry = row.entry
                     VStack(alignment: .leading, spacing: 14) {
                         block(entry, folds: folds, newest: newest, next: next, found: found, changed: changed)
@@ -236,7 +236,7 @@ struct ChatConversationView: View {
         .coordinateSpace(.named(AsterPlace.chat))
         .modifier(AsterRoom(state: state))
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
-        .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
+        .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
     }
 
     /// A row's block. `newest`: the turn of the newest reply, `next` the block that the next steps go into, `found` the turn
@@ -1176,6 +1176,7 @@ struct ChatMarkdownView: View {
     @Environment(\.chatFindMark) private var mark
     @Environment(\.chatLinks) private var links
     @Environment(\.chatType) private var type
+    @Environment(\.chatPictured) private var pictured
 
     var body: some View {
         let segments = ChatMarkdown.segments(text), size = size ?? type.words
@@ -1194,7 +1195,7 @@ struct ChatMarkdownView: View {
                         caret: streaming && last, mark: mark, first: firsts[index],
                         // Words that still come link their files once they have come.
                         folder: streaming ? nil : links?.folder),
-                        markdown: text, conversation: conversation, links: links)
+                        markdown: text, conversation: conversation, links: links, pictured: pictured)
                         // The text view has the room for the grounds of code at a line's ends besides the column's width.
                         .padding(.horizontal, -edge)
                         .padding(.top, room)
@@ -1208,6 +1209,7 @@ struct ChatMarkdownView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(!pictured)
     }
 
     @ViewBuilder private func alone(_ block: ChatMarkdown.Block, first: Int, size: CGFloat, live: Bool) -> some View {

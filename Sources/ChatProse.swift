@@ -359,6 +359,8 @@ struct ChatProseText: NSViewRepresentable {
     var conversation: (@MainActor () -> String)? = nil
     /// What a click on a link does.
     var links: ChatLinks? = nil
+    /// Words that can't be selected, nor come to by Tab (`chatPictured`).
+    var pictured = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -383,7 +385,7 @@ struct ChatProseText: NSViewRepresentable {
         layout.addTextContainer(container)
         let view = ChatProseTextView(frame: .zero, textContainer: container)
         view.isEditable = false
-        view.isSelectable = true
+        view.isSelectable = !pictured
         view.isRichText = true
         view.drawsBackground = false
         view.textContainerInset = .zero

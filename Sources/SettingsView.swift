@@ -54,6 +54,8 @@ struct SettingsView: View {
     let state: PickerState
     /// The sidebar always shows. There is no button to hide it.
     @State private var columns = NavigationSplitViewVisibility.all
+    /// The list of panes has the keyboard. The window opens so: else the arrow keys went to the cards of Reading, where they choose.
+    @FocusState private var listed: Bool
 
     var body: some View {
         @Bindable var navigation = state.settingsNavigation
@@ -80,6 +82,11 @@ struct SettingsView: View {
         // buttons above it; with one, the sidebar runs the window's full height with the buttons in it, as System
         // Settings has it, and the pane's title sits beside the sidebar.
         .toolbar { ToolbarSpacer(.flexible) }
+        // Once the window has chosen a view of its own for them. `defaultFocus` came too early for a list.
+        .task {
+            try? await Task.sleep(for: .milliseconds(50))
+            listed = true
+        }
     }
 
     private func sidebar(_ query: String) -> some View {
@@ -97,6 +104,7 @@ struct SettingsView: View {
             }
         }
         .listStyle(.sidebar)
+        .focused($listed)
         .toolbar(removing: .sidebarToggle)
     }
 }
@@ -397,6 +405,7 @@ struct SettingsRow: View {
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
         case ClaudeKeeping.row.id: KeepChatsRow(state: state, text: text)
+        case ReadingSettings.file: ReadingSettingLine(state: state, text: text)
         case AsterSettings.shows, AsterSettings.agents, AsterSettings.moves:
             AsterSettingLine(state: state, text: text)
         case "stuck-chats":

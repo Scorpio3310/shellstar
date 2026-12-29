@@ -2,8 +2,8 @@ import SwiftUI
 import AppKit
 
 /// The pictures of the model's words in both styles of Settings › Chats › Reading: SHELLSTAR_RENDER_ONLY=styles Tests/render.sh puts
-/// them in build/styles. A report, lists with code, a table and a quote in them, words that stand back in a smaller size, and both
-/// styles over each other to see that nothing moves. All of it is made up.
+/// them in build/styles. A report, lists with code, a table and a quote in them, words that stand back in a smaller size, both styles
+/// over each other to see that nothing moves, and the pane in Settings. All of it is made up.
 extension Tests {
     @MainActor static func renderStyles(_ store: Store) throws {
         _ = NSApplication.shared
@@ -20,6 +20,12 @@ extension Tests {
             ChatColumn.strong = true
             try stylesPicture(beside { StylePage(text: stylesNested, reading: $0) }, "contrast-\(end)", dark)
             ChatColumn.strong = before
+            for reading in ChatReading.allCases {
+                let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+                state.setReading(reading)
+                state.settingsNavigation.show(.chats)
+                try stylesPicture(SettingsPaneView(state: state, pane: .chats).frame(width: LauncherLayout.settings.width - LauncherLayout.settingsSidebar, height: LauncherLayout.settings.height), "settings-\(reading.rawValue)-\(end)", dark, ground: Color(nsColor: .windowBackgroundColor))
+            }
         }
     }
 
@@ -73,9 +79,9 @@ extension Tests {
         If you like I can mend the orders from before too. The page is http://localhost:5173/cart.
         """
 
-    @MainActor private static func stylesPicture(_ view: some View, _ name: String, _ dark: Bool) throws {
+    @MainActor private static func stylesPicture(_ view: some View, _ name: String, _ dark: Bool, ground: Color = ChatColumn.page) throws {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let host = NSHostingView(rootView: view.fixedSize().background(ChatColumn.page).environment(\.appearsActive, true).environment(\.colorScheme, dark ? .dark : .light))
+        let host = NSHostingView(rootView: view.fixedSize().background(ground).environment(\.appearsActive, true).environment(\.colorScheme, dark ? .dark : .light))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 2_400, height: 3_000), styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = appearance
         window.isReleasedWhenClosed = false

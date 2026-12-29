@@ -919,10 +919,20 @@ extension Tests {
             let now = column() ?? (0, 0)
             check(now.asks <= now.has + 0.5, "Step \(step.rawValue) is whole in the window, without a scroll: \(now)")
             guard step == .look else { continue }
-            let rows = NSHostingView(rootView: FirstStyles(state: state).frame(width: LauncherLayout.stepsWords - 48)).fittingSize.height
-            check(rows > 40 && now.asks - rows + 160 <= now.has, "How it looks has room for styles as tiles, 160 points high: \(now) with rows of \(rows)")
+            // Whichever is chosen, nothing under the tiles moves.
+            var tall: Set<CGFloat> = []
+            for reading in ChatReading.allCases where reading != .own {
+                state.setReading(reading)
+                tall.insert(NSHostingView(rootView: FirstStyles(state: state).frame(width: LauncherLayout.stepsWords - 48)).fittingSize.height)
+            }
+            state.setReading(.plain)
+            check(tall.count == 1 && (tall.first ?? 0) > 100, "The tiles of the styles are as high with each of them chosen: \(tall)")
         }
-        check(FirstStyles.offered == [.plain, .colour], "Plain and Colour are offered, by their names")
+        var made = ChatInks.standard
+        made.heading = ChatInks.row[3].pair
+        let ready = ChatReading.allCases.filter { $0 != .own }
+        check(FirstStyles.offered(.plain, own: .standard) == ready && FirstStyles.offered(.own, own: .standard) == ready + [.own] && FirstStyles.offered(.colour, own: made) == ready + [.own],
+              "Every ready style is offered, and Your Own to somebody who has made it: \(FirstStyles.offered(.plain, own: .standard).map(\.name))")
         // The example has the column that a chat has in the app, with the same room at its sides.
         func place(_ words: String) async -> NSRect? {
             for _ in 0 ..< 200 {

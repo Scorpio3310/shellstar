@@ -92,8 +92,7 @@ extension Tests {
         for file in files {
             let text = try String(contentsOfFile: file, encoding: .utf8)
             count += text.components(separatedBy: "Settings › ").count - 1
-            // A comment of the First Steps, which are being drawn anew by themselves, names Aster's old place until then.
-            wrong += SettingsCatalog.unknownMentions(in: text).map { file + ": " + $0 }.filter { !$0.hasPrefix("Sources/FirstStepsPane.swift: Settings › Chats › Let Aster Move") }
+            wrong += SettingsCatalog.unknownMentions(in: text).map { file + ": " + $0 }
         }
         check(count > 20 && wrong.isEmpty, "Each of the \(count) mentions of Settings in the README, the docs and the app's own words names a pane, and the row"
               + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))

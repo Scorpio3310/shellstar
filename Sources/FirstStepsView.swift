@@ -23,7 +23,7 @@ struct FirstStepsView: View {
         }
         // Under the window's bar, which has nothing in it but the red button.
         .ignoresSafeArea()
-        .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
+        .environment(\.chatType, state.chatType)
         // What was asked for here comes up here. The main window has the same of its own (see `Asker`).
         .sheet(isPresented: Binding(get: { state.firstSteps.browser != nil }, set: { if !$0 { state.firstSteps.browser = nil } })) {
             if let browser = state.firstSteps.browser { ModelBrowser(state: state, browser: browser) }
@@ -579,20 +579,21 @@ private struct FirstPlaceStep: View {
 
 // MARK: - 3: how it looks
 
-/// The styles of a reply that the step offers. Which there are, and how one is chosen from them, is said here alone.
+/// The styles of a reply that the step offers, as the tiles of Settings › Appearance, with a line on the chosen one.
 struct FirstStyles: View {
     let state: PickerState
-    static let offered: [ChatReading] = [.plain, .colour]
+
+    /// The ready ones. Your Own is made in Settings: it is here only for somebody who has made it, as when the steps are shown again.
+    static func offered(_ reading: ChatReading, own: ChatInks) -> [ChatReading] {
+        ChatReading.allCases.filter { $0 != .own || reading == .own || own != .standard }
+    }
 
     var body: some View {
-        FirstBox {
-            ForEach(Self.offered, id: \.self) { reading in
-                if reading != Self.offered.first { Divider() }
-                FirstRow(name: reading.name, line: reading.line, chosen: state.reading == reading) { state.setReading(reading) }
-            }
+        VStack(alignment: .leading, spacing: 9) {
+            ReadingTiles(styles: Self.offered(state.reading, own: state.readingInks), chosen: state.reading, own: state.readingInks, choose: state.setReading)
+            // As high for each of them, so that a choice moves nothing.
+            FirstLine(state.reading.line).lineLimit(2, reservesSpace: true)
         }
-        .modifier(FirstKeys(ids: Self.offered.map(\.rawValue), chosen: state.reading.rawValue) { if let next = ChatReading(rawValue: $0) { state.setReading(next) } })
-        .accessibilityElement(children: .contain).accessibilityLabel("Reading")
     }
 }
 
@@ -610,7 +611,7 @@ private struct FirstLookStep: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("You see it on the right. All of it is in Settings too.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 13)
             FirstStyles(state: state)
-            FirstLine("Your own colours are in Settings › Appearance.").padding(.top, 6)
+            FirstLine("Your own colours are in Settings › Appearance.").padding(.top, 2)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { Text("Appearance").fixedSize(); Spacer(minLength: 0); appearance }
                 VStack(alignment: .leading, spacing: 6) { Text("Appearance"); appearance }

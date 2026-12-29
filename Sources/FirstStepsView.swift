@@ -780,7 +780,8 @@ struct FirstStepsCard: View {
                 Button { state.forgetFirstSteps() } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(ChatInk.secondary).frame(width: 18, height: 18).contentShape(Rectangle()) }
                     .buttonStyle(.plain).help("Puts this away. Help › First Steps… opens them again.").accessibilityLabel("Put First Steps away")
             }
-            Text("Next: \(step.next). \(place.left) of \(place.of) left.").font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+            // Not of a fixed height: asked for its least, the window would be as tall as this is with a letter in each line.
+            Text("Next: \(step.next). \(place.left) of \(place.of) left.").font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2)
             HStack(spacing: 10) {
                 FirstBars(at: 0, done: place.at - 1, of: place.of)
                 Button("Go On") { state.resumeFirstSteps() }.controlSize(.small).disabled(!state.opensFirstSteps)

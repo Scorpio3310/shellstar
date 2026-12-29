@@ -557,6 +557,13 @@ extension Tests {
         check(await soon { has("Step 2 of 4") && has("Example of a chat in its terminal") }, "The count and the piece at the right go with it at once")
         check(press("Back") && state.firstStep == .model && press("Later") && state.firstStepsCard == .model, "Back and Later do what they say")
         check(await soon { has("Go On") && has("First Steps") }, "After Later the window is there, with the card: \(words())")
+        func split(_ view: NSView) -> NSSplitView? { view as? NSSplitView ?? view.subviews.lazy.compactMap(split).first }
+        window.setContentSize(LauncherLayout.minimum)
+        check(await soon {
+            window.contentView?.layoutSubtreeIfNeeded()
+            guard let content = window.contentView, let split = split(content) else { return false }
+            return split.convert(split.bounds, to: nil).height <= LauncherLayout.minimum.height + 0.5
+        }, "In the smallest window it asks for no more height than there is: \(window.contentView.flatMap(split).map { $0.convert($0.bounds, to: nil) } ?? .zero)")
         check(press("Put First Steps away") && state.firstStepsCard == nil, "whose × puts it away")
     }
     /// Every element of a window as VoiceOver has it: what it is called, and how it is pressed.
@@ -615,6 +622,7 @@ extension Tests {
         all.append(("5-folder", whole, usual.state, at(.begin) { $0.network.policy.blockNewChats = false; $0.firstSteps.begins = .folder }))
         all.append(("1-asks", whole, usual.state, at(.model) { $0.firstSteps.begins = .chat; $0.setAsterMoves(false) }))
         all.append(("2-terminal-asks", whole, usual.state, at(.place) { $0.setNewChats(.terminal) }))
+        all.append(("left-least", least, usual.state, at(.look) { $0.firstSteps.open = false }))
         all.append(("left", whole, usual.state, at(.look) { $0.firstSteps.open = false }))
 
         let none = mac("none", here: nil, omlx: { _ in Catalog(state: .offline) })

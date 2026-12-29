@@ -17,6 +17,7 @@ extension Tests {
         readingHeights()
         readingGrounds()
         try await readingStream()
+        readingAgain()
         readingPage()
         try readingCopies()
         readingOwn()
@@ -533,6 +534,33 @@ extension Tests {
             let off = zip(came, once).filter { abs(Int($0) - Int($1)) > 40 }.count
             check(ink > 500 && came.count == once.count && off == 0, "A reply that streamed stands there as one that came at once, \(reading.name): \(off) of \(ink) differ")
         }
+    }
+
+    /// Half a fence is a line of words until its third mark comes, and then it goes. AppKit asks for that line's place alone to be drawn again,
+    /// where the line under the link before it reaches in, and so the view asks for a little more.
+    @MainActor private static func readingAgain() {
+        // A text view of macOS's own, to hear what it is asked for before ours asks for more.
+        final class Watched: NSTextView {
+            var asked: [NSRect] = []
+            override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) { asked.append(rect); super.setNeedsDisplay(rect, avoidAdditionalLayout: flag) }
+        }
+        let storage = NSTextStorage(), layout = ChatProseLayout(), container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let view = Watched(frame: NSRect(x: 0, y: 0, width: 400, height: 120), textContainer: container), look = ChatReading.ink.look.line
+        (layout.look, layout.size) = (look, 14)
+        var shown = ChatShownText()
+        let ours = ChatProseTextView(frame: view.frame), first = ChatProse.inline("See [the docs](https://example.com/docs) and `code`:", font: .systemFont(ofSize: 14), colour: .black, look: look), both = NSMutableAttributedString(attributedString: first)
+        both.append(ChatProse.inline("\n``", font: .systemFont(ofSize: 14), colour: .black, look: look))
+        shown.show(both, in: view)
+        layout.ensureLayout(for: container)
+        let line = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        view.asked = []
+        shown.show(first, in: view)
+        layout.ensureLayout(for: container)
+        let raw = view.asked.filter { !$0.isEmpty }.map(\.minY).min() ?? .greatestFiniteMagnitude, drawn = view.asked.filter { !$0.isEmpty }.map { ours.reach($0).minY }.min() ?? .greatestFiniteMagnitude
+        check(view.string.hasSuffix("code:") && raw < .greatestFiniteMagnitude, "The half fence goes, and its place is to be drawn again: from \(raw), the line before it ends at \(line.maxY)")
+        check(drawn <= line.maxY - 4, "and with it what the line before it draws under its letters: from \(drawn)")
     }
 
     /// In a chat in Paper what stands on the page is warm, and the same views anywhere else are as usual.

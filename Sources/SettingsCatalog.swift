@@ -97,6 +97,7 @@ enum SettingsCatalog {
         // No heading over the first rows, and no footer under Waiting Chats, which would say of Notice Stuck Chats what is
         // true of notifications only (the notifications row's help says it).
         SettingsSection(pane: .chats, title: "Chats"),
+        SettingsSection(pane: .chats, title: ReadingSettings.section),
         SettingsSection(pane: .chats, title: AsterSettings.section),
         SettingsSection(pane: .chats, title: "Waiting Chats"),
         SettingsSection(pane: .chats, title: "Undo"),
@@ -129,7 +130,7 @@ enum SettingsCatalog {
     ]
 
     /// Every row, in the order of its pane.
-    static let rows: [SettingText] = before + AsterSettings.rows + between + StatusItem.Kind.allCases.map(itemRow) + after
+    static let rows: [SettingText] = before + [ReadingSettings.row] + AsterSettings.rows + between + StatusItem.Kind.allCases.map(itemRow) + after
 
     private static let before: [SettingText] = [
         SettingText(id: "interface", pane: .general, section: "Startup", title: "Start With",

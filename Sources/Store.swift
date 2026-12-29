@@ -399,7 +399,7 @@ struct Store {
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
-          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, Store.turns,
+          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, ReadingSettings.file, Store.turns,
           Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence, ProjectChecks.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
@@ -491,6 +491,13 @@ struct Store {
     }
     func setAster(_ on: Bool, _ file: String = AsterSettings.shows) throws {
         try locked { try write(on ? "on\n" : "off\n", file) }
+    }
+    /// How the model's words are set in the Chat view. Plain, unless the file names the other style.
+    var reading: ChatReading {
+        ChatReading(rawValue: ((try? read(ReadingSettings.file)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .plain
+    }
+    func setReading(_ reading: ChatReading) throws {
+        try locked { try write(reading.rawValue + "\n", ReadingSettings.file) }
     }
     /// The engines whose chats don't take turns, a name a line: Chats Take Turns, switched off for them.
     static let turns = "turns-off"

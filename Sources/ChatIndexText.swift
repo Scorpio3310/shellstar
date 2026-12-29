@@ -53,7 +53,7 @@ extension ChatPiece {
     static func texts(_ block: ChatBlock) -> [String] {
         func shown(_ text: String) -> [String] {
             ChatMarkdown.segments(cut(text)).compactMap { segment in
-                if case .table(let head, let rows, _) = segment { return ([head] + rows).map { $0.joined(separator: " · ") }.joined(separator: "\n").replacing("\u{2028}", with: " ") }
+                if case .alone(let block) = segment, case .table(let head, let rows, _) = block.kind { return ([head] + rows).map { $0.joined(separator: " · ") }.joined(separator: "\n").replacing("\u{2028}", with: " ") }
                 return segment.searchable
             }
         }

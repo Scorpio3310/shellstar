@@ -330,7 +330,7 @@ extension Tests {
         func read(_ text: String, _ times: Int = 3) -> Double { (0 ..< times).map { _ in spent { _ = ChatMarkdown.segments(text) } }.min() ?? 0 }
         let short = read(answer(2_500)), long = read(answer(20_000)), pieces = (1 ... 20).map { read(answer($0 * 1_000), 1) }
         print("LONG CODE 2,500 lines \(Int(short)) ms, 20,000 lines \(Int(long)) ms, in twenty pieces \(Int(pieces.reduce(0, +))) ms, the last \(Int(pieces.last ?? 0)) ms")
-        guard case .code(let code)? = ChatMarkdown.segments(answer(20_000) + "\n```").first else { return check(false, "A long block of code is one") }
+        guard case .code(let code, "swift")? = ChatMarkdown.segments(answer(20_000) + "\n```").first?.first?.kind else { return check(false, "A long block of code is one") }
         check(code == lines.joined(separator: "\n"), "Of 20,000 lines of code none is lost")
         // By the square it was sixty times as long. A slower core in the middle can make three times of eight.
         check(long < short * 24, "Eight times the lines take about eight times as long to read: \(short) ms and \(long) ms")
@@ -339,12 +339,8 @@ extension Tests {
     static func chatConversationProse() {
         let segments = ChatMarkdown.segments("# Title\n\nA paragraph.\n\n- one\n- two\n\n```\ncode\n```\n\n1. first\n\n---\n\n> quoted")
         let kinds = segments.map { segment -> String in
-            switch segment {
-            case .prose(let blocks): "prose \(blocks.count)"
-            case .code: "code"
-            case .table: "table"
-            case .rule: "rule"
-            }
+            guard case .alone(let block) = segment else { return if case .prose(let blocks) = segment { "prose \(blocks.count)" } else { "" } }
+            return switch block.kind { case .code: "code"; case .table: "table"; case .rule: "rule"; default: "" }
         }
         check(kinds == ["prose 4", "code", "prose 1", "rule", "prose 1"], "Running text is one part between code, tables and rules")
         if case .prose(let blocks) = segments[0] {

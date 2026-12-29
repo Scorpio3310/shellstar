@@ -71,7 +71,7 @@ extension Tests {
     @MainActor private static func chatTableWords() {
         check(ChatMarkdown.blocks("| a | b |\n|---|---|\n| `x \\| y` | z |") == [.table(["a", "b"], [["`x | y`", "z"]])], "A bar with a backslash is a cell's own")
         let (view, _, size) = table(findings), string = ChatTable.string(findings.header, findings.rows)
-        check(view.string == string && ChatMarkdown.Segment.table(findings.header, findings.rows).searchable == string, "Find looks through what the table shows")
+        check(view.string == string && ChatMarkdown.Segment.alone(.table(findings.header, findings.rows)).searchable == string, "Find looks through what the table shows")
         check(size.width == 680 || size.width > 660 && size.width < 680, "A long table is as wide as the column: \(size.width)")
         // A query over all of a message, words and tables.
         let text = "Prices first.\n\n" + MadeTables.markdown(MadeTables.findings) + "\n\nThen the prices again."
@@ -133,7 +133,7 @@ extension Tests {
         let (view, scroll) = { ($0.text, $0) }(ChatTableScroll())
         var tops: [CGFloat] = [], moved = 0, before = 0, most = 0, words = 0
         for end in ends {
-            guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
+            guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(String(whole[..<end])).last?.kind else { continue }
             view.show(ChatTableText.Content(header: header, rows: rows, live: true))
             _ = scroll.fit(680)
             words += 1
@@ -202,7 +202,7 @@ extension Tests {
     // MARK: Too wide
 
     @MainActor private static func chatTableWide() {
-        guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(MadeTables.codes).first(where: { if case .table = $0 { true } else { false } }) else { return check(false, "A wide table is a table") }
+        guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(MadeTables.codes).map(\.kind).first(where: { if case .table = $0 { true } else { false } }) else { return check(false, "A wide table is a table") }
         for room in [366, 680] as [CGFloat] {
             let (view, scroll, size) = table(ChatTableText.Content(header: header, rows: rows), room: room)
             scroll.frame = NSRect(origin: .zero, size: size)
@@ -350,7 +350,7 @@ extension Tests {
         let whole = MadeTables.markdown((["A", "`B`"], [["one \\| two", "**three**"], ["`four", "5"]])), (view, scroll) = { ($0.text, $0) }(ChatTableScroll())
         var steps = 0
         for end in whole.indices {
-            guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
+            guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(String(whole[..<end])).last?.kind else { continue }
             view.show(ChatTableText.Content(header: header, rows: rows, live: true))
             let size = scroll.fit(366)
             if view.string == ChatTable.string(header, rows), size.height > 20, size.width <= 366 { steps += 1 } else { check(false, "At \(whole[..<end].suffix(12)): \(view.string)") }

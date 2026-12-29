@@ -87,7 +87,7 @@ private struct AgentPage: View {
             column
         }
         .background(ChatColumn.page)
-        .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
+        .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
         .onChange(of: said, initial: true) { _, said in if let said { work.show(said, times: chatted.meter.clock) } }
         .task(id: Reading(said: said != nil, state: agent.state, record: agent.record, session: chatted.session)) {
             guard said == nil else { return }
@@ -141,7 +141,7 @@ private struct AgentPage: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let prompt = AgentWork.prompt(agent, in: chatted) { AgentTask(prompt: prompt, conversation: own).padding(.bottom, blocks.isEmpty ? 0 : 10) }
-                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: blocks, type: .beside(terminal: state.terminals.fontSize))) { row in
+                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: blocks, type: .beside(terminal: state.terminals.fontSize, reading: state.reading))) { row in
                     ChatBlockView(state: state, chat: chat, conversation: own, block: row.entry.block, live: agent.live, going: row.entry.id == next)
                         .padding(.top, row.entry.above)
                         .layoutValue(key: ChatRowPlace.self, value: ChatRowPlace(id: row.entry.id, place: row.place))
@@ -202,7 +202,7 @@ private struct AgentTask: View {
             if open {
                 VStack(alignment: .leading, spacing: 0) {
                     ChatWellHeader { Text("Task") } trailing: { ChatCopyButton(text: prompt, label: "Copy Task") }
-                    ChatMarkdownView(text: prompt, compact: true, size: type.step).padding(.horizontal, 12).padding(.vertical, 10)
+                    ChatMarkdownView(text: prompt, size: type.step).padding(.horizontal, 12).padding(.vertical, 10)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .chatInset()

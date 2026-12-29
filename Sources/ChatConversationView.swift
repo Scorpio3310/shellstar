@@ -112,7 +112,7 @@ struct ChatConversationView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if blocks.isEmpty, !conversation.loaded { reading }
                 // Each block has its own room over it (see `ChatRhythm`). Not a `LazyVStack`: see ChatRows.swift.
-                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize))) { row in
+                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize, reading: state.reading))) { row in
                     let entry = row.entry
                     VStack(alignment: .leading, spacing: 14) {
                         block(entry, folds: folds, newest: newest, next: next, found: found, changed: changed)
@@ -236,7 +236,7 @@ struct ChatConversationView: View {
         .coordinateSpace(.named(AsterPlace.chat))
         .modifier(AsterRoom(state: state))
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
-        .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
+        .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
     }
 
     /// A row's block. `newest`: the turn of the newest reply, `next` the block that the next steps go into, `found` the turn
@@ -1127,7 +1127,7 @@ struct ChatReportView: View {
     var body: some View {
         Group {
             if Self.markdown(text) {
-                ChatMarkdownView(text: text, compact: true, size: type.step)
+                ChatMarkdownView(text: text, size: type.step)
             } else {
                 Text(text).font(type.codeFont).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1164,107 +1164,11 @@ struct ChatCompactionView: View {
 
 // MARK: The model's words
 
-/// Markdown as the model writes it: paragraphs, headings, lists, quotes and code blocks, with bold, italics, links and
-/// inline code in a paragraph. What is not Markdown shows as it was written.
-enum ChatMarkdown {
-    enum Block: Equatable {
-        case paragraph(String)
-        case heading(Int, String)
-        case bullet(String, depth: Int)
-        case numbered(String, String)
-        case quote(String)
-        case code(String)
-        case rule
-        /// A table: its header's cells, and each row's.
-        case table([String], [[String]], [NSTextAlignment] = [])
-
-        var heads: Bool { if case .heading = self { true } else { false } }
-    }
-
-    static func blocks(_ text: String) -> [Block] {
-        var blocks: [Block] = [], paragraph: [String] = [], code: [String]?, fence = "", table: [String] = []
-        func flush() {
-            if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: "\n"))) }
-            paragraph = []
-        }
-        // Lines that start with a bar are a table when the second is the line under its header; else they are words.
-        func cells(_ line: String) -> [String] {
-            // "\\|" is a bar in a cell's words and parts no cells.
-            var inner = Substring(line.replacingOccurrences(of: "\\|", with: "\u{1}"))
-            if inner.hasPrefix("|") { inner = inner.dropFirst() }
-            if inner.hasSuffix("|") { inner = inner.dropLast() }
-            return inner.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\u{1}", with: "|") }
-        }
-        func side(_ cell: String) -> NSTextAlignment { cell.count < 2 || !cell.hasSuffix(":") ? .natural : cell.hasPrefix(":") ? .center : .right }
-        func closeTable() {
-            defer { table = [] }
-            guard !table.isEmpty else { return }
-            if table.count >= 2, table[1].allSatisfy({ "|-: ".contains($0) }), table[1].contains("-") {
-                let sides = cells(table[1]).map(side)
-                blocks.append(.table(cells(table[0]).map(ChatTable.broken), table.dropFirst(2).map { cells($0).map(ChatTable.broken) }, sides.allSatisfy { $0 == .natural } ? [] : sides))
-            } else {
-                paragraph.append(contentsOf: table); flush()
-            }
-        }
-        for raw in text.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if code == nil, line.hasPrefix("|") {
-                flush(); table.append(line); continue
-            }
-            closeTable()
-            // Each line is added where the others are: a copy of them all for each took a long block's time by its length's square.
-            if code != nil {
-                if line.hasPrefix(fence) && line.drop(while: { $0 == fence.first }).isEmpty {
-                    blocks.append(.code(code?.joined(separator: "\n") ?? "")); code = nil
-                } else {
-                    code?.append(raw)
-                }
-                continue
-            }
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                flush(); code = []; fence = String(line.prefix(3)); continue
-            }
-            if line.isEmpty { flush(); continue }
-            if line == "---" || line == "***" || line == "___" { flush(); blocks.append(.rule); continue }
-            if let hashes = line.firstIndex(where: { $0 != "#" }), line.hasPrefix("#"), line[hashes] == " " {
-                let level = line.distance(from: line.startIndex, to: hashes)
-                if level <= 6 { flush(); blocks.append(.heading(level, String(line[hashes...]).trimmingCharacters(in: .whitespaces))); continue }
-            }
-            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
-                let depth = (raw.prefix(while: { $0 == " " }).count) / 2
-                flush(); blocks.append(.bullet(String(line.dropFirst(2)), depth: min(depth, 3))); continue
-            }
-            if let dot = line.firstIndex(where: { !$0.isNumber }), dot > line.startIndex, line[dot...].hasPrefix(". ") || line[dot...].hasPrefix(") ") {
-                flush(); blocks.append(.numbered(String(line[..<dot]), String(line[line.index(dot, offsetBy: 2)...]))); continue
-            }
-            if line.hasPrefix(">") {
-                flush(); blocks.append(.quote(String(line.dropFirst()).trimmingCharacters(in: .whitespaces))); continue
-            }
-            paragraph.append(line)
-        }
-        closeTable()
-        if let open = code { blocks.append(.code(open.joined(separator: "\n"))) }
-        flush()
-        return blocks
-    }
-
-    /// A paragraph's text with its inline Markdown, inline code on a ground of its own.
-    static func inline(_ text: String, size: CGFloat = NSFont.systemFontSize) -> AttributedString {
-        var styled = parsed(text)
-        for run in styled.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            styled[run.range].font = .system(size: size * 0.92, design: .monospaced)
-            styled[run.range].backgroundColor = ChatColumn.well
-        }
-        return styled
-    }
-}
-
+/// The model's words, or others in its Markdown, in the style of Settings › Chats › Reading.
 struct ChatMarkdownView: View {
     let text: String
     var streaming = false
     var secondary = false
-    /// Headings a step smaller, as in a report inside the column.
-    var compact = false
     /// The text's size: the words' when it is nil, or the steps' in thinking and reports.
     var size: CGFloat? = nil
     /// The whole conversation, for the text's Copy Conversation.
@@ -1272,6 +1176,7 @@ struct ChatMarkdownView: View {
     @Environment(\.chatFindMark) private var mark
     @Environment(\.chatLinks) private var links
     @Environment(\.chatType) private var type
+    @Environment(\.chatPictured) private var pictured
 
     var body: some View {
         let segments = ChatMarkdown.segments(text), size = size ?? type.words
@@ -1279,34 +1184,60 @@ struct ChatMarkdownView: View {
         let firsts = segments.reduce(into: [0]) { counts, segment in
             counts.append(counts.last! + (mark.map { mark in segment.searchable.map { ChatFinding.ranges(of: mark.query, in: $0).count } ?? 0 } ?? 0))
         }
-        VStack(alignment: .leading, spacing: ChatProse.partSpacing) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                let last = index == segments.count - 1, room = index == 0 ? 0 : ChatProse.room(segments[index - 1], segment, size: size)
                 switch segment {
                 case .prose(let blocks):
+                    let edge = ChatProse.edge(size, type.reading)
                     ChatProseText(content: ChatProseText.Content(
-                        blocks: blocks, style: ChatProse.Style(size: size, secondary: secondary, compact: compact),
-                        caret: streaming && index == segments.count - 1, mark: mark, first: firsts[index],
+                        blocks: blocks, style: ChatProse.Style(size: size, secondary: secondary, reading: type.reading),
+                        caret: streaming && last, mark: mark, first: firsts[index],
                         // Words that still come link their files once they have come.
                         folder: streaming ? nil : links?.folder),
-                        markdown: text, conversation: conversation, links: links)
+                        markdown: text, conversation: conversation, links: links, pictured: pictured)
                         // The text view has the room for the grounds of code at a line's ends besides the column's width.
-                        .padding(.horizontal, -ChatProse.codeEdge)
-                        // A heading after code or a table stands apart from it too.
-                        .padding(.top, index > 0 && blocks.first?.heads == true ? 8 : 0)
-                case .code(let code):
-                    ChatCodeBlock(code: code, mark: mark, first: firsts[index], markdown: text)
-                case .table(let header, let rows, let sides):
-                    ChatTableView(content: ChatTableText.Content(
-                        header: header, rows: rows, sides: sides, size: size - 1, secondary: secondary, live: streaming && index == segments.count - 1,
-                        mark: mark, first: firsts[index], folder: streaming ? nil : links?.folder),
-                        markdown: text, conversation: conversation, links: links)
-                        .padding(.vertical, 2)
-                case .rule:
-                    Divider()
+                        .padding(.horizontal, -edge)
+                        .padding(.top, room)
+                case .alone(let block):
+                    // In an item or a quote it stands at the edge of their words.
+                    alone(block, first: firsts[index], size: size, live: streaming && last)
+                        .padding(.leading, ChatProse.indent(block.place, size: size))
+                        .background(alignment: .leading) { ChatQuoteBars(place: block.place, size: size) }
+                        .padding(.top, room)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(!pictured)
+    }
+
+    @ViewBuilder private func alone(_ block: ChatMarkdown.Block, first: Int, size: CGFloat, live: Bool) -> some View {
+        switch block.kind {
+        case .code(let code, let language):
+            ChatCodeBlock(code: code, language: language, mark: mark, first: first)
+        case .table(let header, let rows, let sides):
+            ChatTableView(content: ChatTableText.Content(
+                header: header, rows: rows, sides: sides, size: size - 1, secondary: secondary, live: live,
+                mark: mark, first: first, folder: streaming ? nil : links?.folder),
+                markdown: text, conversation: conversation, links: links)
+        default:
+            Divider()
+        }
+    }
+}
+
+/// The bars of the quotes that code or a table stands in. Running text draws its own (`ChatProseLayout`).
+private struct ChatQuoteBars: View {
+    let place: [ChatMarkdown.Level]
+    let size: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            ForEach(Array(ChatProse.bars(place, size: size).enumerated()), id: \.offset) { _, left in
+                Capsule().fill(ChatColumn.bar).frame(width: ChatProse.bar).padding(.leading, left)
+            }
+        }
     }
 }
 
@@ -1314,14 +1245,14 @@ struct ChatMarkdownView: View {
 /// sideways when they are long, on an inset.
 struct ChatCodeBlock: View {
     let code: String
+    /// The word after its fence, or nothing: then it is guessed.
+    var language = ""
     var mark: ChatFindMark? = nil
     var first = 0
-    /// The text the block is in, whose fence names the block's language.
-    var markdown = ""
     @Environment(\.chatType) private var type
 
     var body: some View {
-        let language = ChatSyntax.fenced(markdown)[code] ?? ChatSyntax.guess(code)
+        let language = language.isEmpty ? ChatSyntax.guess(code) : language
         VStack(alignment: .leading, spacing: 0) {
             ChatWellHeader {
                 Text(language.map(ChatCodeBlock.named) ?? "Code")

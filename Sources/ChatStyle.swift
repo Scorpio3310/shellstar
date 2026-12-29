@@ -86,6 +86,8 @@ extension View {
 struct ChatType: Equatable, Sendable {
     /// The size of what is said: the model's words, the person's bubbles, and the composer's field, which becomes one.
     var words: CGFloat = 14
+    /// The style of the model's words.
+    var reading = ChatReading.plain
     /// A step, a card's text, a message that waits.
     var step: CGFloat { max(10, words - 2) }
     var code: CGFloat { max(10, words - 2) }
@@ -93,13 +95,13 @@ struct ChatType: Equatable, Sendable {
     var meta: CGFloat { max(9, words - 3) }
 
     static let standard = ChatType()
-    /// A line of what is said is this many times its size.
+    /// A line in a table's cell is this many times its size. The model's words have their own (`ChatMeasure`).
     static let leading: CGFloat = 1.45
 
     /// The sizes that go with a terminal's text of `points`: the standard ones with the terminal's standard size, and a
     /// point more or less for each of the terminal's.
-    static func beside(terminal points: Int) -> ChatType {
-        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard))
+    static func beside(terminal points: Int, reading: ChatReading = .plain) -> ChatType {
+        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard), reading: reading)
     }
 }
 

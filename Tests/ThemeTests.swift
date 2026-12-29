@@ -138,6 +138,12 @@ extension Tests {
         let own = ChatTheme.own(inks)
         check(read(ThemeFile.whole(own, name: "A"))?.theme.inks == inks && read(ThemeFile.whole(own, name: "A"))?.values.base == .colour, "The four colours go into the file")
         check(own == .own(inks) && own != .standard && ChatTheme.own(own.values).look.heading === own.look.heading, "The same values are the same theme, whose text isn't laid out again")
+        for step in 0 ..< 200 {
+            var other = inks
+            other.code.light = UInt32(step)
+            _ = ChatTheme.own(other)
+            if ChatTheme.own(inks) !== own { check(false, "The one in use stays while the picker goes through others: \(step)"); break }
+        }
         check(own.values.with(.standard, where: inks) == ChatTheme.standard.values, "And one colour changed is one value changed")
     }
 

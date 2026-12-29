@@ -187,15 +187,16 @@ final class ChatTheme: Sendable, Equatable {
         // Asked for here and not in the lock.
         let base = ready(values.base == .own ? .colour : values.base)
         return made.withLock { made in
-            if let known = made[values] { return known }
-            // The picker goes through many.
-            if made.count >= 24 { made = [:] }
-            let new = ChatTheme(values, on: base)
-            made[values] = new
-            return new
+            if let known = made.now[values] { return known }
+            let theme = made.before[values] ?? ChatTheme(values, on: base)
+            // The picker goes through many. Those that are still asked for stay.
+            if made.now.count >= 24 { made = Made(before: made.now) }
+            made.now[values] = theme
+            return theme
         }
     }
-    private static let made = Mutex<[ChatThemeValues: ChatTheme]>([:])
+    private struct Made { var now: [ChatThemeValues: ChatTheme] = [:], before: [ChatThemeValues: ChatTheme] = [:] }
+    private static let made = Mutex(Made())
 
     private init(_ values: ChatThemeValues, on base: ChatTheme) {
         (reading, self.base, self.values) = (.own, base.base, values)

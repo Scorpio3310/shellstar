@@ -413,6 +413,8 @@ if !Listed.real {
     environment["SHELLSTAR_HARNESS_REGISTRY"] = "http://127.0.0.1:\(listener.port!.rawValue)"
 }
 environment["SHELLSTAR_CONFIG_DIR"] = config.path
+// Its settings folder is new each time, and the First Steps aren't what it shows. SHELLSTAR_FIRST_STEPS=1 has them.
+if (environment["SHELLSTAR_FIRST_STEPS"] ?? "").isEmpty { environment["SHELLSTAR_FIRST_STEPS"] = "0" }
 environment["SHELLSTAR_OMLX_SETTINGS"] = settings.path
 environment["SHELLSTAR_OLLAMA_URL"] = "http://127.0.0.1:\(ollamaListener.port!.rawValue)"
 // The list of releases is the stub's, so the app never asks GitHub. The app is signed for this Mac alone, and would

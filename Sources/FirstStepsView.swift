@@ -47,6 +47,7 @@ struct FirstStepsView: View {
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
         .sheet(isPresented: Binding(get: { state.screen == .models }, set: { if !$0, state.screen == .models { state.show(.projects) } })) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
+        .modifier(FirstQuestions(state: state))
         .modifier(InstallNote(state: state))
         .modifier(FirstModelNote(state: state))
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
@@ -144,6 +145,18 @@ struct FirstStepsView: View {
         }
         .controlSize(.large).lineLimit(1).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 18)
+    }
+}
+
+/// The questions that the window asks, which hang on `PickerView` and would be asked nowhere while the steps stand in its place: of an
+/// endpoint outside this Mac (Allow…, in the model's panel), and of the chats that go on behind a repeat.
+private struct FirstQuestions: ViewModifier {
+    let state: PickerState
+    func body(content: Content) -> some View {
+        content.modifier(OutsideConfirmation(state: state))
+            .modifier(CloseConfirmation(state: state)).modifier(MoveConfirmation(state: state)).modifier(BlockConfirmation(state: state))
+            .modifier(OlderConfirmation(state: state)).modifier(GatewayConfirmation(state: state))
+            .modifier(UnloadOthersConfirmation(state: state)).modifier(UpdateConfirmation(state: state))
     }
 }
 

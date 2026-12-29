@@ -20,6 +20,7 @@ extension Tests {
         try await firstStepsFlow(temp)
         try await firstStepsFollow(temp)
         try await firstStepsFolder(temp)
+        try await firstStepsUnread(temp)
         try await firstStepsOver(temp)
         try await firstStepsRepeat(temp)
         try await firstStepsWords(temp)
@@ -346,6 +347,54 @@ extension Tests {
         check(after.state.saved[one.path] == "Qwen4-35B-A3B-oQ6e-mtp" && after.state.firstStepsCard == .model, "The first folder has the model also when it is opened on another day, and the card stays")
     }
 
+    /// The network settings can't be read, and folders that are more than a new one.
+    @MainActor private static func firstStepsUnread(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("first-steps/unread")
+        NetworkBook.vault = NetworkVaultStandIn(.refused)
+        let mac = StepsMac(root.appendingPathComponent("settings")), state = mac.state
+        NetworkBook.vault = nil
+        await mac.begin()
+        await state.networks.ready()
+        await mac.rest()
+        check(state.networks.reading == .refused && state.network.newChat.blocked && state.firstStepsFlow.contains(.network)
+              && NetworkWords.untold(project: state.networks.reading, locked: state.networks.locked)?.hasPrefix("The Keychain can’t be read.") == true,
+              "Where the Keychain can't be read new chats are blocked, and the step says why: \(state.networks.reading) \(state.network.newChat.blocked)")
+        state.setFirstBlock(false)
+        await mac.rest()
+        check(!state.network.newChat.blocked, "What the person says there counts")
+
+        // One that is a project already keeps what it has, and one that can't be written in opens as any other.
+        let mine = root.appendingPathComponent("coffee-store"), shut = root.appendingPathComponent("shut")
+        for folder in [mine, shut] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shut.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.path) }
+        let known = StepsMac(root.appendingPathComponent("known"))
+        try known.store.setTool("claude")
+        known.state.beginFirstSteps()
+        known.state.reload()
+        known.state.choose(mine.path)
+        await known.answer()
+        known.state.pickHarness("pi")
+        await known.rest()
+        known.state.pickModel("Gemma-4-12B-oQ8e")
+        await known.answer()
+        known.state.repeatFirstSteps()
+        await known.answer()
+        while known.state.firstStep != .begin { known.state.nextFirstStep(); await known.rest() }
+        known.state.firstSteps.begins = .folder
+        known.state.firstSteps.ask = { $0.choose(mine.path) }
+        known.state.folderFromFirstSteps()
+        await known.answer()
+        check(known.state.firstStep == nil && known.state.path == mine.path && known.state.tool == "pi" && known.state.modelID == "Gemma-4-12B-oQ8e",
+              "A folder that is a project already keeps its harness and model: \(known.state.tool) \(known.state.modelID)")
+        while state.firstStep != .begin { state.nextFirstStep() }
+        state.firstSteps.begins = .folder
+        state.firstSteps.ask = { $0.choose(shut.path) }
+        state.folderFromFirstSteps()
+        await mac.answer()
+        check(state.firstStep == nil && state.path == shut.path, "One that can't be written in opens, as it does everywhere")
+    }
+
     // MARK: What opens over them
 
     @MainActor private static func firstStepsOver(_ temp: URL) async throws {
@@ -478,6 +527,21 @@ extension Tests {
         check(await soon { has("Your harness and model") && has("Step 1 of 5") && has("Claude Code") && has("Qwen4-35B-A3B-oQ6e-mtp") }, "The window has the first step in it: \(words())")
         check(!has("Open Folder") && !has("Search"), "and nothing else beside it")
         check(has("Qwen4-35B-A3B-oQ6e-mtp, In memory, answers at once, 29 GB, 512K") && has("Memory for models"), "VoiceOver has a row as one element, with all it says")
+        // The window's own question, which hangs on the page that isn't there now.
+        let asks = ScreenGuard.noting {
+            state.outsideRequest = OutsideRequest(what: .goesOn(""), host: "studio.lan")
+            for _ in 0 ..< 40 where state.outsideRequest != nil { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.025)) }
+            state.outsideRequest = nil
+            for _ in 0 ..< 10 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        }
+        check(asks.contains { $0.hasPrefix("NSAlert") }, "A question of the window is asked over the steps too: \(asks)")
+        // And whatever the window comes to ask later.
+        func questions(_ file: String) throws -> Set<String> {
+            let text = try String(contentsOfFile: "Sources/" + file, encoding: .utf8)
+            return Set(text.matches(of: /\.modifier\((\w+Confirmation)\(/).map { String($0.1) })
+        }
+        let there = try questions("PickerView.swift"), here = try questions("FirstStepsView.swift")
+        check(there.count > 5 && there.isSubset(of: here), "Every question that hangs on PickerView hangs on the steps as well: \(there.subtracting(here).sorted())")
         check(press("Codex") || press("Codex, 0.153.0"), "A row is pressed")
         check(await soon { state.tool == "codex" }, "and chosen")
         check(press("Continue") && state.firstStep == .place, "Continue goes on")

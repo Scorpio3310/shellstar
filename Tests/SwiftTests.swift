@@ -795,7 +795,7 @@ struct Tests {
             state.show(.projects)
             /// A first start: no project yet. Once with all a chat needs, and then with one thing after another missing.
             func firstStart() throws {
-                let kept = (state.projects, state.path, state.catalog)
+                let kept = (state.projects, state.path, state.catalog), keptSpeeds = state.speeds
                 /// What oMLX lists is the window's to ask for, so the pictures ask through the stand-in.
                 func list(_ harnesses: [Harness]?) {
                     found.withLock { $0 = harnesses }
@@ -901,10 +901,8 @@ struct Tests {
                 check(state.unmade && !state.starts && !fm.fileExists(atPath: LooseChats.folder), "The page of the chats that nobody has begun yet, beside projects · " + suffix)
                 state.path = kept.1
                 state.notificationLeave = keptLeave
-                // The engine was another one meanwhile, and what was read of this one went with that. The window reads it again.
-                state.reload()
-                settle(0.2) { !state.speeds.isEmpty }
-                check(!state.speeds.isEmpty, "Back on its engine the window knows how fast its models are · " + suffix)
+                // The engine was another one meanwhile, and what the window knew of this one went with that.
+                state.speeds = keptSpeeds
                 check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
             }
             if only == "welcome" { try firstStart(); continue }

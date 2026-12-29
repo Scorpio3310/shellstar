@@ -69,7 +69,7 @@ A project is a folder you work in. Choose it in the sidebar, press its **+**, or
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/page-dark.png">
-  <img src="images/page-light.png" alt="A project's page: New chat in coffee-store, and the field with a task in it, Claude Code, Gemma-4-12B-oQ8e on oMLX, Ask First and Send; under it main with 2 changes, Model loaded, npm test passed and Project Settings…, then the chats: one asks Run npm test -- cart?, one is at work in the worktree move-cart-signals, and two are done, each with the last thing said" width="840">
+  <img src="images/page-light.png" alt="A project's page: New chat in coffee-store, and the field with a task in it, Claude Code, Gemma-4-12B-oQ8e with a green dot, the effort High, Ask First and Send; under it the tray, Files anywhere, Internet allowed, No instructions, npm test passed, No launch options and, at its end, main with 2 changes, then the chats: one asks Run npm test -- cart?, one is at work in the worktree move-cart-signals, and two are done, each with the last thing said" width="840">
 </picture></p>
 
 - **The field** is the composer of [the Chat view](#the-chat-view). It takes files, pictures, `@` for the project's files and `/` for commands, and it keeps what you wrote while you look at another project or quit.
@@ -486,7 +486,7 @@ oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custo
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/engine-dark.png">
-  <img src="images/engine-light.png" alt="The model's panel, open from its button in the field of a project's page: a search field, the model in memory with Unload and how much of the limit it takes, then the other models of oMLX with their context, what they can do and their size, then Ollama and Custom Endpoint, and at the foot Manage Models…, Engine Settings… and Compare…" width="840">
+  <img src="images/engine-light.png" alt="The model's panel, open from its button in the field of a project's page: a search field, the two models in memory, one of oMLX and one of Ollama, each with Unload, and how much of oMLX's limit is taken, then the other models of oMLX with their context, what they can do and their size, then Ollama and Custom Endpoint, and at the foot Manage Models…, Engine Settings… and Compare…" width="840">
 </picture></p>
 
 The Terminal menu runs each folder on the same engine as the window. An engine that cannot run yet says so by its name, there and in **Settings › Engine › Default Engine**: **Ollama (Not Installed)** while Ollama is neither installed nor answering, **Custom Endpoint (No Address)** until **Settings › Engine › Address** has one.
@@ -520,7 +520,7 @@ Claude Code is what a folder starts until you choose otherwise. The panel that o
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">
-  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: Worked for 13 s, 5 steps, open to what it wrote and did, Read 2 files, then Edited a file, ran a command, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
+  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: Worked for 12 s, 5 steps, open to what it wrote and did, Read 2 files, then Edited a file, ran a command, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
 </picture></p>
 
 - On oMLX, oMLX configures the harnesses it has an integration for (Claude Code to Copilot CLI) and starts them. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. Qwen Code, Oh My Pi and Goose are not among oMLX's, so the app sets them up itself on oMLX too, with oMLX's address, key and models. On Ollama and on a custom endpoint the app sets every harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).
@@ -626,7 +626,7 @@ Under the field of a project's page stand the current branch and the number of u
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/place-dark.png">
-  <img src="images/place-light.png" alt="The branch's menu under the field of a project's page: This chat works in This folder, on main with 2 changes not committed, or in A new worktree, a copy with its own branch, so chats don't collide; under Worktrees of coffee-store is move-cart-signals with the chat at work in it" width="840">
+  <img src="images/place-light.png" alt="The branch's menu, at the end of the tray under the field of a project's page: This chat works in This folder, on main with 2 changes not committed, or in A new worktree, a copy with its own branch, so chats don't collide; under Worktrees of coffee-store is move-cart-signals with the chat at work in it" width="840">
 </picture></p>
 
 - **A worktree that is there** can be chosen in the same menu: the chat works in it, with the harness and the model the page shows. New Chat from a chat in a worktree has that worktree chosen.

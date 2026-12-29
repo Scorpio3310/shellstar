@@ -16,6 +16,7 @@ extension Tests {
         readingLinks()
         readingHeights()
         readingGrounds()
+        try await readingStream()
         readingPage()
         try readingCopies()
         readingOwn()
@@ -490,6 +491,49 @@ extension Tests {
     }
 
     // MARK: The page
+
+    /// A reply that came word by word looks as one that was there at once. What is drawn below a line's letters, the line under a link and the
+    /// ground of code, must not go as the text under it does: half a fence is words first, and then a block of its own.
+    @MainActor private static func readingStream() async throws {
+        let text = "First a line.\n\nSee [the docs](https://example.com/docs) and `code`:\n\n```swift\nlet total = 1\n```\n"
+        func page(_ text: String, _ reading: ChatReading) -> AnyView {
+            AnyView(ChatMarkdownView(text: text, streaming: true).environment(\.chatType, ChatType(reading: reading)).frame(width: 400, height: 220, alignment: .topLeading).background(Color.white))
+        }
+        /// What stands in the view's layers now, drawn by nobody anew.
+        func stands(_ host: NSView) -> [UInt8] {
+            let wide = 800, high = 440
+            var bytes = [UInt8](repeating: 0, count: wide * high * 4)
+            guard let layer = host.layer, let context = CGContext(data: &bytes, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+            context.scaleBy(x: 2, y: 2)
+            layer.render(in: context)
+            return bytes
+        }
+        for reading in [ChatReading.ink, .plain, .marker] {
+            func window(_ first: String) -> (NSWindow, NSHostingView<AnyView>) {
+                let host = NSHostingView(rootView: page(first, reading))
+                host.frame = NSRect(x: 0, y: 0, width: 400, height: 220)
+                host.appearance = NSAppearance(named: .aqua)
+                host.wantsLayer = true
+                let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                return (window, host)
+            }
+            func rest(_ window: NSWindow, _ host: NSView) async throws {
+                for _ in 0 ..< 3 { host.layoutSubtreeIfNeeded(); window.displayIfNeeded(); CATransaction.flush(); try await Task.sleep(for: .milliseconds(6)) }
+            }
+            let (streamed, one) = window("First"), (whole, other) = window(text)
+            defer { for window in [streamed, whole] { window.contentView = nil; window.close() } }
+            try await rest(streamed, one)
+            for end in stride(from: 8, to: text.count, by: 3) { one.rootView = page(String(text.prefix(end)), reading); try await rest(streamed, one) }
+            one.rootView = page(text, reading)
+            for _ in 0 ..< 10 { try await rest(streamed, one); try await rest(whole, other) }
+            let came = stands(one), once = stands(other), ink = once.enumerated().filter { $0.offset % 4 != 3 && $0.element < 200 }.count
+            let off = zip(came, once).filter { abs(Int($0) - Int($1)) > 40 }.count
+            check(ink > 500 && came.count == once.count && off == 0, "A reply that streamed stands there as one that came at once, \(reading.name): \(off) of \(ink) differ")
+        }
+    }
 
     /// In a chat in Paper what stands on the page is warm, and the same views anywhere else are as usual.
     @MainActor private static func readingPage() {

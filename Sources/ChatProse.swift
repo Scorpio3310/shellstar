@@ -652,6 +652,12 @@ class ChatProseTextView: NSTextView {
     }
     override func scrollToVisible(_ rect: NSRect) -> Bool { sizing ? false : super.scrollToVisible(rect) }
 
+    /// A line draws a little over and under its letters: the line under a link, the ground of code. When the text under it changes, as while
+    /// a reply comes, only that text's own place is asked to be drawn again, and what reached into it from the line before would be gone.
+    private func reach(_ rect: NSRect) -> NSRect { rect.isEmpty ? rect : rect.insetBy(dx: 0, dy: -ChatProse.foot(content?.style.size ?? ChatMeasure.size) - 2) }
+    override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) { super.setNeedsDisplay(reach(rect), avoidAdditionalLayout: flag) }
+    override func setNeedsDisplay(_ rect: NSRect) { super.setNeedsDisplay(reach(rect)) }
+
     /// Beside another view SwiftUI may ask how tall the text would be at widths it doesn't get in the end.
     override func viewWillDraw() {
         if let container = textContainer, container.widthTracksTextView, abs(container.size.width - bounds.width) > 0.5 { container.size.width = bounds.width }

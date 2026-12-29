@@ -635,7 +635,7 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(asking ? ChatColumn.askingGround : ChatColumn.well.opacity(0.5), in: shape)
-        .overlay(shape.strokeBorder(asking ? ChatColumn.asking.opacity(0.5) : ChatColumn.line))
+        .overlay(shape.strokeBorder(asking ? AnyShapeStyle(ChatColumn.asking.opacity(0.5)) : AnyShapeStyle(ChatColumn.line)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
@@ -719,7 +719,7 @@ private struct ChatCardInset: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: ChatAskingCard<EmptyView, EmptyView, EmptyView>.inset, style: .continuous)
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(lined ? ChatColumn.card : ChatColumn.well, in: shape)
+            .background(lined ? AnyShapeStyle(ChatColumn.card) : AnyShapeStyle(ChatColumn.well), in: shape)
             .overlay { if lined { shape.strokeBorder(ChatColumn.line) } }
     }
 }
@@ -1457,6 +1457,8 @@ struct ChatChangesCard: View {
                 Color.clear.sheet(item: Binding(get: { undo.asking.flatMap { $0.id == turn ? $0 : nil } }, set: { if $0 == nil { undo.asking = nil } })) { ask in
                     ChatUndoSheet(ask: ask, project: URL(fileURLWithPath: conversation.folder).lastPathComponent, harness: Harness.named(conversation.harness).name,
                                   working: undo.working == turn, slow: undo.slow) { only in Task { await undo.confirm(only) } } close: { undo.asking = nil }
+                        // A sheet of the window's own, not of the page.
+                        .transformEnvironment(\.chatType) { $0.reading = .plain }
                 }
             }
     }

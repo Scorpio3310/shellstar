@@ -56,6 +56,8 @@ final class AsterGroundView: NSView {
     /// The patches of the outlines, each made once.
     private(set) var made: [AsterCells: CGImage] = [:]
     private var colour: [Double] = [], cell: CGFloat = 0
+    /// The colour of the page under the words.
+    var page = ChatColumn.page.usual { didSet { if page != oldValue { lay() } } }
     /// As large as Aster's own view, on which it lies.
     var size = AsterSize.small {
         didSet {
@@ -128,8 +130,8 @@ final class AsterGroundView: NSView {
 
     /// The page's colour, how much of it, and how large the figures' cells are, as they are now.
     private func dress(_ cell: CGFloat) {
-        var page = NSColor.textBackgroundColor
-        effectiveAppearance.performAsCurrentDrawingAppearance { page = NSColor.textBackgroundColor.usingColorSpace(.sRGB) ?? page }
+        var page = self.page
+        effectiveAppearance.performAsCurrentDrawingAppearance { page = self.page.usingColorSpace(.sRGB) ?? page }
         let now: [Double] = [page.redComponent, page.greenComponent, page.blueComponent].map { Double($0) } + [AsterView.Wishes.now.strong ? 1 : 0]
         if now != colour || cell != self.cell { (colour, self.cell, made) = (now, cell, [:]) }
     }
@@ -188,8 +190,11 @@ final class AsterGroundView: NSView {
 struct AsterGroundFigure: NSViewRepresentable {
     let ground: AsterGround
     var size = AsterSize.small
+    /// The colour of the chat's page.
+    var page = ChatColumn.page.usual
     func makeNSView(context: Context) -> AsterGroundView { AsterGroundView() }
     func updateNSView(_ view: AsterGroundView, context: Context) {
+        view.page = page
         view.size = size
         view.join(ground)
     }

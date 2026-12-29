@@ -62,6 +62,21 @@ extension Tests {
             check(state.reading == reading && store.reading == reading && chosen() == all.map { $0 == reading } && preview()?.content?.style.reading == reading, "\(reading.name) is kept, and the preview has it at once: \(chosen())")
         }
 
+        // What it shows is as wide as the window, at its own size and at its narrowest, with the colours of Your Own too.
+        for size in [LauncherLayout.settingsNow, LauncherLayout.settingsMinimum] {
+            window.setContentSize(size)
+            for reading in [ChatReading.own, .colour] {
+                state.setReading(reading)
+                await state.settled()
+                try await settle(window)
+                let split = (window.contentView?.descendants ?? []).compactMap { $0 as? NSSplitView }.first, whole = split.map { $0.convert($0.bounds, to: nil) } ?? .zero
+                let parts = split?.arrangedSubviews.map { $0.convert($0.bounds, to: nil) } ?? []
+                check(whole.minX >= -1 && whole.maxX <= size.width + 1 && parts.count == 2 && parts.allSatisfy { $0.minX >= -1 && $0.maxX <= size.width + 1 }, "\(reading.name): the page keeps to a window \(Int(size.width)) wide: \(whole) \(parts)")
+            }
+        }
+        window.setContentSize(LauncherLayout.settingsNow)
+        try await settle(window)
+
         // One height, whatever the style, and nothing cut off: at the narrowest, the usual and a wide window.
         for width in [LauncherLayout.settingsMinimum.width, LauncherLayout.settings.width, 1_200] {
             let room = width - LauncherLayout.settingsSidebar - 70

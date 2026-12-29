@@ -685,7 +685,7 @@ struct ChatStopButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "stop.fill").font(.system(size: 10, weight: .bold))
-                .foregroundStyle(quiet ? Color.primary : ChatColumn.page)
+                .foregroundStyle(quiet ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatColumn.page))
                 .frame(width: 26, height: 26)
                 .background(quiet ? ChatColumn.well : Color.primary.opacity(over ? 0.8 : 1), in: Circle())
                 .overlay { if quiet { Circle().strokeBorder(over ? ChatInk.secondary : ChatColumn.edge) } }

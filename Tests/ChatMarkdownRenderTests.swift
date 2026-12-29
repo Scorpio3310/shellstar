@@ -176,7 +176,7 @@ extension Tests {
         If you like I can mend the orders from before too. The page is http://localhost:5173/cart.
         """
 
-    @MainActor private static func stylesPicture(_ view: some View, _ name: String, _ dark: Bool, ground: Color = ChatColumn.page) throws {
+    @MainActor private static func stylesPicture(_ view: some View, _ name: String, _ dark: Bool, ground: Color = Color(nsColor: ChatColumn.page.usual)) throws {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let host = NSHostingView(rootView: view.fixedSize().background(ground).environment(\.appearsActive, true).environment(\.colorScheme, dark ? .dark : .light))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 2_400, height: 3_000), styleMask: .borderless, backing: .buffered, defer: false)
@@ -206,8 +206,9 @@ private struct StylePage: View {
     var points = TerminalFont.standard
 
     var body: some View {
-        ChatMarkdownView(text: text).environment(\.chatType, .beside(terminal: points, reading: reading))
+        ChatMarkdownView(text: text)
             .frame(width: width, alignment: .leading).padding(.horizontal, ChatColumn.margin).padding(.vertical, 28)
+            .background(ChatColumn.page).environment(\.chatType, .beside(terminal: points, reading: reading))
     }
 }
 
@@ -221,6 +222,6 @@ private struct StyleQuiet: View {
             ChatThoughtText(thinking: ChatThinking(text: words, streaming: false))
             ChatReportView(text: "## Report\n\n" + words)
         }
-        .environment(\.chatType, ChatType(reading: reading)).frame(width: 460, alignment: .leading).padding(24)
+        .frame(width: 460, alignment: .leading).padding(24).background(ChatColumn.page).environment(\.chatType, ChatType(reading: reading))
     }
 }

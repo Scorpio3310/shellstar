@@ -15,6 +15,8 @@ enum ChatReading: String, CaseIterable, Sendable {
     case marker
     /// No colour: weight, a rule under headings, and a frame around code. Running text steps back a little.
     case ink
+    /// A warm page with brown inks, and headings with serifs. The page is `ChatPaper`'s.
+    case paper
     /// As Colour, in the person's own colours.
     case own
 
@@ -26,6 +28,7 @@ enum ChatReading: String, CaseIterable, Sendable {
         case .colour: .colour
         case .marker: .marker
         case .ink: .ink
+        case .paper: .paper
         case .own: .own(.standard)
         }
     }
@@ -81,6 +84,8 @@ struct ChatLook: Sendable {
     var headed: NSFont.Weight
     /// They are as wide as Plain's, whose letters they aren't, so that a long one breaks in both at the same word.
     var fitted = false
+    /// In the Mac's own letters with serifs.
+    var serif = false
     /// What is said, a heading, and the marks of lists.
     var words: NSColor, heading: NSColor, mark: NSColor
     var line: Line
@@ -89,6 +94,14 @@ struct ChatLook: Sendable {
     var cells = Cells()
     /// The line around a block of code, where it isn't the usual one.
     var frame: NSColor? = nil
+    /// Words that stand back, as in a quote.
+    var back = ChatInk.secondaryColor
+
+    /// The letters of a heading of this size.
+    func letters(_ size: CGFloat) -> NSFont {
+        let font = NSFont.systemFont(ofSize: size, weight: headed)
+        return serif ? font.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? font : font
+    }
 
     /// Its headings have a bar.
     var barred: Bool { if case .bar = sign { true } else { false } }
@@ -103,8 +116,9 @@ struct ChatLook: Sendable {
         var words: NSColor = .labelColor, head: NSColor = ChatInk.secondaryColor
         var line = Line.standard
         var under: NSColor? = nil
-        /// Words that stand back are as in Plain, in one ink.
-        var quiet: Cells { Cells(line: line.quiet) }
+        var back = ChatInk.secondaryColor
+        /// The same for words that stand back, in one ink.
+        var quiet: Cells { Cells(words: back, head: back, line: line.quiet, back: back) }
     }
 
     /// What is set apart within a line.
@@ -116,6 +130,8 @@ struct ChatLook: Sendable {
         var title: NSColor?
         var marker: Ground? = nil
         var code: Code
+        /// The page's own colour, for the tick in a task's box.
+        var page = NSColor.textBackgroundColor
         var link = Link(ink: .linkColor, line: ChatLook.soft(.linkColor))
 
         /// In a table's cells in Plain, and wherever no style is.
@@ -230,4 +246,17 @@ struct ChatLook: Sendable {
                               sign: .rule(rule),
                               cells: Cells(words: back, head: whole, line: Line(title: whole, code: Code(size: 0.92, weight: .regular, ink: whole, ground: Ground(edge: 3, over: 0.5, radius: 4, frame: framed)), link: inkLine), under: rule),
                               frame: framed)
+
+    /// Paper's inks: brown on its light page and cream on its dark one, all over 5:1 there.
+    private static func brown(_ light: UInt32, _ dark: UInt32, _ contrast: (UInt32, UInt32)) -> NSColor {
+        ChatColumn.shade(ChatInks.shade(light), ChatInks.shade(dark), contrast: (ChatInks.shade(contrast.0), ChatInks.shade(contrast.1)))
+    }
+    static let paper = {
+        let words = brown(0x3B3128, 0xDCD1BF, (0x000000, 0xFFFFFF)), full = brown(0x1F1812, 0xF7ECDA, (0x000000, 0xFFFFFF)), quiet = brown(0x6A5C4B, 0xAA9D8A, (0x40372C, 0xD6CAB8))
+        let code = brown(0x7D3C14, 0xF0B585, (0x59280A, 0xFFD7B5)), blue = brown(0x1D5C8F, 0x8DBDE8, (0x0E3E66, 0xBADBF7)), link = Link(ink: blue, line: soft(blue))
+        return ChatLook(headings: plain.headings, headed: .semibold, fitted: true, serif: true, words: words, heading: full, mark: brown(0x8A5A2B, 0xD0A070, (0x593613, 0xEBCDAA)),
+                        line: Line(strong: .semibold, title: full, code: Code(size: 0.9, weight: .regular, ink: code, ground: Ground(edge: 4, over: 2, radius: 5, colour: ChatPaper.code)), page: ChatPaper.page, link: link),
+                        cells: Cells(words: words, head: quiet, line: Line(title: full, code: Code(size: 0.92, weight: .regular, ink: code, ground: Ground(edge: 3, over: 0.5, radius: 4, colour: ChatPaper.code)), page: ChatPaper.page, link: link), back: quiet),
+                        back: quiet)
+    }()
 }

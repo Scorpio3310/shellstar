@@ -813,7 +813,7 @@ extension Tests {
         }
         // AppKit makes no appearance of Increase Contrast by its name (it gives Aqua), so only the usual one is seen here:
         // the colours ask for the high-contrast names by `bestMatch`, as the system's own do.
-        check(abs(alpha(ChatColumn.line, .aqua) - 0.11) < 0.01 && abs(alpha(ChatColumn.line, .darkAqua) - 0.11) < 0.01
+        check(abs(alpha(Color(nsColor: ChatColumn.line.usual), .aqua) - 0.11) < 0.01 && abs(alpha(Color(nsColor: ChatColumn.line.usual), .darkAqua) - 0.11) < 0.01
               && alpha(ChatColumn.edge, .aqua) == 0 && alpha(ChatColumn.edge, .darkAqua) == 0,
               "Without Increase Contrast the lines look as they did, and a bubble has none")
     }

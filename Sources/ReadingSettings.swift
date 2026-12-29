@@ -36,6 +36,7 @@ extension ChatReading {
         case .colour: "Colour"
         case .marker: "Marker"
         case .ink: "Ink"
+        case .paper: "Paper"
         case .own: "Your Own"
         }
     }
@@ -46,6 +47,7 @@ extension ChatReading {
         case .colour: "Headings and code in colour, as in a terminal."
         case .marker: "One ink. Colour lies behind the words, as from a highlighter."
         case .ink: "No colour. Weight, lines and frames say it."
+        case .paper: "A warm page and brown inks, as in a book."
         case .own: "Your colours for headings, code, marks and links."
         }
     }
@@ -104,9 +106,12 @@ struct ReadingPreview: View {
             reply(reading)
         }
         .padding(.horizontal, 20).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: Self.tall, alignment: .topLeading)
+        // A chat's text asks for its column's width where it is given none: without a least width of its own the whole window would be wider than it is.
+        .frame(minWidth: 0, idealWidth: 420, maxWidth: .infinity, minHeight: Self.tall, alignment: .topLeading)
         .background(ChatColumn.page, in: shape)
         .overlay { shape.strokeBorder(ChatColumn.line) }
+        // The page is the style's too.
+        .environment(\.chatType, ChatType(words: Self.words, reading: reading, own: own))
         .accessibilityHidden(true)
     }
     private func reply(_ reading: ChatReading) -> some View {
@@ -137,6 +142,7 @@ struct ReadingTiles: View {
                         ReadingTile(look: style.look(own), chosen: style == chosen, keyed: keyed && style == chosen)
                             // Only Your Own shows the look whose colours are being chosen.
                             .environment(\.colorScheme, style == .own ? look ?? scheme : scheme)
+                            .environment(\.chatType, ChatType(reading: style))
                         Text(style.name).font(.system(size: 11.5, weight: style == chosen ? .semibold : .regular)).foregroundStyle(style == chosen ? .primary : .secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -210,7 +216,7 @@ private struct ReadingTile: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous), line = look.line
         VStack(alignment: .leading, spacing: 5) {
-            Text("Aa").font(Font(NSFont.systemFont(ofSize: 14, weight: look.headed))).foregroundStyle(Color(nsColor: look.heading)).frame(height: 16)
+            Text("Aa").font(Font(look.letters(look.serif ? 15 : 14))).foregroundStyle(Color(nsColor: look.heading)).frame(height: 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topLeading) { if case .bar(let bar) = look.sign { Capsule().fill(Color(nsColor: bar)).frame(width: 2.5, height: 12).offset(x: -5, y: 2) } }
                 .overlay(alignment: .bottom) { if case .rule(let rule) = look.sign { Rectangle().fill(Color(nsColor: rule)).frame(height: 1).offset(y: 1.5) } }
@@ -227,7 +233,7 @@ private struct ReadingTile: View {
         .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .topLeading)
         .background(ChatColumn.page, in: shape)
         .clipShape(shape)
-        .overlay { shape.strokeBorder(chosen ? Color.accentColor : ChatColumn.line, lineWidth: chosen ? 2.5 : 1) }
+        .overlay { shape.strokeBorder(chosen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ChatColumn.line), lineWidth: chosen ? 2.5 : 1) }
         .background { if keyed { shape.inset(by: -3).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
         .accessibilityHidden(true)
     }
@@ -291,43 +297,13 @@ struct ReadingInkRow: View {
     @FocusState private var keyed: Bool
 
     var body: some View {
-        let row = ChatInks.row.map { ($0.name, $0.pair[dark: dark]) }, other = !row.contains { $0.1 == ink }
         let reads = ChatInks.reads(ink, dark: dark)
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 7) {
-                Text(part.name).lineLimit(1).frame(width: 64, alignment: .leading)
+            ReadingInkLine {
                 HStack(spacing: 7) {
-                    ForEach(row, id: \.0) { name, colour in
-                        Button { InkPanel.shared.leave(); change(colour) } label: {
-                            Circle().fill(Color(nsColor: ChatInks.shade(colour))).overlay { Circle().strokeBorder(Color.primary.opacity(0.3), lineWidth: 0.5) }
-                                .frame(width: 19, height: 19).modifier(ReadingInkChosen(chosen: colour == ink, radius: 9.5)).contentShape(Circle().inset(by: -3))
-                        }
-                        .buttonStyle(.plain).focusable(false).help(name)
-                        .accessibilityLabel(colour == ink ? name + ", chosen" : name)
-                    }
-                    Button(action: open) {
-                        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        shape.fill(other ? AnyShapeStyle(Color(nsColor: ChatInks.shade(ink))) : AnyShapeStyle(Self.rainbow)).overlay { shape.strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.5) }
-                            .frame(width: 34, height: 19).modifier(ReadingInkChosen(chosen: other, radius: 6)).contentShape(shape.inset(by: -3))
-                    }
-                    .buttonStyle(.plain).focusable(false).help("Another colour, from the Mac's own picker")
-                    .accessibilityLabel("Other colour for " + part.name + (other ? ", chosen" : ""))
+                    Text(part.name).lineLimit(1).frame(width: 64, alignment: .leading)
+                    colours
                 }
-                .padding(.horizontal, 4).padding(.vertical, 4)
-                .background { if keyed { RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
-                .focusable(interactions: .edit)
-                .focused($keyed)
-                .focusEffectDisabled()
-                .onKeyPress(phases: [.down, .repeat]) { press in
-                    if press.key == .space { open(); return .handled }
-                    guard let next = ReadingTiles.chosen(by: press.key, from: ink, of: row.map(\.1)) else { return .ignored }
-                    InkPanel.shared.leave()
-                    if next != ink { change(next) }
-                    return .handled
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(part.name)
-                Spacer(minLength: 4)
                 Group {
                     if reads { Text("Easy to read").foregroundStyle(.secondary) } else {
                         Label("Hard to read", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(ChatInk.warning)
@@ -338,16 +314,74 @@ struct ReadingInkRow: View {
             }
             if !reads {
                 Button("Make It Readable") { InkPanel.shared.leave(); change(ChatInks.mended(ink, dark: dark)) }
-                    .controlSize(.small).help("Takes the nearest colour of the same hue that is easy to read").padding(.leading, 75).padding(.bottom, 5)
+                    .controlSize(.small).help("Takes the nearest colour of the same hue that is easy to read").padding(.leading, ReadingInkLine.indent).padding(.bottom, 5)
             }
         }
         .frame(minHeight: 27)
+    }
+
+    private var colours: some View {
+        let row = ChatInks.row.map { ($0.name, $0.pair[dark: dark]) }, other = !row.contains { $0.1 == ink }
+        return HStack(spacing: 7) {
+            ForEach(row, id: \.0) { name, colour in
+                Button { InkPanel.shared.leave(); change(colour) } label: {
+                    Circle().fill(Color(nsColor: ChatInks.shade(colour))).overlay { Circle().strokeBorder(Color.primary.opacity(0.3), lineWidth: 0.5) }
+                        .frame(width: 19, height: 19).modifier(ReadingInkChosen(chosen: colour == ink, radius: 9.5)).contentShape(Circle().inset(by: -3))
+                }
+                .buttonStyle(.plain).focusable(false).help(name)
+                .accessibilityLabel(colour == ink ? name + ", chosen" : name)
+            }
+            Button(action: open) {
+                let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                shape.fill(other ? AnyShapeStyle(Color(nsColor: ChatInks.shade(ink))) : AnyShapeStyle(Self.rainbow)).overlay { shape.strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.5) }
+                    .frame(width: 34, height: 19).modifier(ReadingInkChosen(chosen: other, radius: 6)).contentShape(shape.inset(by: -3))
+            }
+            .buttonStyle(.plain).focusable(false).help("Another colour, from the Mac's own picker")
+            .accessibilityLabel("Other colour for " + part.name + (other ? ", chosen" : ""))
+        }
+        .padding(4)
+        .background { if keyed { RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
+        .focusable(interactions: .edit)
+        .focused($keyed)
+        .focusEffectDisabled()
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            if press.key == .space { open(); return .handled }
+            guard let next = ReadingTiles.chosen(by: press.key, from: ink, of: row.map(\.1)) else { return .ignored }
+            InkPanel.shared.leave()
+            if next != ink { change(next) }
+            return .handled
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(part.name)
     }
 
     private func open() {
         InkPanel.shared.open(ink, title: part.name) { change($0) }
     }
     private static let rainbow = AngularGradient(colors: [0xE5484D, 0xF5A623, 0x5FD37A, 0x3AA0FF, 0xA78BFA, 0xE5484D].map { Color(nsColor: ChatInks.shade($0)) }, center: .center, angle: .degrees(-90))
+}
+
+/// The colours, and beside them at the right how the chosen one reads; under them where the window is too narrow for both.
+private struct ReadingInkLine: Layout {
+    private static let gap: CGFloat = 11
+    /// Where the first colour stands.
+    static let indent: CGFloat = 75
+
+    private func sizes(_ proposal: ProposedViewSize, _ parts: Subviews) -> (parts: [CGSize], beside: Bool, whole: CGSize) {
+        let sizes = parts.map { $0.sizeThatFits(.unspecified) }
+        guard sizes.count == 2 else { return (sizes, true, sizes.first ?? .zero) }
+        let both = sizes[0].width + Self.gap + sizes[1].width, beside = proposal.width.map { both <= $0 } ?? true
+        let least = beside ? both : max(sizes[0].width, Self.indent + sizes[1].width)
+        let width = proposal.width.map { $0.isFinite ? max($0, least) : least } ?? least
+        return (sizes, beside, CGSize(width: width, height: beside ? max(sizes[0].height, sizes[1].height) : sizes[0].height + sizes[1].height + 3))
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { sizes(proposal, subviews).whole }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (parts, beside, _) = sizes(ProposedViewSize(bounds.size), subviews)
+        guard parts.count == 2 else { return }
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: beside ? bounds.midY : bounds.minY + parts[0].height / 2), anchor: .leading, proposal: .unspecified)
+        subviews[1].place(at: beside ? CGPoint(x: bounds.maxX - parts[1].width, y: bounds.midY) : CGPoint(x: bounds.minX + Self.indent, y: bounds.maxY - parts[1].height / 2), anchor: .leading, proposal: .unspecified)
+    }
 }
 private struct ReadingInkChosen: ViewModifier {
     let chosen: Bool

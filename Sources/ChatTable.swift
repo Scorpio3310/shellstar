@@ -468,7 +468,7 @@ final class ChatTableTextView: ChatProseTextView {
     private func line(_ cells: [String], at row: Int, was: Row?, count: Int, _ content: ChatTableText.Content) -> Row {
         made += 1
         let blocks = was?.blocks ?? (0 ..< count).map { NSTextTableBlock(table: grid, startingRow: row, rowSpan: 1, startingColumn: $0, columnSpan: 1) }
-        let look = content.look, colour = row == 0 ? look.head : content.secondary ? ChatInk.secondaryColor : look.words
+        let look = content.look, colour = row == 0 ? look.head : look.words
         // All of the header is bold: what is so in it has no ground of its own.
         var set = look.line
         if row == 0 { (set.title, set.marker) = (nil, nil) }
@@ -574,10 +574,11 @@ final class ChatTableTextView: ChatProseTextView {
     override func draw(_ dirty: NSRect) {
         if tops.count > 1 {
             let whole = NSRect(x: 0, y: 0, width: bounds.width, height: tops[1])
-            NSColor(ChatColumn.inset).setFill()
+            let reading = table?.reading ?? .plain, line = ChatColumn.line.on(reading)
+            ChatColumn.inset.on(reading).setFill()
             whole.intersection(dirty).fill(using: .sourceOver)
             for (at, top) in tops.dropFirst().dropLast().enumerated() where top >= dirty.minY - 1 && top <= dirty.maxY + 1 {
-                if at == 0, let under = table?.look.under { under.setFill() } else { ChatColumn.lineColor.withAlphaComponent(ChatColumn.lineColor.alphaComponent * (at == 0 ? 1 : 0.7)).setFill() }
+                if at == 0, let under = table?.look.under { under.setFill() } else { line.withAlphaComponent(line.alphaComponent * (at == 0 ? 1 : 0.7)).setFill() }
                 NSRect(x: 0, y: top - (at == 0 ? 1 : 0), width: bounds.width, height: 1).fill(using: .sourceOver)
             }
         }

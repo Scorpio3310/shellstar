@@ -16,6 +16,7 @@ extension Tests {
         readingLinks()
         readingHeights()
         readingGrounds()
+        readingPage()
         try readingCopies()
         readingOwn()
         try await readingOwnKept(root)
@@ -319,7 +320,7 @@ extension Tests {
             check(left["under it"] == edge + 19 && left["◦\tdeep"] == edge + 21, "What goes on in an item begins where its words do, and a list in it too: \(left)")
             tops.append(top)
         }
-        check(tops.count == ChatReading.allCases.count && tops.allSatisfy { $0 == tops[0] }, "Every line stands at the same place in all: \(tops)")
+        check(tops.count == ChatReading.allCases.count && zip(ChatReading.allCases, tops).allSatisfy { reading, own in zip(own, tops[0]).allSatisfy { reading.look.serif ? abs($0 - $1) <= 1 : $0 == $1 } }, "Every line stands at the same place in all, but for a point of headings with serifs: \(tops)")
 
         // Wide enough that no line breaks: then all breaks alike, and one text is as tall in all, at every size.
         var uneven: [String] = []
@@ -376,17 +377,19 @@ extension Tests {
             ChatColumn.strong = strong
             for dark in [false, true] {
                 for (reading, look) in ChatReading.allCases.map({ ($0, $0.look) }) {
+                    let page = ChatColumn.page.on(reading)
                     let inks: [(String, NSColor?)] = [("words", look.words), ("heading", look.heading), ("title", look.line.title), ("mark", look.mark), ("code", look.line.code.ink), ("link", look.line.link.ink),
                                                       ("cell", look.cells.words), ("head", look.cells.head)]
-                    var found = inks.compactMap { name, ink in ink.map { ink in (name, min(ratio(ink, on: .textBackgroundColor, dark), ratio(ink, on: NSColor(ChatColumn.card), dark))) } }
+                    var found = inks.compactMap { name, ink in ink.map { ink in (name, min(ratio(ink, on: page, dark), ratio(ink, on: ChatColumn.card.on(reading), dark))) } }
                     if let ground = look.line.marker?.colour, let title = look.line.title { found.append(("title on its ground", ratio(title, on: ground, dark))) }
+                    if reading == .paper, let ground = look.line.code.ground?.colour, let code = look.line.code.ink { found.append(("code on its ground", ratio(code, on: ground, dark))); found.append(("quiet", ratio(look.back, on: page, dark))) }
                     // The system's own blue is as strong as it is.
                     check(found.allSatisfy { $0.1 >= (strong && $0.0 != "link" ? 7 : 4.5) }, "The inks of \(reading.rawValue) read in \(dark ? "dark" : "light")\(strong ? " with Increase Contrast" : ""): \(found.map { "\($0.0) \(($0.1 * 10).rounded() / 10)" })")
                     // What is no letter: 3:1, as a sign.
                     let bar: NSColor? = switch look.sign { case .bar(let one), .rule(let one): one; case nil: nil }
-                    let signs = [bar, look.line.code.ground?.frame, look.frame, look.cells.under, reading == .marker || reading == .ink ? look.line.link.line : nil].compactMap { $0.map { ratio($0, on: .textBackgroundColor, dark) } }
+                    let signs = [bar, look.line.code.ground?.frame, look.frame, look.cells.under, reading == .marker || reading == .ink ? look.line.link.line : nil].compactMap { $0.map { ratio($0, on: page, dark) } }
                     check(signs.allSatisfy { $0 >= 3 }, "So do its bars, rules, frames and lines: \(signs)")
-                    if strong { check(ratio(look.words, on: .textBackgroundColor, dark) >= ratio(.labelColor, on: .textBackgroundColor, dark), "The words are at least as strong as the system's") }
+                    if strong { check(ratio(look.words, on: page, dark) >= ratio(.labelColor, on: page, dark), "The words are at least as strong as the system's") }
                 }
             }
         }
@@ -465,6 +468,37 @@ extension Tests {
             }
             let plain = colours(.plain, selected: true), marker = colours(.marker, selected: true)
             check(plain["ground"] == marker["ground"] && plain["ground"] != none, "And a selection hides the ground\(dark ? ", dark" : ""): \(plain["ground"] ?? []) \(marker["ground"] ?? [])")
+        }
+    }
+
+    // MARK: The page
+
+    /// In a chat in Paper what stands on the page is warm, and the same views anywhere else are as usual.
+    @MainActor private static func readingPage() {
+        let hues: [(String, ChatHue)] = [("page", ChatColumn.page), ("card", ChatColumn.card), ("inset", ChatColumn.inset), ("bubble", ChatColumn.bubble), ("over the page", ChatLift.ground)]
+        for dark in [false, true] {
+            func drawn(_ type: ChatType?) -> [[Int]] {
+                let row = HStack(spacing: 0) { ForEach(hues.indices, id: \.self) { Rectangle().fill(hues[$0].1).frame(width: 20, height: 20) } }.background(ChatColumn.page)
+                let host = NSHostingView(rootView: type.map { AnyView(row.environment(\.chatType, $0)) } ?? AnyView(row))
+                host.frame = NSRect(x: 0, y: 0, width: 100, height: 20)
+                host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                defer { window.contentView = nil; window.close() }
+                host.layoutSubtreeIfNeeded()
+                guard let rep = Self.drawn(host, dark) else { return [] }
+                return hues.indices.map { at in
+                    let found = rep.colorAt(x: Int((Double(at) + 0.5) / Double(hues.count) * Double(rep.pixelsWide)), y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+                    return [found?.redComponent, found?.greenComponent, found?.blueComponent].map { Int((($0 ?? 0) * 255).rounded()) }
+                }
+            }
+            let usual = drawn(nil), paper = drawn(ChatType(reading: .paper))
+            check(usual.count == hues.count && ChatReading.allCases.filter { $0 != .paper }.allSatisfy { drawn(ChatType(reading: $0)) == usual }, "Only Paper has another page\(dark ? ", dark" : ""): \(usual)")
+            check(usual.allSatisfy { abs($0[0] - $0[2]) <= 4 } && paper.count == hues.count && paper.allSatisfy { $0[0] > $0[1] && $0[1] > $0[2] && $0[0] - $0[2] >= 6 }, "Its grounds are all warm\(dark ? ", dark" : ""): \(paper)")
+            // They keep their order: a card and what lies over the page are lighter than it, and what is set into it is darker on a light page.
+            let tones = paper.map { $0.reduce(0, +) }
+            check(tones[1] > tones[0] && tones[4] >= tones[1] && (dark ? tones[2] > tones[0] && tones[3] > tones[2] : tones[2] < tones[0] && tones[3] < tones[2]), "And stand to each other as the usual ones do\(dark ? ", dark" : ""): \(tones)")
         }
     }
 

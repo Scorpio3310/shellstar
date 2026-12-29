@@ -10,7 +10,7 @@ struct ProjectDetail: View {
             ProjectPage(state: state, project: project)
         } else if state.filter.isEmpty {
             // No project is chosen: the page for that comes at once.
-            ChatColumn.page.onAppear { state.standAtStart() }
+            Rectangle().fill(ChatColumn.page).onAppear { state.standAtStart() }
         } else if let found = state.inside.found {
             ChatSearchBeside(found: found) { state.search = ""; state.searching = false }
         } else {

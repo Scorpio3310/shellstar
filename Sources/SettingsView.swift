@@ -506,9 +506,12 @@ struct SettingsRow: View {
 
     @ViewBuilder private var statusBar: some View {
         if let kind = SettingsCatalog.item(text.id) {
-            // The bar's facts can be chosen only while it shows.
-            toggle(Binding(get: { state.statusItems.contains(kind) }, set: { state.setStatusItem(kind, $0) }),
-                   enabled: state.statusBar)
+            // The bar's facts can be chosen only while it shows. One that the engine in use doesn't tell can be chosen too: another
+            // project may have another engine.
+            let note = kind.note(on: state.barEngine)
+            SettingLine(text: text, enabled: state.statusBar, detail: note.map { _ in Text(text.detail) }, finding: note ?? "") {
+                Toggle(text.title, isOn: Binding(get: { state.statusItems.contains(kind) }, set: { state.setStatusItem(kind, $0) })).labelsHidden()
+            }
         } else {
             toggle(Binding(get: { state.statusBar }, set: state.setStatusBar))
         }

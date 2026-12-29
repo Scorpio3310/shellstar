@@ -462,12 +462,13 @@ The status bar under a running chat says what the chat is running on and how bus
 - While the model is at work the two speeds are of this moment, and they are drawn in the stronger colour. oMLX and llama-server say them themselves, summed over every reply that model is writing, as oMLX's own Live Activity shows them.
 - On every other engine the Chat view counts how fast the model writes, from the words, the thinking and the tool calls as they come: `Writes ≈ 24 tok/s`. The **≈** marks an estimate. It is that chat's own speed, shows after two or three seconds of writing, and is no longer of this moment while a tool runs or a prompt is read. Where words come too seldom to tell, there is none.
 - Once a reply is over, its measured speed takes the place of the estimate, in the bar and in the row under the reply. Claude Code, Codex, Pi and Qwen Code say how many tokens a reply had. With the other harnesses Shellstar counts those too, unless the engine is oMLX, and the **≈** stays.
-- Between replies each speed falls back to the speed oMLX measured in the hour that runs, else since the hour before, else today, else over the last seven days.
+- How fast a prompt was read is told after a reply by Claude Code, Codex, Pi and Qwen Code alone, as the other harnesses don't say how many tokens they sent. With an engine that doesn't say its speeds, a chat in a terminal has neither of them.
+- With oMLX each speed falls back between replies to the one it measured in the hour that runs, else since the hour before, else today, else over the last seven days. With other engines a terminal's bar has none until the next reply.
 - The Mac's memory turns orange when macOS runs short of it, and red when it is critical.
 - In the Chat view a notice over the composer says it too, once the turn is over: **Compact Now** has the harness compact the conversation there and then, and **New Chat from Summary** opens a new chat in the same folder, on the same model, whose composer holds what this one came to (your messages, the plan, the files changed and the last reply) for you to change or send. The × puts the notice away until the context has grown by another five points. **Compact** in the context's popover does the same as Compact Now.
 - A new chat's context is empty. Until the harness has counted the conversation, as in one you go on with or just after it was compacted, the bar says the window alone, `Context 256K`, without a meter. In the Chat view the bar stays when the program stops, with the last known count.
 - When a request got no answer from the engine, its dot is not green until the engine has answered again: the app asks it at once, and the menu says **Asking oMLX again…** meanwhile.
-- All facts show at first; **Settings › Status Bar** chooses them too, where the two speeds are **Writing Speed** and **Reading Speed** (prefill). A narrow window leaves out the least telling ones, the reading speed and the model's memory first, then says the context short, `8K` for `Context 8K of 128K`, and never wraps or cuts a number. **View › Hide Status Bar** or **Settings › Status Bar › Show Status Bar Under a Chat** turns it off.
+- All facts show at first; **Settings › Status Bar** chooses them too, where the two speeds are **Writing Speed** and **Reading Speed** (prefill). It says under each which engines tell it, and so does the bar's own menu where the chat's engine doesn't; [the table of the engines](#engines) has it for all. A narrow window leaves out the least telling ones, the reading speed and the model's memory first, then says the context short, `8K` for `Context 8K of 128K`, and never wraps or cuts a number. **View › Hide Status Bar** or **Settings › Status Bar › Show Status Bar Under a Chat** turns it off.
 
 ## Models and memory
 
@@ -510,7 +511,9 @@ What each engine tells the window:
 | Memory a model takes | Yes | Yes, a loaded one's with its context | The size of its weights | The size of its weights | No |
 | Memory of all loaded models | Yes, of its limit | Yes, without a limit | The whole server's, measured on this Mac | The whole server's, measured on this Mac | The whole server's, measured on this Mac |
 | How much of a model runs on the processor | No | Yes | No | No | No |
-| Live speed in the status bar | Yes, writing and reading | Writing, as Shellstar counts it (≈), in the Chat view | Yes, writing and reading | Writing, as Shellstar counts it (≈), in the Chat view | Writing, as Shellstar counts it (≈), in the Chat view |
+| Writing Speed in the status bar | Yes, live | An estimate (≈), in the Chat view | Yes, live | An estimate (≈), in the Chat view | An estimate (≈), in the Chat view |
+| Reading Speed in the status bar | Yes, live | After a reply at most, in the Chat view | Yes, live | After a reply at most, in the Chat view | After a reply at most, in the Chat view |
+| Model Memory in the status bar | The model's | The model's | The whole server's, measured on this Mac | The whole server's, measured on this Mac | The whole server's, measured on this Mac |
 | Speed of the newest reply, in the Chat view | Yes | Yes | Yes | Yes | Yes |
 | Typical speed, load time | Yes | No | No | No | No |
 | Requests in flight before an unload | Yes | No: it asks first | Yes | No: it asks first | |

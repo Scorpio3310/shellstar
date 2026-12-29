@@ -448,7 +448,7 @@ struct Tests {
         /// =firstmodel draws only the pages of a Mac that has no model yet.
         /// =loosechats draws only those of that group, =page only a project's page in its states, and =tray the tray under its field.
         /// =modelpanel draws only the model's and the effort's buttons and panels.
-        /// =benchown draws only those of that group.
+        /// =benchown draws only those of that group, and =settings every page of Settings whole.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         // The folder of the chats without a project, for as long as the pictures are drawn: what the ones of those chats
         // leave behind still asks for it in the next appearance.
@@ -1043,6 +1043,10 @@ struct Tests {
             }
             if only == "loosechats" {
                 try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "settings" {
+                try renderSettings(Store(store.dir.appendingPathComponent("settings-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {

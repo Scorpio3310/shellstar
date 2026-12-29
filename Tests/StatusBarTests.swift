@@ -15,6 +15,123 @@ extension Tests {
         try await memoryChecks(root)
         try await otherEngineChecks(root)
         try await otherListChecks(root)
+        try sourceChecks()
+        try await sourceBarChecks(root)
+    }
+
+    /// Where the bar has each of its figures from, on every engine the app knows: what Settings, the bar's menu and the guide say of it.
+    @MainActor private static func sourceChecks() throws {
+        func known(_ name: String) -> (any Engine)? { Engines.known.first { $0.called == name } }
+        let names = Engines.known.map(\.called)
+        check(Set(names).count == names.count && names.last == "your server" && Set(names).isSuperset(of: EngineKind.allCases.filter { $0 != .endpoint }.map(\.name))
+              && Set(names).isSuperset(of: EndpointPreset.allCases.filter { $0 != .generic }.map(\.name)), "Each engine and each server that is recognized, once: \(names)")
+        guard let omlx = known("oMLX"), let ollama = known("Ollama"), let llama = known("llama-server"), let studio = known("LM Studio"), let other = known("your server") else { return check(false, "The engines are there") }
+        func sources(_ engine: any Engine) -> [StatusSource] { [.speed, .prefill, .modelMemory].map { (kind: StatusItem.Kind) in kind.source(on: engine) } }
+        check(sources(omlx) == [.engine, .engine, .engine] && sources(ollama) == [.counted, .timed, .engine] && sources(llama) == [.engine, .engine, .measured]
+              && sources(studio) == [.counted, .timed, .measured] && sources(other) == [.counted, .timed, .measured], "What each engine says itself, and what \(appName) counts, times and measures")
+        let same: [StatusItem.Kind] = [.model, .effort, .context, .cpu, .gpu, .memory]
+        check(Engines.known.allSatisfy { engine in same.allSatisfy { $0.source(on: engine) == .anywhere && $0.note(on: engine) == nil && $0.remark(on: engine, terminal: true) == nil }
+                  && StatusItem.Kind.modelMemory.note(on: engine) == nil }, "What every engine fills has no line of its own")
+
+        // The page's lines: who says it, and what there is with the engine in use where that one doesn't.
+        let tellers = StatusItem.Kind.speed.tellers
+        check(tellers.hasPrefix("oMLX") && tellers.contains("llama-server") && !tellers.contains("Ollama") && !tellers.contains("LM Studio"), "Who says the speeds: \(tellers)")
+        check(StatusItem.Kind.speed.note(on: omlx) == "From \(tellers). With others an estimate, in the Chat view only."
+              && StatusItem.Kind.speed.note(on: ollama) == "From \(tellers). With Ollama an estimate, in the Chat view only."
+              && StatusItem.Kind.prefill.note(on: llama) == "From \(tellers). With others after a reply at most, in the Chat view only."
+              && StatusItem.Kind.prefill.note(on: other) == "From \(tellers). With your server after a reply at most, in the Chat view only.",
+              "Settings names the engines that say a speed, and the one in use where it doesn't")
+        func away(_ preset: EndpointPreset) -> any Engine {
+            EndpointEngine(settings: EndpointSettings(url: "http://192.0.2.7:8080", confirmed: "http://192.0.2.7:8080", preset: preset), key: "", helper: "", live: EndpointLive())
+        }
+        check(StatusItem.Kind.modelMemory.note(on: away(.lmstudio)) == "The size of its weights, as LM Studio is on another computer."
+              && StatusItem.Kind.modelMemory.note(on: away(.generic)) == "Not known, as your server is on another computer.", "Of a server on another computer it says what can be known of its memory")
+
+        // The bar's own menu: a second line only where this chat's engine doesn't say it, and the switch works all the same.
+        var lists: [NSWindow] = []
+        defer { for list in lists { list.contentView = nil; list.close() } }
+        func menu(_ engine: any Engine, terminal: Bool, choose: @escaping (StatusItem.Kind, Bool) -> Void = { _, _ in }) -> [Element] {
+            let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 420), styleMask: .borderless, backing: .buffered, defer: false)
+            list.isReleasedWhenClosed = false
+            list.contentView = NSHostingView(rootView: VStack { StatusBarMenu(chosen: StatusItem.Kind.standard, choose: choose, remark: { $0.remark(on: engine, terminal: terminal) }) })
+            list.contentView?.layoutSubtreeIfNeeded()
+            lists.append(list)
+            return elements(list).filter { $0.role == "AXCheckBox" }
+        }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func lines(_ engine: any Engine, terminal: Bool) -> [String] { menu(engine, terminal: terminal).map { $0.text.replacingOccurrences(of: "\n", with: ", ") } }
+        let plain = StatusItem.Kind.allCases.map(\.title)
+        func with(_ speed: String, _ prefill: String) -> [String] { plain.map { $0 == "Writing Speed" ? $0 + ", " + speed : $0 == "Reading Speed" ? $0 + ", " + prefill : $0 } }
+        check(lines(omlx, terminal: true) == plain && lines(llama, terminal: false) == plain, "An engine that says all has a menu of plain names: \(lines(omlx, terminal: true))")
+        check(lines(ollama, terminal: true) == with("Not from Ollama", "Not from Ollama"), "In a terminal the menu says what doesn't come from Ollama: \(lines(ollama, terminal: true))")
+        check(lines(ollama, terminal: false) == with("An estimate with Ollama", "After a reply at most with Ollama"), "And in the Chat view what there is instead: \(lines(ollama, terminal: false))")
+        var chose: [StatusItem.Kind] = []
+        let switches = menu(ollama, terminal: true) { kind, _ in chose.append(kind) }
+        check(switches.count == plain.count && switches.allSatisfy(\.enabled) && switches[4].press() == true && chose == [.prefill], "One that this engine doesn't say can be switched all the same: \(chose)")
+
+        // The guide's table has a column for each, and in the bar's rows the same as the app says.
+        let text = try String(contentsOfFile: "docs/guide.md", encoding: .utf8)
+        func cells(_ line: String) -> [String] { line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
+        guard let start = text.range(of: "What each engine tells the window:\n\n") else { return check(false, "The guide has the table of the engines") }
+        let table = text[start.upperBound...].components(separatedBy: "\n").prefix { $0.hasPrefix("|") }.map(cells)
+        let columns = (table.first ?? []).dropFirst().map { $0 == "Other servers" ? "your server" : $0 }
+        check(Set(columns) == Set(names) && columns.count == names.count, "The guide's table has a column for each engine: \(columns)")
+        func words(_ source: StatusSource, _ kind: StatusItem.Kind) -> String {
+            switch source {
+            case .engine: kind == .modelMemory ? "The model's" : "Yes, live"
+            case .counted: "An estimate (≈), in the Chat view"
+            case .timed: "After a reply at most, in the Chat view"
+            case .measured: "The whole server's, measured on this Mac"
+            case .anywhere, .weights, .unknown: "-"
+            }
+        }
+        for kind in [StatusItem.Kind.speed, .prefill, .modelMemory] {
+            let row = table.first { $0.first == kind.title + " in the status bar" }.map { Array($0.dropFirst()) } ?? []
+            check(row == columns.map { name in known(name).map { words(kind.source(on: $0), kind) } ?? "-" }, "The guide says of \(kind.title) what the app says: \(row)")
+        }
+    }
+
+    /// The bar itself goes by the same: what an engine doesn't say is not there, neither as a zero nor as the figure of another moment.
+    @MainActor private static func sourceBarChecks(_ root: URL) async throws {
+        let away = ["lmstudio", "generic"].compactMap(EndpointPreset.init).map {
+            EndpointEngine(settings: EndpointSettings(url: "http://192.0.2.7:8080", confirmed: "http://192.0.2.7:8080", preset: $0), key: "", helper: "", live: EndpointLive()) as any Engine
+        }
+        // Each server at an address of this Mac, where it can be measured.
+        let here = Engines.known.map { engine in
+            guard let server = engine as? EndpointEngine else { return engine }
+            return EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:1", preset: server.settings.preset), key: "", helper: "", live: EndpointLive())
+        }
+        for engine in here + away {
+            let says = engine.has(.livePace), words = engine.called + (engine.local ? "" : " elsewhere")
+            var catalog = oneModel, services = inert
+            catalog.engine = engine.name
+            if !engine.has(.details) { catalog.models[0].size = nil; catalog.models[0].footprint = nil }
+            let pace = Shared<[String: Pace]?>(says ? [medium: Pace(generation: 52, prompt: 900)] : nil)
+            services.pace = { _ in pace.get() }
+            services.server = { _, _ in 7 << 30 }
+            let (state, chat, _, _) = try windowed(root, "claude", services: services, catalog: catalog, window: engine)
+            let typed = OpenChat.still(folder: chat.folder, model: medium, phase: .running, engine: engine)
+            state.terminals.add(typed)
+            state.show(typed)
+            (state.attended, state.onScreen) = (true, true)
+            await state.follow()
+            await state.weigh()
+            func item(_ kind: StatusItem.Kind, _ chat: OpenChat) -> StatusItem? { state.status(of: chat).first { $0.kind == kind } }
+            check([.speed, .prefill].allSatisfy { (kind: StatusItem.Kind) in (item(kind, typed)?.live == true) == (kind.source(on: engine) == .engine) && (item(kind, typed) == nil) == !says },
+                  "\(words), in a terminal: a speed is there only where the engine says it: \(state.status(of: typed).map(\.said))")
+            let memory = item(.modelMemory, typed), source = StatusItem.Kind.modelMemory.source(on: engine)
+            check(source == .engine ? memory?.said.hasPrefix("Model ") == true : source == .measured ? memory?.said == "Server 7 GB" : source == .weights ? memory?.help.hasPrefix("The size of the model's weights") == true : memory == nil,
+                  "\(words): the memory is the model's, its server's, its weights' or none: \(memory?.said ?? "none")")
+            // The engine has nothing to say any more: the live figure goes, and no zero takes its place.
+            pace.set(says ? [:] : nil)
+            await state.follow()
+            check(item(.speed, typed) == nil && item(.prefill, typed) == nil, "\(words): between replies in a terminal there is no figure left over")
+            state.show(chat)
+            await state.follow()
+            check(item(.speed, chat) == nil && item(.prefill, chat) == nil, "\(words): in the Chat view there is none before the first reply")
+            for each in state.terminals.chats { state.terminals.close(each) }
+        }
     }
 
     /// What the bar says, the composer leaves out.

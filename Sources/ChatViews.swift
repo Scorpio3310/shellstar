@@ -374,6 +374,7 @@ struct ChatStatusLine: View {
                 Divider()
                 ChatStatusBar(items: Self.said(items, composer: chat.conversation != nil), lead: { AnyView(EngineStatusMenu(state: state, chat: chat, model: model, says: chat.conversation == nil, shortens: $0)) },
                               chosen: state.statusItems, choose: state.setStatusItem,
+                              remark: { $0.remark(on: chat.engine ?? state.engine, terminal: chat.conversation == nil) },
                               hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) },
                               context: { state.contextPanel(chat) }, opened: { state.openedContext(chat, $0) },
                               actions: ContextActions(compact: { state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
@@ -396,6 +397,8 @@ struct ChatStatusBar: View {
     /// What is chosen, for the checkmarks in the menu.
     var chosen = StatusItem.Kind.standard
     var choose: (StatusItem.Kind, Bool) -> Void = { _, _ in }
+    /// What the menu says of a fact that the chat's engine doesn't tell.
+    var remark: (StatusItem.Kind) -> String? = { _ in nil }
     var hide: () -> Void = {}
     var settings: () -> Void = {}
     /// What the context popover shows, asked for while it is open. Nil: the context's figure opens nothing.
@@ -464,7 +467,7 @@ struct ChatStatusBar: View {
         .onDisappear { if contextOpen { opened(false) } }
         // The whole width answers a right click, also where no fact is.
         .contentShape(Rectangle())
-        .contextMenu { StatusBarMenu(chosen: chosen, choose: choose, hide: hide, settings: settings) }
+        .contextMenu { StatusBarMenu(chosen: chosen, choose: choose, remark: remark, hide: hide, settings: settings) }
         .accessibilityElement(children: .contain).accessibilityLabel("Chat status")
     }
 
@@ -512,6 +515,8 @@ struct ChatStatusBar: View {
 struct StatusBarMenu: View {
     let chosen: [StatusItem.Kind]
     let choose: (StatusItem.Kind, Bool) -> Void
+    /// A second line for a fact that the chat's engine doesn't tell. Its switch works all the same: another chat may have another engine.
+    var remark: (StatusItem.Kind) -> String? = { _ in nil }
     /// Hides the bar. Settings has its own switch for that.
     var hide: (() -> Void)?
     /// Opens Settings at the Status Bar pane, where each fact is explained.
@@ -531,7 +536,7 @@ struct StatusBarMenu: View {
     }
 
     private func toggle(_ kind: StatusItem.Kind) -> some View {
-        Toggle(kind.title, isOn: Binding(get: { chosen.contains(kind) }, set: { choose(kind, $0) }))
+        MenuSwitch(title: kind.title, note: remark(kind), on: Binding(get: { chosen.contains(kind) }, set: { choose(kind, $0) }))
     }
 }
 

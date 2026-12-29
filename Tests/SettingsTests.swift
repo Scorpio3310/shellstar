@@ -211,6 +211,23 @@ extension Tests {
               "While the bar is hidden its facts show what was chosen and cannot be changed")
         picker.setStatusBar(true)
         await picker.settled()
+        // A figure that not every engine says has a line of its own, which names the engine in use where that one doesn't.
+        func noted(_ engine: any Engine) -> Bool {
+            StatusItem.Kind.allCases.allSatisfy { kind in kind.note(on: engine).map { note in found.contains { $0.role == "AXStaticText" && $0.text == note } } ?? true }
+        }
+        check(picker.barEngine.kind == .omlx && noted(picker.barEngine) && found.contains { $0.text.hasSuffix("With others an estimate, in the Chat view only.") },
+              "Status Bar says which engines tell the speeds")
+        try store.setEngine(.ollama)
+        picker.reload()
+        await picker.settled()
+        try await settle(window)
+        found = elements(window)
+        check(picker.barEngine.kind == .ollama && noted(picker.barEngine) && found.contains { $0.text.hasSuffix("With Ollama an estimate, in the Chat view only.") }
+              && !found.contains { $0.text.contains("With others") } && facts.allSatisfy { toggle($0)?.enabled == true && toggle($0)?.value == "1" },
+              "On Ollama it says so of Ollama, and every switch can be used: another project may have another engine")
+        try store.setEngine(.standard)
+        picker.reload()
+        await picker.settled()
 
         // A search shows what it found, by pane, with the rows' own controls.
         navigation.search = "dock"

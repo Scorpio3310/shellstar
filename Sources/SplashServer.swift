@@ -12,6 +12,10 @@ struct SplashSite: Sendable {
     var program: [String]?
     /// Where its parts lie, `install/suggested-models.tsv` among them.
     var root: URL?
+    /// Its own Python, which runs them.
+    var python: String? {
+        root.flatMap { root in ["python/bin/python3", ".venv/bin/python"].map { root.appendingPathComponent($0).path }.first(where: fm.isExecutableFile(atPath:)) }
+    }
     /// Where each of its servers has its lock and its record.
     var runtime: URL
     /// Its links to the models it has installed: they change with them.
@@ -106,6 +110,8 @@ struct SplashFailure: Equatable, Sendable {
     var bound = ""
     var needs: Int?
     var budget: Int?
+    /// The longest context window that there is memory for, where the one that was asked for is too long.
+    var fits: Int?
 
     /// It lacked memory that another program holds, or that this Mac has not got.
     var memory: Bool { ["memory_budget", "host_memory", "command_memory"].contains(kind) }
@@ -119,6 +125,7 @@ struct SplashFailure: Equatable, Sendable {
         case "memory_budget" where bound == "device_memory" && needs != nil && budget != nil:
             return "\(model) needs \(Catalog.bytes(needs!)) of memory, and this Mac can give it \(Catalog.bytes(budget!)). Choose a smaller model."
         case "memory_budget", "host_memory", "command_memory": return "There isn’t enough free memory for \(model) now."
+        case "context_budget": return fits.map { "There is memory for a context window of \(Catalog.size($0 >> 10 << 10)) at the most for \(model) now." } ?? "There isn’t enough memory for the context window that you chose for \(model)."
         case "port": return "Splash could not listen at its port. Try again."
         case "upgrade": return "Splash is being updated. Try again once that is done."
         case "device": return "Splash can’t run on this Mac: \(said)\(end)"
@@ -161,7 +168,7 @@ struct SplashServer: Equatable, Sendable {
 
     private struct Lock: Decodable { let pid: pid_t; let model: String; let port: Int; let host: String? }
     private struct Record: Decodable {
-        struct Failure: Decodable { let kind: String; let message: String?; let bound: String?; let required_bytes, budget_bytes: Int? }
+        struct Failure: Decodable { let kind: String; let message: String?; let bound: String?; let required_bytes, budget_bytes, plan_context_tokens: Int? }
         let pid: pid_t
         let phase: String
         let failure: Failure?
@@ -178,7 +185,8 @@ struct SplashServer: Equatable, Sendable {
         case "recovering": return .recovering
         case "failed":
             let failure = record.failure
-            return .failed(SplashFailure(kind: failure?.kind ?? "", message: failure?.message ?? "", bound: failure?.bound ?? "", needs: failure?.required_bytes, budget: failure?.budget_bytes))
+            return .failed(SplashFailure(kind: failure?.kind ?? "", message: failure?.message ?? "", bound: failure?.bound ?? "", needs: failure?.required_bytes, budget: failure?.budget_bytes,
+                                         fits: failure?.plan_context_tokens.flatMap { $0 > 0 ? $0 : nil }))
         // A later version may write others. What it does then its answers say.
         default: return nil
         }
@@ -281,7 +289,8 @@ struct SplashServer: Equatable, Sendable {
         if Task.isCancelled { return .pending }
         servers = []
         guard let port = reserved(site).flatMap({ free($0) ? $0 : reserved(site, again: true) }) else { return .failed("Every port from \(ports.lowerBound) to \(ports.upperBound) is taken, and Splash needs one.") }
-        guard let words = site.words(["serve", "--model", model.id] + (model.folder.map { ["--model-dir", $0] + (model.draft.map { ["--draft-model", $0] } ?? []) } ?? []) + ["--port", String(port), "--offline"]) else { return .failed("Splash is not installed.") }
+        guard let words = site.words(["serve", "--model", model.id] + (model.folder.map { ["--model-dir", $0] + (model.draft.map { ["--draft-model", $0] } ?? []) } ?? []) + (model.room.map { ["--max-memory", "\($0)G"] } ?? []) + (model.context.map { ["--max-context", String($0)] } ?? [])
+                                     + ["--port", String(port), "--offline"]) else { return .failed("Splash is not installed.") }
         try? fm.createDirectory(at: site.log.deletingLastPathComponent(), withIntermediateDirectories: true)
         EngineRun.setAside(site.log)
         guard let pid = EngineRun.detach(words[0], Array(words.dropFirst()), environment: site.environment, log: site.log.path), let entry = ProcessTree.entry(pid)

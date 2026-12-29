@@ -28,6 +28,8 @@ struct ModelChoices: Equatable {
         var busy: Busy?
         /// Splash has it, and can delete it.
         var deletes = false
+        /// The context windows that Splash can be told to give it, and the one that was chosen.
+        var contexts: [Int] = [], context: Int?
         /// Two engines may have a model of the same name.
         var id: String { kind.rawValue + " " + model }
     }
@@ -118,7 +120,10 @@ struct ModelChoices: Equatable {
                 var row = Self.row(model, on: target, in: catalog, for: harness, state, moves ? nil : conversation, last: moves && last[kind] == model.id)
                 row.chosen = !moves && model.id == current
                 if row.refusal == nil { row.refusal = refusal }
-                row.deletes = kind == .splash && state.splashDesk.knows && !state.splashDesk.going.contains(model.id)
+                if kind == .splash, let known = SplashShelf.model(model.id, state.splashDesk.site) {
+                    row.deletes = state.splashDesk.knows && known.folder == nil && !state.splashDesk.going.contains(model.id)
+                    if !model.blocked || !model.estimated { (row.contexts, row.context) = (known.contexts, known.context) }
+                }
                 if moves, row.refusal == nil { row.about += "\n" + (starts ?? Self.takes(target.name, place.folder)) }
                 return row
             }
@@ -439,6 +444,13 @@ struct ModelPanel: View {
             .help([row.refusal, row.about].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             .accessibilityActions { if let memory = row.memory, !memory.off { Button(memory.title) { state.toggleLoaded(row, chat, for: place) } } }
             .contextMenu {
+                if !row.contexts.isEmpty {
+                    Picker("Context Window", selection: Binding(get: { row.context ?? 0 }, set: { size in panels.open = nil; place.asks { state.choose(context: size > 0 ? size : nil, for: row.model) } })) {
+                        Text("Automatic").tag(0)
+                        ForEach(row.contexts + [row.context].compactMap { $0 }.filter { !row.contexts.contains($0) }, id: \.self) { Text(Catalog.size($0)).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                }
                 if row.deletes { Button("Delete…") { panels.open = nil; place.asks { state.askSplashDelete(row.model) } }.disabled(row.busy != nil || row.memory?.unloads == true) }
             }
     }

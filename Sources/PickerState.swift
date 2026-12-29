@@ -223,9 +223,10 @@ struct UnloadRequest: Equatable {
     var next: String? = nil
     /// The window it was asked in, which asks back.
     var asker = Asker.now
-    var title: String { next.map { "Switch \(engine) to \($0)?" } ?? "Unload \(id)?" }
-    var act: String { next == nil ? "Unload" : "Switch" }
+    var title: String { next.map { $0 == id ? "Start \(id) again?" : "Switch \(engine) to \($0)?" } ?? "Unload \(id)?" }
+    var act: String { next == nil ? "Unload" : next == id ? "Start Again" : "Switch" }
     var message: String {
+        if next == id { return "A model gets its context window as it starts. \(Phrase.list(chats)) \(chats.count == 1 ? "is" : "are") at work with it now, and starting it again stops that reply." }
         if next != nil {
             return "\(engine) has one model at a time, and \(chats.isEmpty ? "it is answering a request" : "\(Phrase.list(chats)) \(chats.count == 1 ? "is" : "are") at work") with \(id). Switching stops that reply."
         }
@@ -469,6 +470,7 @@ final class PickerState {
         let desk = SplashDesk(store.dir)
         desk.given = (engines(.splash, store) as? SplashEngine)?.given
         desk.changed = { [weak self] in self?.splashChanged() }
+        desk.arrived = { [weak self] id in if let self { start(id, on: engine(.splash), for: tool, asks: true) } }
         return desk
     }()
     /// What is being written on the projects' pages (see ProjectDraft.swift).
@@ -1775,7 +1777,7 @@ final class PickerState {
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
-        } else if !here { window = chat.limit }
+        } else if let told = chat.told { window = told } else if !here { window = chat.limit }
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
@@ -4142,7 +4144,11 @@ final class PickerState {
         if let there = request.elsewhere {
             guard let (target, tool) = unloadElsewhere, target.identity == there else { return }
             unloadElsewhere = nil
-            if let next = request.next { return start(next, on: target, for: tool, wakes: true) }
+            if let next = request.next {
+                // The same model again has another context window.
+                if next == request.id, let splash = target as? SplashEngine { let asker = asker; Task { await restart(next, on: splash, for: tool, asker: asker) } } else { start(next, on: target, for: tool, wakes: true) }
+                return
+            }
             if loadingAny(on: target, catalog(of: target, for: tool)) { holdElsewhere(request.id, target) } else { startElsewhere(.unload, request.id, on: target, for: tool) }
             return
         }
@@ -4244,10 +4250,11 @@ final class PickerState {
     }
     /// Starts Splash with a model for a chat, or for the person who has just chosen it. The panel, the field and the chats say that it loads.
     /// What came of it is the caller's to say. `wakes`: a model that has gone to rest is loaded again, which a message does by itself.
-    func bring(_ id: String, on target: any Engine, for tool: String, wakes: Bool = false) async -> Outcome {
+    /// `again`: Splash starts anew with the model that it has.
+    func bring(_ id: String, on target: any Engine, for tool: String, wakes: Bool = false, again: Bool = false) async -> Outcome {
         let place = Self.place(id, target)
         if changesElsewhere[place] == nil { (changesElsewhere[place], startsElsewhere[place]) = (.loading, Date()) }
-        let outcome = await wakes ? target.change(.load, id) : target.prepare(id)
+        let outcome = if again, let splash = target as? SplashEngine { await splash.again(id) } else { await wakes ? target.change(.load, id) : target.prepare(id) }
         await overElsewhere(.load, id, outcome, on: target, for: tool)
         return outcome
     }

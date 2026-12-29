@@ -107,6 +107,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var loads = false
     /// Where Splash was as the chat's program started, which knows it by that address.
     @ObservationIgnored var splashPort: Int?
+    /// The context window that its program was told as it started, where its server may have another by now: one of Splash's gets its window as
+    /// it starts. The program goes by this one until it starts again.
+    var told: Int?
     /// Notice Stuck Chats. `OpenChats` sets it.
     @ObservationIgnored var noticesStuck = true {
         didSet { if noticesStuck != oldValue { refreshStuck() } }

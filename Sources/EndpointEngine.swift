@@ -566,6 +566,8 @@ struct EndpointEngine: Engine {
         // One started with --no-slots, or whose key doesn't open them, says nothing: that isn't "none under way".
         return result.isEmpty && !asked.isEmpty ? nil : result
     }
+    /// The way to ask it, where the endpoint is a Splash that chats may go to.
+    func asked() async -> ServerLink? { settings.preset == .splash ? await link() : nil }
     /// What Splash says of itself, where the endpoint is one.
     func splash() async -> SplashStatus? {
         guard settings.preset == .splash, let link = await link(wait: 1, total: 2) else { return nil }

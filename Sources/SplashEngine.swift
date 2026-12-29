@@ -9,8 +9,21 @@ struct SplashModel: Codable, Equatable, Sendable {
     var bytes: Int?
     /// Where it lies, for one that Splash has not installed itself: in oMLX's folder.
     var folder: String?
-    /// Where its draft lies, for such a one: the small model by which Splash writes faster. Nil: where Hugging Face's programs keep it, or nowhere.
+    /// Where its draft lies, for such a one: the small model by which Splash writes faster. Nil where Splash finds it by itself.
     var draft: String?
+    /// The name of its draft, where such a one has none on this Mac: Splash fetches none for it, and doesn't start.
+    var lacks: String?
+    /// The most memory that Splash is to take for it, in GB, beside what other engines hold.
+    var room: Int?
+    /// The context window that the person chose for it, and the whole one that it was made for, where that is known. Without a choice Splash gives it what
+    /// the memory holds, which is little for a model whose experts it reads from the disk.
+    var context: Int?, window: Int?
+
+    /// The windows to choose from beside Splash's own choice: two that an agent can work with, and the whole one where it is longer.
+    var contexts: [Int] {
+        let usual = [128 << 10, 256 << 10].filter { $0 <= window ?? .max }
+        return usual + [window].compactMap { $0 }.filter { $0 > 256 << 10 }
+    }
 }
 
 /// Splash, through its program and its server's HTTP API on this Mac.
@@ -28,6 +41,8 @@ struct SplashEngine: Engine {
     var given: SplashSite?
     /// What `/status` said last, for the speed between two looks.
     var live = EndpointLive()
+    /// The most memory that its next start is to take, in GB, beside what other engines hold (`SplashRoom`).
+    var room: Int?
 
     var kind: EngineKind { .splash }
     var name: String { kind.name }
@@ -85,7 +100,7 @@ struct SplashEngine: Engine {
         var items: [Model] = [], ids = Set<String>()
         for entry in all where printable(entry.id) && !entry.id.isEmpty && !entry.id.hasPrefix("-") && ids.insert(entry.id).inserted {
             let here = server?.model == entry.id, now = here ? said : nil, learned = now ?? known[entry.id]
-            let limit = learned?.context
+            let limit = learned?.context ?? entry.context
             var model = Model(id: entry.id, alias: "", loaded: here && now != nil && status?.released != true,
                               loading: here && (server?.phase.comes == true || server?.phase == .recovering || status?.restoring == true), favorite: false,
                               limit: limit, reason: "", blocked: false, estimated: now == nil, size: entry.bytes)
@@ -128,8 +143,7 @@ struct SplashEngine: Engine {
                 defer { link.close() }
                 return await SplashStatus.ask(link)?.released == true ? await SplashStatus.wake(id, link) : .done
             }
-            let model = await SplashShelf.shared.models(site).first { $0.id == id } ?? SplashModel(id: id)
-            return await SplashStarts.shared.bring(model, site)
+            return await SplashStarts.shared.bring(await model(id), site)
         }
         guard let server, server.model == id else { return .done }
         if server.own { return await SplashStarts.shared.stop(site) ? .done : .failed("Splash did not stop. Try again.") }
@@ -139,9 +153,18 @@ struct SplashEngine: Engine {
     }
     /// For a chat: one whose model has only gone to rest is there, and its message wakes it.
     func prepare(_ id: String) async -> Outcome {
-        if await stands(id) { return .done }
-        let site = site
-        return await SplashStarts.shared.bring(await SplashShelf.shared.models(site).first { $0.id == id } ?? SplashModel(id: id), site)
+        await stands(id) ? .done : await SplashStarts.shared.bring(await model(id), site)
+    }
+    /// Starts it anew with the same model, which has another context window by now.
+    func again(_ id: String) async -> Outcome {
+        guard await SplashStarts.shared.stop(site) else { return .failed("Splash did not stop. Try again.") }
+        return await prepare(id)
+    }
+    /// What is known of a model for its start.
+    func model(_ id: String) async -> SplashModel {
+        var model = await SplashShelf.shared.models(site).first { $0.id == id } ?? SplashModel(id: id)
+        model.room = room
+        return model
     }
     /// Whether the server that runs now has this model and answers.
     func stands(_ id: String) async -> Bool {
@@ -158,7 +181,13 @@ struct SplashEngine: Engine {
         // In a terminal the person sees why nothing happens yet. In the Chat view the window says it.
         if isatty(STDERR_FILENO) == 1 { fputs("  Splash is loading \(id)…\n", stderr) }
         guard kept || door != nil else {
-            return switch await prepare(id) {
+            var next = self
+            switch await SplashRoom.of(await model(id), beside: SplashRoom.held(Store(folder))) {
+            case .draft(let draft): return "Splash writes \(id) with a small second model, \(draft), which isn’t on this Mac. This gets it: hf download \(draft)"
+            case .full(let held): return SplashRoom.words(id, held)
+            case .free(let room): next.room = room
+            }
+            return switch await next.prepare(id) {
             case .done: nil
             case .failed(let words): words
             case .pending: "Splash was given another model meanwhile."
@@ -254,6 +283,13 @@ struct SplashSaid: Codable, Equatable, Sendable {
             said.efforts = (reasoning["efforts"] as? [String] ?? []).filter(printable)
         }
         return said
+    }
+    /// The context window that a server of Splash's gives its model now: one of the app's or of the person's own.
+    static func window(_ engine: any Engine) async -> Int? {
+        let link = if let splash = engine as? SplashEngine { splash.door == nil ? ServerLink(base: splash.base) : nil } else { await (engine as? EndpointEngine)?.asked() }
+        guard let link else { return nil }
+        defer { link.close() }
+        return await ask(link)?.context
     }
     static func ask(_ link: ServerLink) async -> SplashSaid? {
         guard let (code, data) = try? await link.send("/v1/models") else { return nil }
@@ -356,6 +392,11 @@ actor SplashShelf {
         var models: [SplashModel] = []
         /// The drafts that were fetched for models of oMLX's folder.
         var drafts: [String: String]?
+        /// The context windows that the person chose, by the model.
+        var contexts: [String: Int]?
+        /// Each kind of model that Splash knows, with the names of its drafts, its own first, and where Hugging Face's programs keep their files.
+        var families: [SplashFamily]?
+        var hub: String?
         /// What Splash said of each model as it last ran here.
         var known: [String: SplashSaid] = [:]
     }
@@ -383,6 +424,27 @@ actor SplashShelf {
         write(now, site)
     }
 
+    func keep(context: Int?, for model: String, _ site: SplashSite) {
+        var now = read(site)
+        now.contexts = now.contexts ?? [:]
+        now.contexts?[model] = context
+        // What it was given the last time says nothing any more.
+        now.known[model]?.context = nil
+        write(now, site)
+        Self.listed.withLock { listed in
+            if let index = listed[site.folder.path]?.firstIndex(where: { $0.id == model }) { listed[site.folder.path]?[index].context = context }
+        }
+    }
+    /// The models as they were listed last, for the panel, which doesn't wait.
+    private static let listed = Mutex<[String: [SplashModel]]>([:])
+    nonisolated static func model(_ id: String, _ site: SplashSite) -> SplashModel? { listed.withLock { $0[site.folder.path]?.first { $0.id == id } } }
+    /// The window that a model was made for, from its own configuration.
+    private static func window(_ folder: URL) -> Int? {
+        guard let json = (try? Data(contentsOf: folder.appendingPathComponent("config.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return nil }
+        let inner = json["text_config"] as? [String: Any], most = json["max_position_embeddings"] as? Int ?? inner?["max_position_embeddings"] as? Int
+        return most.flatMap { (4_096 ... 16 << 20).contains($0) ? $0 : nil }
+    }
+
     func keep(draft path: String, for model: String, _ site: SplashSite) {
         var now = read(site)
         now.drafts = (now.drafts ?? [:]).merging([model: path]) { $1 }
@@ -390,7 +452,7 @@ actor SplashShelf {
     }
 
     /// Those that Splash has, then those that lie in oMLX's folders and that Splash itself suggests: so nobody downloads them twice.
-    func models(_ site: SplashSite) async -> [SplashModel] {
+    func models(_ site: SplashSite, folders: [URL]? = nil) async -> [SplashModel] {
         guard let program = site.program?.joined(separator: " ") else { return [] }
         let now = read(site), stamp = Self.stamp(site.models), first = now.program != program || now.at == .distantPast
         if first || now.stamp != stamp || Date().timeIntervalSince(now.at) > Self.lasts {
@@ -399,18 +461,38 @@ actor SplashShelf {
             // What was listed last stands until the answer is there.
             if first || now.stamp != stamp { await task.value }
         }
-        let own = read(site).models, ids = Set(own.map(\.id)), drafts = read(site).drafts ?? [:]
-        return own + Self.beside(site).filter { !ids.contains($0.id) }.map { model in
+        let said = read(site), ids = Set(said.models.map(\.id)), folders = folders ?? LocalSettings.modelFolders()
+        let all = (said.models + Self.beside(site, folders: folders).filter { !ids.contains($0.id) }.map { model in
             var model = model
-            model.draft = drafts[model.id].flatMap { fm.fileExists(atPath: $0) ? $0 : nil }
+            if let path = said.drafts?[model.id], fm.fileExists(atPath: path) { model.draft = path; return model }
+            // Without Splash's word on its families nothing is said to be missing. Its start says it then.
+            guard let family = SplashFamily.of(model.id, among: said.families ?? []) else { return model }
+            switch family.draft(folders: folders, hub: said.hub) {
+            case .folder(let path): model.draft = path
+            case .hub: break
+            case nil: model.lacks = family.drafts.first
+            }
+            return model
+        }).map { model in
+            var model = model
+            model.context = said.contexts?[model.id]
+            model.window = Self.window(model.folder.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? site.models.appendingPathComponent(model.id, isDirectory: true))
             return model
         }
+        Self.listed.withLock { $0[site.folder.path] = all }
+        return all
     }
     private func ask(_ site: SplashSite, _ program: String) async {
         let stamp = Self.stamp(site.models)
         let said = await site.words(["list"]).asyncFlatMap { await Harness.output(of: $0, environment: site.environment, patience: .seconds(30)) }
+        // Another Splash than the last time, or none before: what it knows of models is asked of it once.
+        var kinds: (families: [SplashFamily], hub: String?)?
+        if read(site).program != program || read(site).families == nil, let words = SplashFamily.words(site) {
+            kinds = await Harness.output(of: words, environment: site.environment, patience: .seconds(30)).flatMap(SplashFamily.read)
+        }
         asking[site.folder.path] = nil
         var now = read(site)
+        if let kinds { (now.families, now.hub) = (kinds.families, kinds.hub) }
         // One that gave no answer is asked again, and not with every look.
         if let said { now.models = Self.parse(String(decoding: said.prefix(1 << 20), as: UTF8.self)) }
         (now.program, now.stamp, now.at) = (program, stamp, Date())
@@ -508,5 +590,98 @@ extension Catalog {
             models[index].footprint = status.held
         }
         used = status.held ?? 0
+    }
+}
+
+/// A kind of model that Splash knows, with the drafts that it writes such a one with: its own first, then those it had before.
+///
+/// Splash fetches the draft of a model that it installs. For a model that lies elsewhere it takes what is on this Mac, or doesn't start.
+struct SplashFamily: Codable, Equatable, Sendable {
+    var name: String
+    var drafts: [String]
+
+    /// Splash's own word on it, from its `install/families.py`: a program of a moment, which asks the internet nothing. It may word that otherwise in a
+    /// later version: then nothing is known.
+    static let question = """
+        import json, sys
+        sys.path.insert(0, sys.argv[1])
+        from install import families
+        try:
+            from huggingface_hub.constants import HF_HUB_CACHE as hub
+        except ImportError:
+            hub = None
+        print(json.dumps({"hub": hub, "families": [[f.name, f.draft_repo, *f.former_drafts] for f in families.FAMILIES]}))
+        """
+    static func words(_ site: SplashSite) -> [String]? {
+        guard let root = site.root, let python = site.python else { return nil }
+        return site.command([python, "-I", "-c", question, root.path])
+    }
+    static func read(_ data: Data) -> (families: [SplashFamily], hub: String?)? {
+        // A shell may print a line of its own first.
+        for line in String(decoding: data.prefix(1 << 20), as: UTF8.self).split(whereSeparator: \.isNewline).reversed() where line.hasPrefix("{") {
+            guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let list = json["families"] as? [[String]] else { continue }
+            return (list.filter { $0.count > 1 && $0.dropFirst().allSatisfy(SplashServer.named) }.map { SplashFamily(name: $0[0], drafts: Array($0.dropFirst())) }, json["hub"] as? String)
+        }
+        return nil
+    }
+    /// The family of a model, by its name: each is called by its family's, or by that of the model the draft was made for. The longest counts.
+    static func of(_ id: String, among all: [SplashFamily]) -> SplashFamily? {
+        let name = (id.split(separator: "/").last ?? "").lowercased()
+        func fits(_ family: SplashFamily) -> Int {
+            ([family.name] + family.drafts.map { String($0.split(separator: "/").last ?? "").replacing(/(?i)-(dflash2|assistant)$/, with: "") })
+                .map { $0.lowercased() }.filter { !$0.isEmpty && name.contains($0) }.map(\.count).max() ?? 0
+        }
+        return all.max { fits($0) < fits($1) }.flatMap { fits($0) > 0 ? $0 : nil }
+    }
+    enum Place: Equatable { case folder(String), hub }
+    /// Where a draft for it lies: in one of oMLX's folders, or where Splash looks by itself. Its own goes before an older one.
+    func draft(folders: [URL], hub: String?) -> Place? {
+        func whole(_ folder: URL) -> Bool { ["config.json", "model.safetensors"].allSatisfy { fm.fileExists(atPath: folder.appendingPathComponent($0).path) } }
+        for name in drafts {
+            if let folder = folders.lazy.map({ $0.appendingPathComponent(name, isDirectory: true) }).first(where: whole) { return .folder(folder.path) }
+            guard let hub else { continue }
+            let kept = URL(fileURLWithPath: hub, isDirectory: true).appendingPathComponent("models--" + name.replacingOccurrences(of: "/", with: "--"), isDirectory: true)
+            if let commit = (try? String(contentsOf: kept.appendingPathComponent("refs/main"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines), !commit.isEmpty, !commit.contains("/"),
+               whole(kept.appendingPathComponent("snapshots/" + commit, isDirectory: true)) { return .hub }
+        }
+        return nil
+    }
+}
+
+/// What stands between a model and Splash's start of it, looked at before the start.
+///
+/// Splash plans its memory as if it were alone on the Mac, whatever others hold: two that do so can have macOS freeze (docs/server.md there,
+/// "Several servers"). So beside models of other engines it gets a limit, and where that is too little for its model it isn't started.
+enum SplashRoom: Equatable {
+    /// It can start, with this much memory at the most, in GB. Nil: as much as it likes.
+    case free(Int?)
+    /// The other engines' models have to go first.
+    case full([Held])
+    /// Its draft is missing.
+    case draft(String)
+
+    /// A model in another engine's memory.
+    struct Held: Equatable, Sendable { var kind: EngineKind, model: String, bytes: Int? }
+
+    static func of(_ model: SplashModel, beside held: [Held], mac: UInt64 = OllamaEngine.graphicsMemory) -> SplashRoom {
+        if let draft = model.lacks { return .draft(draft) }
+        guard !held.isEmpty else { return .free(nil) }
+        let left = Int(clamping: mac) - held.compactMap(\.bytes).reduce(0, +), gigabyte = 1 << 30
+        // Its weights, and room to read and to write. Of one whose size nobody knows Splash says itself whether it fits.
+        let needs = model.bytes.map { $0 + $0 / 10 + gigabyte } ?? 8 * gigabyte
+        return left >= needs ? .free(left / gigabyte) : .full(held)
+    }
+    static func words(_ id: String, _ held: [Held]) -> String { "There isn’t enough memory for \(id) beside what other engines hold. " + freeing(held) }
+    /// "Unloading Big-30B in oMLX frees 19.5 GB."
+    static func freeing(_ held: [Held]) -> String {
+        let engines = held.map(\.kind.name).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, bytes = held.compactMap(\.bytes).reduce(0, +)
+        return "Unloading \(Phrase.list(held.map(\.model))) in \(Phrase.list(engines)) frees \(bytes > 0 ? Catalog.bytes(bytes) : "memory")."
+    }
+    static func held(_ kind: EngineKind, _ list: Catalog) -> [Held] { list.models.filter { $0.loaded && !$0.served && !$0.cloud }.map { Held(kind: kind, model: $0.id, bytes: $0.memory) } }
+    /// What the other engines of this Mac hold, asked by the helper, which has no window that knows it.
+    static func held(_ store: Store) async -> [Held] {
+        var found: [Held] = []
+        for kind in [EngineKind.omlx, .ollama] { found += held(kind, await Engines.make(kind, store: store).catalog(for: Harness.standard)) }
+        return found
     }
 }

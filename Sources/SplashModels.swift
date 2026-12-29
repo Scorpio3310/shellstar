@@ -75,14 +75,29 @@ enum SplashStep: Equatable {
     /// The model that is to be deleted, until the person has said yes or no, and the window it was asked in.
     private(set) var deleting: (model: SplashModel, asker: Asker)?
     private(set) var going: Set<String> = []
-    /// A start that lacked memory which other engines' models hold, until the person has said whether those go.
+    /// A start for which other engines' models have to go first, until the person has said whether they do.
     var lacking: Lacking?
-    struct Held: Equatable { var kind: EngineKind, model: String }
-    struct Lacking: Equatable { var model: String, held: [Held], asker: Asker }
-    /// "Unloading Big-30B in oMLX frees memory."
-    nonisolated static func freeing(_ held: [Held]) -> String {
-        let engines = held.map(\.kind.name).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        return "Unloading \(Phrase.list(held.map(\.model))) in \(Phrase.list(engines)) frees memory."
+    struct Lacking: Equatable { var model: String, held: [SplashRoom.Held], asker: Asker }
+    /// A start whose context window is too long for the memory there is, with the longest that fits.
+    var narrow: Narrow?
+    struct Narrow: Equatable { var model: String, asked: Int, fits: Int?, asker: Asker }
+    /// A start whose model lacks its draft, until the person has said whether that is downloaded.
+    var wanting: Wanting?
+    struct Wanting: Equatable {
+        var model: String, draft: String, size: Int?, asker: Asker
+        var words: String {
+            "Splash writes this model with a small second one, its draft, which isn’t on this Mac: \(draft)" + (size.map { ", about \(SplashDesk.size($0))" } ?? "") + ", from Hugging Face. Splash starts once it is here."
+        }
+    }
+    /// The models that start once their drafts are here, by the drafts.
+    @ObservationIgnored private var next: [String: String] = [:]
+    /// One of those can start now.
+    @ObservationIgnored var arrived: @MainActor (String) -> Void = { _ in }
+    /// The person had the draft downloaded.
+    func fetch(_ wanting: Wanting) {
+        self.wanting = nil
+        next[wanting.draft] = wanting.model
+        get(wanting.draft, size: wanting.size ?? 0, draftFor: wanting.model)
     }
     /// The drafts that a start lacked, by their names, with the model that each is for and about how large it is.
     private(set) var missing: [String: Missing] = [:]
@@ -126,10 +141,12 @@ enum SplashStep: Equatable {
         return fetches
     }
     @ObservationIgnored private var known: (root: String, fetches: Bool)?
-    /// A start found that a model's draft isn't here. It is as large as what Splash's list says beyond the model's own files.
-    func lacks(_ draft: String, for model: SplashModel) {
+    /// A model's draft isn't here. It is as large as what Splash's list says beyond the model's own files. `asker`: who is asked about it.
+    func lacks(_ draft: String, for model: SplashModel, asker: Asker? = nil) {
         let all = SplashSuggestion.all(site).first { $0.id == model.id }.map { $0.size * 1_000_000_000 }
-        missing[draft] = Missing(model: model.id, size: all.flatMap { all in model.bytes.map { all - $0 } }.flatMap { $0 > 0 ? $0 : nil })
+        let size = all.flatMap { all in model.bytes.map { all - $0 } }.flatMap { $0 > 0 ? $0 : nil }
+        missing[draft] = Missing(model: model.id, size: size)
+        if let asker, loads[draft]?.runs != true { wanting = Wanting(model: model.id, draft: draft, size: size, asker: asker) }
     }
     /// What Splash suggests for this Mac, one of each model.
     func suggestions(memory: Int = SplashSuggestion.memory) -> [SplashSuggestion] { SplashSuggestion.fitting(SplashSuggestion.all(site), memory: memory) }
@@ -162,9 +179,8 @@ enum SplashStep: Equatable {
     /// The installer's own command line.
     private func words(_ words: [String]) -> [String]? {
         let site = site
-        guard let root = site.root else { return nil }
-        let python = [root.appendingPathComponent("python/bin/python3"), root.appendingPathComponent(".venv/bin/python")].map(\.path).first(where: fm.isExecutableFile(atPath:))
-        return python.map { site.command([$0, "-s", "-u", root.appendingPathComponent("install/models.py").path] + words) }
+        guard let root = site.root, let python = site.python else { return nil }
+        return site.command([python, "-s", "-u", root.appendingPathComponent("install/models.py").path] + words)
     }
     /// Downloads a model with its draft, or a draft alone for a model that is here already, and goes on with one that was stopped. `size`: what it is
     /// said to take, in bytes.
@@ -207,6 +223,7 @@ enum SplashStep: Equatable {
             (loads[id], missing[id]) = (nil, nil)
             keep { $0.removeAll { $0.id == id } }
             changed()
+            if let model = next.removeValue(forKey: id) { arrived(model) }
         case .failed(let kind, let message, let needed, let available)?:
             loads[id]?.phase = .failed(SplashStep.words(id, kind: kind, message: message, needed: needed, available: available))
         default:

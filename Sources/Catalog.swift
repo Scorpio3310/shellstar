@@ -33,6 +33,18 @@ struct LocalSettings {
         }
     }
 
+    /// The folders in which oMLX looks for models, by its settings, or its own.
+    static func modelFolders() -> [URL] {
+        let (base, file) = location()
+        let model = ((try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["model"] as? [String: Any]
+        let said = (model?["model_dirs"] as? [String] ?? []) + [model?["model_dir"] as? String].compactMap { $0 }
+        var found: [URL] = []
+        for path in said.map({ ($0 as NSString).expandingTildeInPath }) + [base.appendingPathComponent("models").path] where path.hasPrefix("/") && !found.contains(where: { $0.path == path }) {
+            found.append(URL(fileURLWithPath: path, isDirectory: true))
+        }
+        return found
+    }
+
     static func load() throws -> LocalSettings {
         let (base, url) = location()
         return try read(url, base: base)
@@ -282,8 +294,10 @@ struct Catalog {
     /// and with one loaded or none, whose own figure says it.
     var together: Int? { ceiling == nil && used > 0 && models.count(where: \.loaded) + unlisted > 1 ? used : nil }
     /// Whether a model's size here is that of its weights alone, as llama-server and LM Studio say it. What it takes with its
-    /// context is far more: a small Qwen3 of 493 MB took 7.6 GB with 64K. Ollama and oMLX say all of it.
-    var weighs: Bool { engine == EngineKind.endpoint.name }
+    /// context is far more: a small Qwen3 of 493 MB took 7.6 GB with 64K. Ollama and oMLX say all of it, and so does Splash of the model that runs.
+    func weighs(_ model: Model) -> Bool {
+        [EngineKind.splash.name, EngineKind.endpoint.name].contains(engine) && !(model.loaded && model.footprint != nil)
+    }
     func model(_ id: String) -> Model? {
         guard !id.isEmpty else { return nil }
         return models.first { $0.id == id } ?? models.first { $0.alias == id }

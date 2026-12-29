@@ -75,6 +75,7 @@ extension PickerState {
             }
             // Switched since its engine was made: that one never starts, and the switch starts another.
             guard chat.madeWith.map({ $0 == self.network.next(chat.id) }) ?? true else { return "Its switches changed as it was starting. Send the message again." }
+            if let bring = self.splash(chat), let why = await bring() { return why }
             // From here on it is the chat's own, whichever its project takes.
             if chat.engine == nil { chat.renew(engine: runs) }
             return nil
@@ -87,6 +88,7 @@ extension PickerState {
             await chat.away?.beforeStart()
             if chat.away == nil { self?.awayPassed(chat) }
         }
+        host.model = { [weak self] chat in self?.splash(chat) }
         host.asksFirst = { [weak self] chat in self?.network.older.contains(chat.id) == true }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.moved = { [weak self] _ in self?.filesMoved() }

@@ -60,10 +60,12 @@ struct ContextShortfall: Equatable, Sendable {
         switch engine.kind {
         case .omlx: "in oMLX"
         case .ollama: "in Ollama’s Context length setting"
+        case .splash: "by unloading what other engines hold, as Splash goes by the memory that is free"
         case .endpoint:
             switch (engine as? EndpointEngine)?.settings.preset ?? .generic {
             case .lmstudio: "in LM Studio’s Context Length"
             case .llama: "with llama-server’s --ctx-size"
+            case .splash: "with Splash’s --max-context"
             case .generic: "on the server"
             }
         }
@@ -95,7 +97,7 @@ struct ContextGap: Equatable, Sendable {
         guard let model, model.loaded || model.served, !model.estimated, let given = model.limit, given > 0, let told, given < told / 10 * 9 else { return nil }
         let preset = (engine as? EndpointEngine)?.settings.preset
         return ContextGap(model: model.id, engine: preset?.name ?? engine.name, harness: Harness.named(harness).name, given: given, told: told,
-                          remedy: engine.kind == .ollama || preset == .lmstudio ? "Unload the model, then start a new chat." : "Raise its context \(ContextShortfall.place(engine)), then start a new chat.")
+                          remedy: [.ollama, .splash].contains(engine.kind) || preset == .lmstudio ? "Unload the model, then start a new chat." : "Raise its context \(ContextShortfall.place(engine)), then start a new chat.")
     }
 }
 

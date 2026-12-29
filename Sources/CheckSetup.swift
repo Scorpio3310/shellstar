@@ -748,6 +748,10 @@ struct CheckProbes: Sendable {
         let unasked = health == .offline || health == .timeout ? "\(engine.name) did not answer."
             : health == .auth ? "\(engine.name) \(keyless == nil ? "refused the key" : "wants a key")." : "\(engine.name) can't be used."
         var engineRows = [Checks.engine(health, name: engine.name, place: place, elapsed: elapsed, version: version, keyless: keyless)]
+        // Nothing answers while Splash has no model, and nothing is wrong with that.
+        if health == .ready, let splash = engine as? SplashEngine, splash.idle {
+            (engineRows[0].title, engineRows[0].detail) = ("Splash is on this Mac", "It has no model now, and starts with a chat's.")
+        }
         var modelRows: [CheckRow] = []
         let ready = catalog.state == .ready || catalog.state == .loading
         if ready {
@@ -844,7 +848,8 @@ struct CheckProbes: Sendable {
             acting = action
             let engine = engine, probes = probes
             start { [weak self] in
-                let outcome = await probes.load(engine, id)
+                // On Splash the model of a chat at work would go for this one.
+                let outcome = if let why = self?.state.splashHolds(id, on: engine) { Outcome.failed(why) } else { await probes.load(engine, id) }
                 guard let self else { return }
                 // The window's own list learns of it too.
                 if engine.identity == self.state.engine.identity { await self.state.refresh() }

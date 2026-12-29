@@ -225,6 +225,8 @@ struct ChatLaunch: Equatable, Sendable {
         let port = HarnessPort.harnesses.contains(tool) ? HarnessPort.take() : nil
         if let port { values[HarnessPort.variable] = String(port) }
         values[engineVariable] = engine?.kind.rawValue
+        // The app starts Splash with the chat's model, and its end is the server's. The helper waits for it.
+        values[SplashEngine.keptVariable] = engine?.kind == .splash ? "1" : nil
         values[EndpointYes.variable] = (engine as? EndpointEngine).flatMap { $0.settings.allowed ? $0.settings.origin : nil }
         // One that is held in the network's sandbox reaches its model by a door of its own, and the engine not at all.
         let watch = setup.network(), told = switches, whose = ChatOf()

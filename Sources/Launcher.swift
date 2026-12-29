@@ -1063,6 +1063,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // The chats go with the window, now and not a moment later: AppKit quits an app whose last window
         // has closed, and that quit must find no running chat to ask about a second time.
         state.terminals.endAll()
+        state.splashDesk.quit()
         Task {
             await settle()
             // A reopen or another copy asked for the window meanwhile. It is back, and the app stays.

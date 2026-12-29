@@ -373,7 +373,8 @@ struct SettingsRow: View {
     @ViewBuilder private var engine: some View {
         switch text.id {
         case Store.engine:
-            SettingLine(text: text) {
+            SettingLine(text: text, detail: state.splashFinding.isEmpty ? nil : Text(state.splashFinding)) {
+                if state.defaultEngine == .splash, !state.splashThere { Link("Get Splash", destination: state.engine(.splash).source).help("Opens its page in your browser") }
                 Picker(text.title, selection: Binding(get: { state.defaultEngine }, set: state.setDefaultEngine)) {
                     ForEach(EngineKind.allCases, id: \.self) { Text(state.engineTitle($0)).tag($0) }
                 }

@@ -127,6 +127,9 @@ struct ChatConversationView: View {
                 if shown.lined {
                     ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
                         .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
+                } else if chat.loads {
+                    // Splash takes up the chat's model before the message goes, and no turn has begun yet.
+                    ChatLoadLine().padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
                 // Where a chat without a project went on, at its end.
                 GoneOnLine(state: state, chat: chat).id("went")
@@ -1049,6 +1052,16 @@ enum ChatStep {
     /// How far the ground under the pointer reaches past the column's edges.
     static let reach: CGFloat = 8
     static func height(_ type: ChatType) -> CGFloat { type.step + 14 }
+}
+
+/// "Loading model", in the words and the place of a turn's own line (`ChatPhaseLine`).
+struct ChatLoadLine: View {
+    @Environment(\.chatType) private var type
+    var body: some View {
+        let now = ChatPhaseLine.said(.loading(left: nil), turn: nil, left: nil, elapsed: nil).now
+        ChatStepLine(symbol: now.symbol, opens: false) { ChatLit(key: now.text) { Text(now.words).font(type.stepFont).lineLimit(1) } }
+            .help(ChatPhaseLine.help(.loading(left: nil), waited: nil)).accessibilityElement(children: .combine)
+    }
 }
 
 /// A line of the work: its mark, its words, and under the pointer a ground and, where it opens, a chevron, which stays

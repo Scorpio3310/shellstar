@@ -198,6 +198,7 @@ extension OpenChat {
             guard let self else { return }
             await self.chatMode.beforeNext?(self)
         }
+        controller.brings = { [weak self] in self.flatMap { $0.chatMode.model?($0) } }
         if let keeping = chatMode.keeping { controller.keeping = keeping(self) }
         controller.line = chatMode.turns.map { ChatLinePlace(turns: $0, chat: self.id) }
         controller.watch.asks = { [weak self] in self.flatMap { $0.chatMode.asks?($0) } }

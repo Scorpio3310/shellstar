@@ -427,13 +427,13 @@ struct StatusItem: Identifiable, Equatable {
         let own = known.map { $0.loaded ? catalog.memory($0) : "" } ?? ""
         // An endpoint's list has a model's weights at the most, and a chat on another engine than the window's has no list.
         // Ollama's says what each model takes: one that isn't loaded takes nothing, whatever else its server holds.
-        if let server, catalog.weighs || known == nil {
+        if let server, known.map(catalog.weighs) ?? true {
             return StatusItem(kind: .modelMemory, text: Catalog.bytes(server), named: "Server",
                               help: "Memory the server takes on this Mac with all it has loaded, contexts too"
                                 + (own.isEmpty ? "" : ". This model's weights are \(own) of it"))
         }
         guard let known, !own.isEmpty else { return nil }
-        if catalog.weighs {
+        if catalog.weighs(known) {
             return StatusItem(kind: .modelMemory, text: own,
                               help: "The size of the model's weights. Its context takes memory on top, which the server doesn't say")
         }

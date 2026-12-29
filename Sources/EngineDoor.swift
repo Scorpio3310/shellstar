@@ -59,7 +59,7 @@ final class EngineDoor: Sendable, Equatable {
         case .omlx: []
         // A model's details and its loading, which the launcher asks for.
         case .ollama: BenchProxy.ollama.union([.init("POST", "/api/show"), .init("POST", "/api/generate")])
-        case .endpoint: BenchProxy.endpoint
+        case .splash, .endpoint: BenchProxy.endpoint
         }
         return BenchProxy.routes.union(more)
     }
@@ -84,6 +84,8 @@ final class EngineDoor: Sendable, Equatable {
             guard let place = NetEngine.of(Engines.make(kind, store: store)), ChatNetwork.here(place.host) else { continue }
             found.insert(place.port)
         }
+        // Each server of Splash's, also one that the app's chats don't use.
+        found.formUnion(SplashServer.running(SplashSite.found(store.dir)).map(\.port))
         let me = getuid()
         for entry in table where entry.user == me && !entry.zombie {
             guard let path = ProcessTree.executable(of: entry.pid), serves(path, ProcessTree.arguments(of: entry.pid)) else { continue }
@@ -95,8 +97,14 @@ final class EngineDoor: Sendable, Equatable {
     static func serves(_ path: String, _ words: [String]) -> Bool {
         let low = path.lowercased(), name = (low as NSString).lastPathComponent
         return ["ollama", "omlx", "omlx-cli", "llama-server", "llamafile", "koboldcpp", "local-ai", "lms", "llmster"].contains(name)
-            || ["/ollama.app/", "/omlx.app/", "/lm studio.app/", "/.lmstudio/"].contains(where: low.contains)
+            || ["/ollama.app/", "/omlx.app/", "/lm studio.app/", "/.lmstudio/"].contains(where: low.contains) || runsSplash(words)
             || words.dropFirst().prefix(3).contains { ["omlx.cli", "omlx", "mlx_lm.server", "mlx_vlm.server", "vllm", "llama_cpp.server"].contains(($0 as NSString).lastPathComponent) }
+    }
+    /// Splash's server is a program of Python's, by its module or by the launcher that becomes it.
+    static func runsSplash(_ words: [String]) -> Bool {
+        let first = words.prefix(8)
+        return zip(first, first.dropFirst()).contains { $0 == "-m" && $1 == "server.server" } && words.contains("--serve-record")
+            || first.contains { $0.hasSuffix("/install/launcher.py") } && first.contains("serve")
     }
     /// Whether an address of the web is one of theirs, for the browser beside such a chat.
     static func serves(_ url: URL) -> Bool {

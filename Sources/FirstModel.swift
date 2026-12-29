@@ -72,7 +72,7 @@ struct FirstModel: Equatable {
     }
     /// Nil where nothing is suggested: on a custom endpoint, on a Mac of a size that has no row, and once the table is too old.
     static func said(memory: Int, chip: String, engine: EngineKind, now: Date, table: [FirstModel] = table) -> Said? {
-        guard engine != .endpoint, memory > 0, holds(now) else { return nil }
+        guard [.omlx, .ollama].contains(engine), memory > 0, holds(now) else { return nil }
         if memory < least { return Said(model: nil, memory: memory, engine: engine) }
         return table.last { $0.macs.contains(memory) }.map { Said(model: $0, memory: memory, engine: engine, slow: $0.heavy ? plain(chip) : nil) }
     }
@@ -173,7 +173,7 @@ extension PickerState {
         let desk = firstModels
         // One that has stopped since still has what it listed.
         if [.ready, .empty, .auth].contains(catalog.state) { desk.found[engine.identity] = FirstModel.has(catalog) }
-        guard catalog.state == .empty, engine.kind != .endpoint, !store.hadModel else { return desk.set(nil) }
+        guard catalog.state == .empty, [.omlx, .ollama].contains(engine.kind), !store.hadModel else { return desk.set(nil) }
         let other = engines(engine.kind == .omlx ? .ollama : .omlx, store), id = other.identity
         // The model's panel may have looked at it since.
         if desk.found[id] == true || lists[id].flatMap(FirstModel.has) == true { return desk.set(nil) }

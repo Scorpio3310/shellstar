@@ -181,7 +181,7 @@ enum EngineVersion {
             guard let ollama = engine as? OllamaEngine else { return nil }
             link = ServerLink(base: ollama.base, token: ollama.token, wait: 2, total: 3)
             endpoint = "/api/version"
-        case .endpoint: return nil
+        case .splash, .endpoint: return nil
         }
         guard let link else { return nil }
         defer { link.close() }

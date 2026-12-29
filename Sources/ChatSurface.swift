@@ -177,6 +177,8 @@ struct ChatModeHost {
     /// What waits for the end of the chat's reply and comes before its next message: Block Internet and Quiet as the person
     /// switched them meanwhile. It returns once that is done, or can't be.
     var beforeNext: (@MainActor (_ chat: OpenChat) async -> Void)?
+    /// What has the chat's engine take up its model before a message goes, where the app sees to that (`ChatSessionController.brings`).
+    var model: (@MainActor (_ chat: OpenChat) -> (@MainActor () async -> String?)?)?
     /// Something is asked before the chat's program may start (`beforeNext`): it does not start by itself.
     var asksFirst: (@MainActor (_ chat: OpenChat) -> Bool)?
     /// The lines of the engines, where a chat's messages wait for the others (see `ChatTurns`). `OpenChats` sets it.

@@ -69,13 +69,13 @@ struct UnloadConfirmation: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: state.unloadRequest?.id, initial: true) { _, id in if let id { name = id } }
-            .alert("Unload \(state.unloadRequest?.id ?? name)?", isPresented: Binding(
+            .onChange(of: state.unloadRequest?.title, initial: true) { _, title in if let title { name = title } }
+            .alert(state.unloadRequest?.title ?? name, isPresented: Binding(
                 get: { asks },
                 set: { if !$0 { state.cancelUnload() } }), presenting: state.unloadRequest) { request in
                 // The button hands back the request it was shown for: closing the question may reach
                 // the window before the button does.
-                Button("Unload", role: .destructive) { Asker.$now.withValue(asker) { state.confirmUnload(request) } }
+                Button(request.act, role: .destructive) { Asker.$now.withValue(asker) { state.confirmUnload(request) } }
                 Button("Cancel", role: .cancel) { state.cancelUnload() }
             } message: { request in
                 Text(request.message)

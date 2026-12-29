@@ -42,6 +42,9 @@ enum Recipe {
         var known: String?
         /// It has not answered yet: `wires` is empty for that, and says nothing of what it can do.
         var silent = false
+        /// Splash: it has one model, whatever another is asked for, and refuses a request that offers the model a tool of the server's own, such as
+        /// a search of the web.
+        var splash = false
         var openAI: String { base + "/v1" }
     }
 
@@ -189,6 +192,7 @@ enum Recipe {
                              "-c", "model_providers.\(provider).base_url=" + toml(target.openAI),
                              "-c", "model_providers.\(provider).wire_api=" + toml("responses"),
                              "-c", "model_providers.\(provider).env_key=" + toml(keyVariable)]
+            if target.splash { arguments += ["-c", "web_search=" + toml("disabled")] }
             if let context { arguments += ["-c", "model_context_window=\(context)"] }
             // The engine's models, so that Codex knows their windows, their pictures and their efforts, one file for each
             // engine's address. Without Codex's instructions there is none, and Codex starts on its fallback, as before.
@@ -351,6 +355,7 @@ enum Recipe {
             if word == "--cross-session" { crossSession = true }
             index += 1
         }
+        if target.splash { tiers = [:] }
         var words = launch.words
         // The app's hooks give their settings file as the last of the settings words, one word with "=". A folder's
         // own come after it, and win.
@@ -401,7 +406,7 @@ enum Recipe {
             words = ["--settings", #"{"useAutoModeDuringPlan":false,"# + ProjectInstructions.claudeBridgeJSON + "}"] + words
         }
         if !words.contains(where: { $0 == "--disallowedTools" || $0 == "--disallowed-tools" }) {
-            words = ["--disallowedTools", "LSP"] + words
+            words = ["--disallowedTools", target.splash ? "LSP,WebSearch" : "LSP"] + words
         }
         // A cloud provider chosen in the chat's environment would win over the address.
         return EngineRun.Plan(program: "claude", arguments: words, environment: values,

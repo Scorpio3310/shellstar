@@ -472,8 +472,10 @@ enum AcpHarness {
 
     /// Whether the turn that runs is cancelled before the agent's program is ended. Goose (1.63.0) goes on with a command that was
     /// cut off: in its mode "auto" it runs the command again as soon as the next message goes, and in the others it asks the model
-    /// about it by itself as the conversation is opened. One that was cancelled it leaves alone.
-    static func cancelsBeforeEnd(_ harness: String) -> Bool { harness == "goose" }
+    /// about it by itself as the conversation is opened. One that was cancelled it leaves alone. Hermes Agent (1.0.4) runs a command in
+    /// a session of its own, which lives on when the agent is ended: a cancel ends it, and without one the next message waited until it
+    /// was through.
+    static func cancelsBeforeEnd(_ harness: String) -> Bool { ["goose", "hermes"].contains(harness) }
 
     /// What the agent's program gets in its environment for the Chat view, over what the chat's launch gives it, for a
     /// chat in `folder`. OpenCode's agents run commands and edit files without asking by default: its configuration

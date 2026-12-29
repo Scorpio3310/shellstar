@@ -48,17 +48,17 @@ extension Tests {
               "And under it, in words, all that is known of it: \(models.map { $0.line ?? "nothing" })")
         check(ChatModelMenu.line(catalog.models[0], conversation, in: catalog) == "512K · loaded · sees pictures, thinks, calls tools", "as the /model panel says it")
 
-        check(said(conversation) == ["Low · quickest", "Medium", "✓ High · usual", "XHigh", "Max · slowest"], "Before one is chosen the harness's own effort is marked, and named as the usual one: \(said(conversation))")
+        check(said(conversation) == ["Low · quickest", "Medium", "✓ High · usual", "Extra High", "Max · slowest"], "Before one is chosen the harness's own effort is marked, and named as the usual one: \(said(conversation))")
         try await conversation.setEffort("low")
-        check(said(conversation) == ["✓ Low · quickest", "Medium", "High · usual", "XHigh", "Max · slowest"] && conversation.effort == "low", "The one chosen is marked then: \(said(conversation))")
+        check(said(conversation) == ["✓ Low · quickest", "Medium", "High · usual", "Extra High", "Max · slowest"] && conversation.effort == "low", "The one chosen is marked then: \(said(conversation))")
         check(button(conversation) == "Low", "The effort's button names it")
         try await conversation.setEffort("high")
         let asked = await engine.asked.filter { $0.hasPrefix("effort") }
-        check(said(conversation) == ["Low · quickest", "Medium", "✓ High · usual", "XHigh", "Max · slowest"] && conversation.effort == nil && asked == ["effort low", "effort of its own"],
+        check(said(conversation) == ["Low · quickest", "Medium", "✓ High · usual", "Extra High", "Max · slowest"] && conversation.effort == nil && asked == ["effort low", "effort of its own"],
               "Its own chosen again is its own: the chat asks for none any more: \(asked)")
         check(owns.own("claude", sees) == "high", "What it said its own is, is kept")
         await engine.stand(.init(now: "max", own: "max", returns: true))
-        check(await chatModelSoon { said(conversation) == ["Low · quickest", "Medium", "High", "XHigh", "✓ Max · usual"] }, "A harness that is at another by itself has that one marked: \(said(conversation))")
+        check(await chatModelSoon { said(conversation) == ["Low · quickest", "Medium", "High", "Extra High", "✓ Max · usual"] }, "A harness that is at another by itself has that one marked: \(said(conversation))")
         await conversation.end()
 
         // Codex with a model it doesn't know says no level of its own.
@@ -83,7 +83,7 @@ extension Tests {
         heard.keep(levels: levels, "claude", sees)
         heard.keep("high", "claude", sees)
         let fresh = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: heard) { _ in FakeChatEngine(efforts: levels) }
-        check(said(fresh) == ["Low · quickest", "Medium", "✓ High · usual", "XHigh", "Max · slowest"] && button(fresh) == "High", "A chat that has not begun lists what the harness said last: \(said(fresh))")
+        check(said(fresh) == ["Low · quickest", "Medium", "✓ High · usual", "Extra High", "Max · slowest"] && button(fresh) == "High", "A chat that has not begun lists what the harness said last: \(said(fresh))")
         try await fresh.setEffort("max")
         check(said(fresh).last == "✓ Max · slowest" && button(fresh) == "Max", "One chosen there is the one it begins with: \(said(fresh))")
         let again = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: heard) { _ in FakeChatEngine(efforts: levels) }
@@ -106,10 +106,10 @@ extension Tests {
             let late = FakeChatEngine(efforts: levels, standing: .init(now: level, own: nil, returns: returns))
             let back = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: owns) { _ in late }
             back.load(ChatHistory(turns: [], effort: level))
-            check(said(back) == (level == "high" ? ["Low · quickest", "Medium", "✓ High · usual", "XHigh", "Max · slowest"] : ["✓ Low · quickest", "Medium", "High · usual", "XHigh", "Max · slowest"]) && button(back) == (level == "high" ? "High" : "Low"),
+            check(said(back) == (level == "high" ? ["Low · quickest", "Medium", "✓ High · usual", "Extra High", "Max · slowest"] : ["✓ Low · quickest", "Medium", "High · usual", "Extra High", "Max · slowest"]) && button(back) == (level == "high" ? "High" : "Low"),
                   "After a quit the button names the effort, and the panel which one is the harness's own: \(said(back)) \(button(back))")
             back.begin()
-            check(await chatModelSoon { back.running && said(back) == (level == "high" ? ["Low · quickest", "Medium", "✓ High · usual", "XHigh", "Max · slowest"] : ["✓ Low · quickest", "Medium", "High · usual", "XHigh", "Max · slowest"]) },
+            check(await chatModelSoon { back.running && said(back) == (level == "high" ? ["Low · quickest", "Medium", "✓ High · usual", "Extra High", "Max · slowest"] : ["✓ Low · quickest", "Medium", "High · usual", "Extra High", "Max · slowest"]) },
                   "And once it runs the menu knows its own too: \(said(back))")
             try await back.setEffort("high")
             let last = await late.asked.last { $0.hasPrefix("effort") }
@@ -205,7 +205,7 @@ extension Tests {
         check(wrong.isEmpty && ChatEffort.choices([], chosen: "low", standing: .init(now: "low")).isEmpty, "One effort is marked, the one the next message goes with, and none where none is taken: \(wrong.prefix(3))")
         check(ChatEffort.choices(["low", "high", "default"], chosen: nil, standing: .init(now: "default", own: "default")).map(\.title) == ["Default", "Low", "High"],
               "A harness that lists its own as a level has it once, first")
-        check(ChatEffort.choices(["low", "medium", "high"], chosen: nil, standing: .init(now: "xhigh", own: "xhigh", returns: true)).map { $0.title + ($0.usual ? "!" : "") } == ["Low", "Medium", "High", "XHigh!"],
+        check(ChatEffort.choices(["low", "medium", "high"], chosen: nil, standing: .init(now: "xhigh", own: "xhigh", returns: true)).map { $0.title + ($0.usual ? "!" : "") } == ["Low", "Medium", "High", "Extra High!"],
               "A level of the harness's settings that isn't among those it is asked for is there too")
     }
 }

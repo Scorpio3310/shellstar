@@ -60,7 +60,7 @@ enum ChatSurface: String, Codable, Sendable {
     /// to xhigh (see `terminalWords`).
     static func raised(_ harness: Harness, effort: String?, ultracode: Bool) -> String? {
         guard harness.id == "claude", ultracode, effort != "xhigh" else { return nil }
-        return "With Ultracode on it starts there at XHigh."
+        return "With Ultracode on it starts there at Extra High."
     }
 
     /// The words that start the harness in its terminal in the mode and at the effort the chat had in the Chat view: a

@@ -369,7 +369,7 @@ extension Tests {
               "The mode menu has the same names where the modes mean the same, the harness's own under them, and Codex's Read Only its own")
         check(ChatPermissionMode.named(ChatPermission(rawValue: "dontAsk"), harness: "claude").title == "Don't Ask"
               && ChatPermissionMode.named(ChatPermission(rawValue: "on-failure workspace-write"), harness: "codex").title == "On Failure, Workspace Write"
-              && ["low", "medium", "high", "xhigh", "max", "minimal"].map(ChatEffort.title) == ["Low", "Medium", "High", "XHigh", "Max", "Minimal"],
+              && ["low", "medium", "high", "xhigh", "max", "minimal"].map(ChatEffort.title) == ["Low", "Medium", "High", "Extra High", "Max", "Minimal"],
               "A mode the menu has no item for, and each effort, read as words")
         let lines = ChatDiffLine.lines(CartScript().edit).lines
         check(lines.map { $0.number ?? 0 } == [41, 42, 42, 43] && lines.map { $0.line?.kind } == [.context, .removed, .added, .added],

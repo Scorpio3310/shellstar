@@ -1500,7 +1500,7 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     }
 }
 
-/// A reasoning effort in words, as the harnesses spell them: "XHigh" for "xhigh", "Max" for "max".
+/// A reasoning effort in words. "xhigh" is the harnesses' name for it in commands and settings; menus call it Extra High.
 enum ChatEffort {
     /// What a harness says of its effort.
     struct Standing: Equatable, Sendable {
@@ -1653,7 +1653,7 @@ enum ChatEffort {
 
     static func title(_ effort: String) -> String {
         switch effort.lowercased() {
-        case "xhigh": "XHigh"
+        case "xhigh": "Extra High"
         case "": "Default"
         default: effort.prefix(1).uppercased() + effort.dropFirst()
         }

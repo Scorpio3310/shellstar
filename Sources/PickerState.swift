@@ -628,7 +628,7 @@ final class PickerState {
     var onAppearanceChange: ((Appearance) -> Void)?
     /// Opens the Settings window, or brings it forward. The app delegate provides it.
     var openSettings: () -> Void = {}
-    /// Settings › General › Show Again…: Settings goes, and the First Steps come in the main window. The app sets it.
+    /// Show Again… in Settings › General › First Steps: Settings goes, and the steps come in the main window. The app sets it.
     @ObservationIgnored var showFirstStepsAgain: () -> Void = {}
     /// Opens the Harness Benchmark window. The app sets it.
     var openBenchmark: () -> Void = {}

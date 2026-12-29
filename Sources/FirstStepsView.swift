@@ -136,7 +136,8 @@ struct FirstStepsView: View {
                 Button("Open Folder…") { state.folderFromFirstSteps() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     .help("Choose the folder of your first project")
             } else {
-                Button(FirstBeginStep.lacks(state) == nil ? "Start Chatting" : "Done") { state.chatFromFirstSteps() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                let begins = FirstBeginStep.lacks(state) == nil ? "Start Chatting" : "Done"
+                Button(begins) { state.chatFromFirstSteps() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }
         .controlSize(.large).lineLimit(1).fixedSize(horizontal: false, vertical: true)

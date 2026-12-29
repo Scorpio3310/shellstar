@@ -70,7 +70,7 @@ extension PickerState {
         // What was there may have come or gone meanwhile.
         Task { await survey() }
     }
-    /// Settings › General › First Steps › Show Again…: from the first on, with what is set now.
+    /// Show Again… in Settings › General › First Steps: from the first on, with what is set now.
     func repeatFirstSteps() {
         guard opensFirstSteps, firstStep == nil else { return }
         let from = (path, terminals.shownID)

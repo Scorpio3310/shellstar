@@ -40,7 +40,7 @@ private struct FirstBar<End: View>: View {
             .lineLimit(1)
             Spacer(minLength: 8)
             Text("Example").font(.system(size: 10.5)).foregroundStyle(ChatInk.secondary).padding(.horizontal, 7).padding(.vertical, 2)
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.18)))
+                .overlay(Capsule(style: .circular).strokeBorder(.primary.opacity(0.18)))
             end
         }
         .font(.system(size: 13)).padding(.horizontal, 17).frame(height: FirstStepsView.head)
@@ -63,7 +63,7 @@ private struct FirstCapsule: View {
                 .background { if at == chosen { Capsule().fill(.primary.opacity(0.12)) } }
             }
         }
-        .padding(2).overlay(Capsule().strokeBorder(.primary.opacity(0.18), lineWidth: 0.5)).fixedSize()
+        .padding(2).overlay(Capsule(style: .circular).strokeBorder(.primary.opacity(0.18), lineWidth: 0.5)).fixedSize()
         .accessibilityElement(children: .ignore).accessibilityLabel(words[chosen].word)
     }
 }
@@ -272,7 +272,7 @@ private struct FirstNetworkPage: View {
             HStack {
                 FirstCapsule(words: [("globe", "Browser"), ("arrow.up.arrow.down.circle", "Network")], chosen: 1)
                 Spacer()
-                Text("Example").font(.system(size: 10.5)).foregroundStyle(ChatInk.secondary).padding(.horizontal, 7).padding(.vertical, 2).overlay(Capsule().strokeBorder(.primary.opacity(0.18)))
+                Text("Example").font(.system(size: 10.5)).foregroundStyle(ChatInk.secondary).padding(.horizontal, 7).padding(.vertical, 2).overlay(Capsule(style: .circular).strokeBorder(.primary.opacity(0.18)))
             }
             .padding(.horizontal, 17).frame(height: FirstStepsView.head).overlay(alignment: .bottom) { Rectangle().fill(ChatColumn.line).frame(height: 1) }
             ScrollView {
@@ -388,7 +388,7 @@ private struct FirstWindow: View {
                 Spacer()
                 Label("Open Folder…", systemImage: "plus.circle").foregroundStyle(ChatInk.secondary).padding(.leading, 5).padding(.bottom, 13)
             }
-            .padding(.horizontal, 10).frame(width: 200).background(Color(nsColor: .windowBackgroundColor))
+            .padding(.horizontal, 10).frame(width: 200).background(FirstStepsView.ground)
             Rectangle().fill(ChatColumn.line).frame(width: 1)
             VStack(alignment: .leading, spacing: 0) {
                 Spacer().frame(height: 130)

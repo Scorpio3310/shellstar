@@ -55,13 +55,14 @@ extension Tests {
     /// A window on made-up engines. What they answer, and which harnesses are here, can be changed while it is open.
     @MainActor final class StepsMac {
         let store: Store, state: PickerState
-        let answers: Shared<[EngineKind: @Sendable (String) -> Catalog]>, here: Shared<[String]?>, there = Shared(true), npm = Shared(0)
+        let answers: Shared<[EngineKind: @Sendable (String) -> Catalog]>, here: Shared<[String]?>, there = Shared(true), npm = Shared(0), overrides = Shared<[ClaudeOverride]>([])
         init(_ dir: URL, here: [String]? = ["claude", "codex", "pi"], omlx: @escaping @Sendable (String) -> Catalog = { Tests.stepCatalog(tool: $0) },
              ollama: @escaping @Sendable (String) -> Catalog = { _ in Catalog(state: .offline) }) {
             store = Store(dir)
             (answers, self.here) = (Shared([.omlx: omlx, .ollama: ollama]), Shared(here))
             var services = Tests.inert
-            let (answers, found, there, npm) = (answers, self.here, there, npm)
+            let (answers, found, there, npm, overrides) = (answers, self.here, there, npm, overrides)
+            services.claudeSettings = { _ in overrides.get() }
             services.present = { _ in there.get() }
             services.ollama = { _ in false }
             services.activity = { _ in nil }
@@ -510,7 +511,7 @@ extension Tests {
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_STEPS"].map { $0.split(separator: ",").map(String.init) }
         for one in made.all ?? [] where only?.contains(one.name) ?? true {
             one.set(one.state)
-            try render(AnyView(MainView(state: one.state)), "Welcome-Steps-" + one.name + "-" + suffix, one.size)
+            try render(AnyView(MainView(state: one.state).environment(\.appearsActive, true)), "Welcome-Steps-" + one.name + "-" + suffix, one.size)
         }
     }
     /// Every step in every state, dark and light, at the size of a first launch, at the narrowest and in the smallest window.
@@ -553,6 +554,12 @@ extension Tests {
         let small = mac("small", here: ["claude", "codex"], omlx: { Tests.stepCatalog([Tests.stepModels[2], Tests.stepModels[3]], tool: $0) })
         await small.begin()
         all.append(("1-small", whole, small.state, at(.model)))
+        let elsewhere = mac("elsewhere", here: ["claude"])
+        elsewhere.overrides.set([ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)])
+        await elsewhere.begin()
+        elsewhere.state.readClaudeSettings()
+        try? await Task.sleep(for: .milliseconds(200))
+        all.append(("1-elsewhere", whole, elsewhere.state, at(.model)))
         let long = mac("sixty", omlx: { tool in Tests.stepCatalog((0 ..< 60).map { Tests.stepModel("Some-Very-Long-Name-Of-A-Model-With-Every-Suffix-\($0)B-A3B-oQ6e-mtp", gb: 9.4, k: $0 % 2 == 0 ? nil : 128) }, tool: tool) })
         await long.begin()
         all.append(("1-sixty-778", narrow, long.state, at(.model)))

@@ -972,6 +972,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The app is its window. Settings or About left open alone would keep it running with nothing to launch from.
     /// With the item in the menu bar the app stays, the chats run on, and the window comes back from there.
     func windowWillClose(_ notification: Notification) {
+        // Closed half way they are left: the window comes back with their card, and never with all of them.
+        if notification.object as? NSWindow === window { state.leaveFirstSteps() }
         guard lingers else { leave(); return }
         state.attended = false
         state.terminals.away()

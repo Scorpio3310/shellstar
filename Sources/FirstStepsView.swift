@@ -26,18 +26,24 @@ struct FirstStepsView: View {
     static func column(_ width: CGFloat) -> CGFloat { width < 810 ? 312 : 344 }
     /// The head is as tall as the bar with the window's three buttons.
     static let head: CGFloat = 52
+    /// The words' column stands a little back, as the sidebar does.
+    static let ground = ChatColumn.tone(NSColor(white: 0.965, alpha: 1), NSColor(white: 0.15, alpha: 1))
 
     var body: some View {
         let step = state.firstStep ?? .model
         GeometryReader { room in
             HStack(spacing: 0) {
-                left(step).frame(width: Self.column(room.size.width)).background(Color(nsColor: .windowBackgroundColor))
+                left(step).frame(width: Self.column(room.size.width)).background(Self.ground)
                 Rectangle().fill(ChatColumn.line).frame(width: 1)
                 FirstStepsPane(state: state, step: step).frame(maxWidth: .infinity, maxHeight: .infinity).background(ChatColumn.page)
             }
         }
         .ignoresSafeArea(.container, edges: .top)
         .navigationTitle(appName).toolbar(removing: .title)
+        // A bar with nothing in it, which keeps the window's three buttons where they stand over the sidebar.
+        .toolbar { ToolbarItem(placement: .primaryAction) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }.sharedBackgroundVisibility(.hidden) }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .background { FirstTitleBar() }
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
         .sheet(isPresented: Binding(get: { state.screen == .models }, set: { if !$0, state.screen == .models { state.show(.projects) } })) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
@@ -91,7 +97,7 @@ struct FirstStepsView: View {
                         case .begin: FirstBeginStep(state: state)
                         }
                     }
-                    .padding(.top, 8)
+                    .padding(.top, step == .model ? 11 : 8)
                     FirstNotice(state: state)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,7 +126,7 @@ struct FirstStepsView: View {
     private func foot(_ step: FirstStep) -> some View {
         HStack(spacing: 8) {
             Button(state.firstSteps.again ? "Close" : "Later") { state.leaveFirstSteps() }
-                .buttonStyle(ProjectChoiceStyle()).foregroundStyle(ChatInk.secondary).padding(.leading, -6)
+                .buttonStyle(ProjectChoiceStyle()).foregroundStyle(ChatInk.secondary).padding(.leading, -4)
                 .help(state.firstSteps.again ? "Goes back to where you were. What you changed holds." : "What you chose holds. A card in the sidebar goes on from here.")
             Spacer(minLength: 0)
             if step != .model { Button("Back") { state.previousFirstStep() }.help("Shows the step before") }
@@ -136,6 +142,22 @@ struct FirstStepsView: View {
         .controlSize(.large).lineLimit(1).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 18)
     }
+}
+
+/// No line under the window's bar while the steps are there: the right side draws its own.
+private struct FirstTitleBar: NSViewRepresentable {
+    final class Look: NSView {
+        private weak var changed: NSWindow?
+        private var was = NSTitlebarSeparatorStyle.automatic
+        override func viewWillMove(toWindow next: NSWindow?) {
+            super.viewWillMove(toWindow: next)
+            changed?.titlebarSeparatorStyle = was
+            changed = next
+            if let next { (was, next.titlebarSeparatorStyle) = (next.titlebarSeparatorStyle, .none) }
+        }
+    }
+    func makeNSView(context: Context) -> Look { Look() }
+    func updateNSView(_ view: Look, context: Context) {}
 }
 
 /// How far one is: a short bar for each step.
@@ -181,7 +203,7 @@ struct FirstBox<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(FirstCard.ground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
     }
 }
@@ -258,12 +280,13 @@ private struct FirstMore: View {
     let title: String
     let open: () -> Void
     var body: some View {
-        Button(title, action: open).buttonStyle(ProjectChoiceStyle()).font(.system(size: 12)).foregroundStyle(ChatInk.secondary).padding(.leading, -4).padding(.top, 2)
+        Button(title, action: open).buttonStyle(ProjectChoiceStyle()).font(.system(size: 12)).foregroundStyle(ChatInk.secondary).padding(.top, 3)
     }
 }
 
 /// One of two ways, as a card.
 struct FirstCard: View {
+    static let ground = ChatColumn.tone(.white, NSColor(white: 1, alpha: 0.045))
     let symbol: String, title: String, line: String
     let chosen: Bool
     var off = false
@@ -281,7 +304,7 @@ struct FirstCard: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 13).padding(.vertical, 11)
-            .background(ChatColumn.card, in: shape)
+            .background(Self.ground, in: shape)
             .overlay(shape.strokeBorder(chosen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ChatColumn.line), lineWidth: chosen ? 2 : 1))
             .opacity(off ? 0.6 : 1).contentShape(shape)
         }
@@ -333,8 +356,10 @@ private struct FirstModelStep: View {
                 .accessibilityElement(children: .contain).accessibilityLabel("Harness")
                 ForEach(state.tool == Harness.standard ? state.claudeOverrides : []) { ClaudeOverrideRow(state: state, item: $0).controlSize(.small).padding(.top, 8) }
             }
-            if found.more > 0 {
-                FirstMore(title: "\(found.more) More…") { panels.open = .harness }
+            // Without any, the two that are named above are of them.
+            let more = found.rows.isEmpty ? found.more - 2 : found.more
+            if more > 0 {
+                FirstMore(title: "\(more) More…") { panels.open = .harness }
                     .help("Shows every harness, and how one is installed")
                     .panel(isPresented: panels.shows(.harness), arrowEdge: .bottom) { HarnessPanel(state: state, panels: panels) }
             }
@@ -564,7 +589,7 @@ private struct FirstLookStep: View {
                     Button(act.word) { state.firstSteps.acts = act.scene }
                         .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(on ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatInk.secondary))
                         .padding(.horizontal, 9).frame(height: 23)
-                        .background { if on { Capsule().fill(.primary.opacity(0.13)) } else { Capsule().strokeBorder(.primary.opacity(0.18)) } }
+                        .background { if on { Capsule(style: .circular).fill(.primary.opacity(0.13)) } else { Capsule(style: .circular).strokeBorder(.primary.opacity(0.18)) } }
                         .contentShape(Capsule()).accessibilityLabel("Aster \(act.word)").accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
@@ -603,15 +628,15 @@ struct FirstNetworkStep: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(outside.map(FirstNetworkStep.sentence) ?? "The model runs on this Mac. A harness and its tools can still use the internet.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 14)
             FirstBox {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Block Internet in New Chats").fontWeight(.semibold)
-                        FirstLine("New chats reach only this Mac and the model on it. You can allow single sites, for a project or for a chat.")
-                    }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                    Text("Block Internet in New Chats").fontWeight(.semibold).lineLimit(1).fixedSize()
                     Spacer(minLength: 0)
                     Toggle("Block Internet in New Chats", isOn: Binding(get: { blocked }, set: state.setFirstBlock)).toggleStyle(.switch).controlSize(.small).labelsHidden()
                         // Where it can't hold it can only be switched off.
                         .disabled(outside != nil && !blocked)
+                    }
+                    FirstLine("New chats reach only this Mac and the model on it. You can allow single sites, for a project or for a chat.")
                 }
                 .padding(.horizontal, 13).padding(.vertical, 11)
             }

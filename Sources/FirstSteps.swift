@@ -165,7 +165,7 @@ enum FirstStepsLists {
         if model.cloud { return "In the cloud: what you write leaves this Mac" }
         if model.loaded { return "In memory, answers at once" }
         if model.loading { return "Loading…" }
-        return model.served ? "Answers when it is asked" : "Loads with your first message"
+        return model.served ? "Answers when it is asked" : "Loads when you send"
     }
     /// What a harness that isn't there needs first, by how it is installed.
     static func needs(_ harness: Harness) -> String {

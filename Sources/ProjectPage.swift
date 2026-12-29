@@ -99,7 +99,8 @@ struct ProjectPage: View {
         .background(ChatColumn.page)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
         .environment(\.chatFoot, foot)
-        .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
+        // As the chat that begins here will have it, Paper's page too.
+        .environment(\.chatType, state.chatType)
         // The chat that is written here is the project's as it is now: its harness, its model and its engine.
         .onChange(of: Basis(state), initial: true) { state.settleDraft() }
         .onChange(of: project.path) { state.drafts.choosing = false; state.worktreeFault = "" }

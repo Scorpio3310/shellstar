@@ -108,8 +108,10 @@ private struct BesideView: View {
         try await rest(100)
     }
     /// The chat went to its terminal and is back: another conversation with what this one left, and its column.
-    func back(harness: String, _ engine: any ChatEngine) async throws {
-        let left = ChatLeft(of: conversation, session: "back", stood: conversation.rows.place)
+    /// `seen`: the end of its last reply was in view before.
+    func back(harness: String, _ engine: any ChatEngine, seen: Bool = true) async throws {
+        var left = ChatLeft(of: conversation, session: "back", stood: conversation.rows.place)
+        if !seen { left.endSeen = nil }
         window.contentView = nil
         _ = chat.leaveChat()
         try await Task.sleep(for: .milliseconds(20))
@@ -326,6 +328,19 @@ extension Tests {
             check(open.conversation.turns.last?.id == "again-turn-23" && off.isEmpty, "Back from the terminal it is where it was, \(part) of the way, and stays: \(off.prefix(3))")
             check((open.conversation.rows.place == .end) == pinned, "and it keeps to its end as before, or doesn't")
             check(news.isEmpty, "and the button to the latest says nothing anew: \(news.sorted())")
+            await open.close()
+        }
+        // An end that the person hasn't had in view is still to be told when the chat is back.
+        do {
+            let open = try await ScrolledChat(root, "A chat whose end was not seen", turns("", 24), size: CGSize(width: 824, height: 640), watch: watch)
+            try await open.toEnd()
+            try await open.go(open.most * 0.4, rest: 40)
+            try await open.back(harness: "vibe", SayingAgainEngine(harness: "vibe", turns: said("again-", 24), pace: .milliseconds(1)), seen: false)
+            var said: Set<String> = [ChatBelow.of(open.conversation).words ?? "nothing"]
+            open.conversation.begin()
+            for _ in 0 ..< 400 where open.conversation.turns.last?.id != "again-turn-23" { try await open.rest(5); said.insert(ChatBelow.of(open.conversation).words ?? "nothing") }
+            for _ in 0 ..< 20 { try await open.rest(10); said.insert(ChatBelow.of(open.conversation).words ?? "nothing") }
+            check(said == ["Done"], "The button says how a reply ended that one hasn't seen, also when the chat is back from its terminal: \(said.sorted())")
             await open.close()
         }
         let open = try await ScrolledChat(root, "A chat that went on in its terminal", turns("", 24), size: CGSize(width: 824, height: 640), watch: watch)

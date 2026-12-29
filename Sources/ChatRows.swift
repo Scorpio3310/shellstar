@@ -226,8 +226,8 @@ final class ChatRowHeights: Sendable {
     /// Of `placed`, the rows to build now, each with its place.
     func rows(of placed: [ChatBlock.Placed], type: ChatType) -> [Row] {
         let width = heights.width
-        // Another size makes every row another height. In a long one it isn't its top that is read, but what stands at the view's. The two
-        // styles are equally tall, and a reply that is still written grows meanwhile: a part of it would be further down each time.
+        // Another size makes every row another height. In a long one it isn't its top that is read, but what stands at the view's. The
+        // styles are as tall as each other but for a line that breaks elsewhere, and a reply that is still written grows meanwhile: a part of it would be further down each time.
         if let old = self.type, old.words != type.words, part == 0, let anchor, let shows, anchor.height > 0 { part = min(max((shows.top - anchor.top) / anchor.height, 0), 1) }
         self.type = type
         waiting = placed.indices.filter { placed[$0].block.waits }

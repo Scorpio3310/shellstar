@@ -136,22 +136,37 @@ extension Tests {
         var due = ChatInks.standard
         due.heading[dark: dark] = ChatInks.row[3].pair[dark: dark]
         check(state.readingInks == due && store.readingInks == due && names().contains("Teal, chosen") && preview()?.content?.style.own == due, "It is for headings, in the look that is chosen alone, kept, and in the preview")
-        check(!names().contains("Make It Readable") && elements(window).filter { $0.text == "Easy to read" }.count == 4, "All are easy to read")
+        check(!names().contains { $0.hasPrefix("Make It Readable") } && elements(window).filter { $0.text.hasSuffix(": easy to read") }.count == 4, "All are easy to read")
         // What the picker sends.
         due.code[dark: dark] = 0x7A7A7A
         state.setReadingInks(due)
         await state.settled()
         try await settle(window)
-        check(names().contains("Other colour for Code, chosen") && ChatInks.reads(0x7A7A7A, dark: dark) == !elements(window).contains { $0.text.contains("Hard to read") }, "A colour of the picker's is chosen there")
+        check(names().contains("Other colour for Code, chosen") && ChatInks.reads(0x7A7A7A, dark: dark) == !elements(window).contains { $0.text.hasSuffix("Code: hard to read") }, "A colour of the picker's is chosen there")
         due.code[dark: dark] = dark ? 0x3A2A1C : 0xF0E0A0
         state.setReadingInks(due)
         await state.settled()
         try await settle(window)
-        check(elements(window).contains { $0.text.contains("Hard to read") } && elements(window).filter { $0.text == "Easy to read" }.count == 3 && button("Make It Readable") != nil, "One that is hard to read says so, and stays")
-        check(button("Make It Readable")?.press() == true, "It can be mended")
+        check(elements(window).contains { $0.text.hasSuffix("Code: hard to read") } && elements(window).filter { $0.text.hasSuffix(": easy to read") }.count == 3 && button("Make It Readable: Code") != nil, "One that is hard to read says so, and stays")
+        check(button("Make It Readable: Code")?.press() == true, "It can be mended")
         await state.settled()
         try await settle(window)
-        check(ChatInks.reads(state.readingInks.code[dark: dark], dark: dark) && store.readingInks == state.readingInks && button("Make It Readable") == nil, "Then it is easy to read")
+        check(ChatInks.reads(state.readingInks.code[dark: dark], dark: dark) && store.readingInks == state.readingInks && button("Make It Readable: Code") == nil, "Then it is easy to read")
+        // The Mac's picker, open for one of them, goes with the Settings window.
+        do {
+            let settings = SettingsWindow.make(state: state), front = InkPanel.shared.front
+            defer { settings.contentViewController = nil; InkPanel.shared.front = front }
+            InkPanel.shared.front = { _ in }
+            var taken: [UInt32] = []
+            InkPanel.shared.open(0x123456, title: "Code") { taken.append($0) }
+            NSColorPanel.shared.color = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+            InkPanel.shared.take(.shared)
+            check(taken == [0xFF0000], "The picker's colour is taken: \(taken)")
+            settings.close()
+            NSColorPanel.shared.color = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+            InkPanel.shared.take(.shared)
+            check(taken == [0xFF0000], "and none any more once Settings has closed: \(taken)")
+        }
         check(button("Reset")?.enabled == true && button("Reset")?.press() == true, "Reset can be used now")
         await state.settled()
         try await settle(window)

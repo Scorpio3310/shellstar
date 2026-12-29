@@ -4,7 +4,7 @@
 
 ### New
 
-- **More ways to read a reply.** Beside Plain and Colour there are three more styles for the model's words: **Marker**, with violet behind the bold words that begin a point, as from a highlighter; **Ink**, without any colour; and **Paper**, a warm page with brown inks, as in a book.
+- **More ways to read a reply.** Beside Plain and Colour there are three more styles for the model's words: **Marker**, with violet behind the bold words that begin a point, as from a highlighter; **Ink**, where weight, lines and frames do it instead of colour; and **Paper**, a warm page with brown inks, as in a book.
 - **Your own colours.** **Your Own** takes the colours you choose for headings, code, marks and links, for light and dark apart. It says when one is hard to read, and mends it if you like.
 - **Settings › Appearance.** All about how it looks is on one page now: light or dark, the style with a large preview, the text size, the terminal's font and Aster. It is in the place of Terminal.
 - **First Steps in a window of their own.** They stand over the main window, always the same size, and it goes on showing your chat. They offer the new styles too. **Later**, the red button and **⌘W** close them, and the card in the sidebar goes on from there.
@@ -13,7 +13,7 @@
 
 - **Links have a line under them**, so that they stand out from the words around them in every style.
 - **The First Steps stay open** when you open a chat or a folder meanwhile.
-- **A chat back from its terminal** no longer says **Done** once more for a reply that you have seen.
+- **A chat back from its terminal** no longer has **Done** on the button to the latest for a reply that you have seen.
 
 ## 1.0.7
 

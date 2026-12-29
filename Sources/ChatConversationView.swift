@@ -175,7 +175,8 @@ struct ChatConversationView: View {
         }
         .onAppear { conversation.folds.settle(but: conversation.openTurn) }
         .onChange(of: scroll.pinned && conversation.transcript.openTurn == nil ? conversation.turns.last?.id : nil, initial: true) { _, turn in
-            if let turn, scroll.pinned { conversation.endSeen = turn }
+            // Not before the column stands where the person was: it begins at its end.
+            if let turn, scroll.pinned, conversation.stood == nil { conversation.endSeen = turn }
         }
         // Opened from a search inside the chats: to where the words were said, once the turns are there.
         .onChange(of: blocks.isEmpty ? nil : conversation.sought, initial: true) { _, spot in
@@ -261,7 +262,9 @@ struct ChatConversationView: View {
         if let stood = conversation.stood {
             conversation.stood = nil
             switch stood {
-            case .end: return scroll.toEnd()
+            case .end:
+                if conversation.transcript.openTurn == nil, let last = conversation.turns.last { conversation.endSeen = last.id }
+                return scroll.toEnd()
             case .row(let row, let by): if placed.contains(where: { $0.id == row }) { return scroll.open(at: row, by: by) }
             }
         }

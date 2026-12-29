@@ -234,7 +234,7 @@ enum ChatProse {
             bold = strong ? bold ?? out.length : nil
             // Marker's ground is for what begins an item, a paragraph or a line of it. Small models set half their words in bold, and a
             // ground behind them all is patches.
-            if look.marker != nil, let bold, bold == 0 || out.mutableString.character(at: bold - 1) == 10 { attributes[.chatStrong] = bold }
+            if look.marker != nil, let bold, bold == 0 || [10, 0x2028].contains(out.mutableString.character(at: bold - 1)) { attributes[.chatStrong] = bold }
             if !coded, other != nil || strong && look.wide != nil, !text.isEmpty { attributes[.kern] = room(text, used, as: letters(other ?? font, look.wide ?? look.strong)) }
             if coded {
                 if let ink = look.code.ink { attributes[.foregroundColor] = ink }
@@ -253,6 +253,7 @@ enum ChatProse {
                 let (path, line) = ChatFiles.located(text)
                 if let url = ChatFiles.resolve(path, folder: folder) { attributes[.link] = ChatFiles.link(url, line: line) }
             }
+            if attributes[.link] != nil, let ink = look.link.ink { attributes[.foregroundColor] = ink }
             attributes[.font] = used
             out.append(NSAttributedString(string: text, attributes: attributes))
             if edge > 0, coded, !text.isEmpty {
@@ -279,11 +280,10 @@ enum ChatProse {
         return cache
     }()
 
-    /// How a text view draws its links. The line under them is `ChatProseLayout`'s.
+    /// How a text view draws its links. The line under them is `ChatProseLayout`'s. Their ink is the text's own (`inline`): one that is
+    /// given here would go before the black of a match that find has chosen.
     static func links(_ link: ChatLook.Link) -> [NSAttributedString.Key: Any] {
-        var attributes: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: link.line, .cursor: NSCursor.pointingHand]
-        attributes[.foregroundColor] = link.ink
-        return attributes
+        [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: link.line, .cursor: NSCursor.pointingHand]
     }
 
     /// A web address that is the whole of the text, as code that names one is. One in the words is a link already: the

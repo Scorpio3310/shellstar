@@ -467,6 +467,23 @@ extension Tests {
                     check(found["ground"] == plain["ground"] && plain["ground"] != none && plain["ground"] != all[reading]?["ground"], "A match stands on find's own colour alone, \(reading.name)\(dark ? ", dark" : ""): \(found["ground"] ?? []) \(plain["ground"] ?? [])")
                 }
             }
+            // A chosen match is black on yellow, in a link too, whose ink is the style's otherwise.
+            for reading in ChatReading.allCases {
+                func ink(_ mark: ChatFindMark?) -> NSColor? {
+                    let host = NSHostingView(rootView: AnyView(ChatMarkdownView(text: "See [cart.js](https://example.com/cart.js) now").environment(\.chatType, ChatType(reading: reading)).environment(\.chatFindMark, mark).frame(width: 400)))
+                    host.frame = NSRect(x: 0, y: 0, width: 400, height: 100)
+                    let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    window.contentView = host
+                    defer { window.contentView = nil; window.close() }
+                    host.layoutSubtreeIfNeeded()
+                    guard let view = parts(host, ChatProseTextView.self).first, let storage = view.textStorage else { return nil }
+                    // What a text view draws a link with goes before what the text says.
+                    return view.linkTextAttributes?[.foregroundColor] as? NSColor ?? storage.attribute(.foregroundColor, at: (view.string as NSString).range(of: "cart").location, effectiveRange: nil) as? NSColor
+                }
+                let chosen = ink(ChatFindMark(query: "cart", current: 0)), usual = ink(nil), look = reading.look
+                check(chosen == .black && usual == (look.line.link.ink ?? look.words), "A chosen match in a link is black, and the link has its ink otherwise, \(reading.name): \(String(describing: chosen)) \(String(describing: usual))")
+            }
             let plain = colours(.plain, selected: true), marker = colours(.marker, selected: true)
             check(plain["ground"] == marker["ground"] && plain["ground"] != none, "And a selection hides the ground\(dark ? ", dark" : ""): \(plain["ground"] ?? []) \(marker["ground"] ?? [])")
         }

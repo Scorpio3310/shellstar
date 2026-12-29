@@ -312,7 +312,7 @@ struct ChatChangesStrip: View {
                         outside: ChatFileBadge.outside(outside.count, of: files.count),
                         help: Self.help(commands: conversation.blind == nil, least, ran: conversation.ranCommands)) { reviewing = true }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
-                ChatReviewSheet(state: state, conversation: conversation)
+                ChatReviewSheet(state: state, conversation: conversation).transformEnvironment(\.chatType) { $0.reading = .plain }
             }
     }
     static func words(_ count: Int, least: Bool = false) -> String { short(count, least: least) + " in this chat" }

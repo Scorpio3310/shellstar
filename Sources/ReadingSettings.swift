@@ -46,7 +46,7 @@ extension ChatReading {
         case .plain: "One ink, code on a soft ground."
         case .colour: "Headings and code in colour, as in a terminal."
         case .marker: "One ink. Colour lies behind the words, as from a highlighter."
-        case .ink: "No colour. Weight, lines and frames say it."
+        case .ink: "One ink. Weight, lines and frames say it."
         case .paper: "A warm page and brown inks, as in a book."
         case .own: "Your colours for headings, code, marks and links."
         }
@@ -274,7 +274,7 @@ struct ReadingInkRows: View {
                 .labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.small)
                 Spacer(minLength: 8)
                 Button("Reset") { InkPanel.shared.leave(); reset() }
-                    .controlSize(.small).disabled(inks == .standard).help("Both looks have the colours of Colour again")
+                    .controlSize(.small).disabled(inks == .standard).help("Goes back to the colours of the style Colour, for light and dark")
             }
             .padding(.bottom, 5)
             ForEach(ChatInks.Part.allCases) { part in
@@ -309,12 +309,14 @@ struct ReadingInkRow: View {
                         Label("Hard to read", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(ChatInk.warning)
                     }
                 }
+                // Four rows say it: which one, for somebody who only hears it.
+                .accessibilityElement(children: .ignore).accessibilityLabel(part.name + ": " + (reads ? "easy to read" : "hard to read"))
                 .font(.system(size: 11.5)).lineLimit(1).fixedSize()
                 .help(String(format: "%.1f to 1 on the page. Text needs 4.5 to 1.", ChatInks.ratio(ink, dark: dark)))
             }
             if !reads {
                 Button("Make It Readable") { InkPanel.shared.leave(); change(ChatInks.mended(ink, dark: dark)) }
-                    .controlSize(.small).help("Takes the nearest colour of the same hue that is easy to read").padding(.leading, ReadingInkLine.indent).padding(.bottom, 5)
+                    .controlSize(.small).help("Takes the nearest colour of the same hue that is easy to read").accessibilityLabel("Make It Readable: " + part.name).padding(.leading, ReadingInkLine.indent).padding(.bottom, 5)
             }
         }
         .frame(minHeight: 27)

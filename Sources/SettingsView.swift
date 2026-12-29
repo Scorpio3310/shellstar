@@ -46,6 +46,10 @@ enum SettingsWindow {
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.center()
         window.setFrameAutosaveName(autosave)
+        // The Mac's colour picker, open for one of Your Own's, goes with it. The window is kept when it closes, so its views don't hear of that.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { InkPanel.shared.leave() }
+        }
         return window
     }
 }
@@ -348,7 +352,7 @@ struct SettingsRow: View {
         case "first-steps":
             SettingLine(text: text) {
                 Button("Show Again…") { state.showFirstStepsAgain() }.fixedSize()
-                    .disabled(!state.opensFirstSteps && state.firstStep == nil).help(state.opensFirstSteps || state.firstStep != nil ? text.help : "Answer what the window asks first")
+                    .disabled(!state.opensFirstSteps && state.firstStep == nil).help(state.opensFirstSteps || state.firstStep != nil ? text.help : "Answer what the main window asks first")
             }
         case "interface":
             SettingLine(text: text) {

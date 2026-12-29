@@ -1451,7 +1451,8 @@ struct ChatChangesCard: View {
                 for path in open ? changes.rows.compactMap(\.kept) : [] where self.read[path] == nil { self.read[path] = await undo.difference(path, in: turn) }
             }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
-                ChatReviewSheet(state: state, conversation: conversation)
+                // The same sheet as from the window's header, on the sheet's own ground.
+                ChatReviewSheet(state: state, conversation: conversation).transformEnvironment(\.chatType) { $0.reading = .plain }
             }
             .background {
                 Color.clear.sheet(item: Binding(get: { undo.asking.flatMap { $0.id == turn ? $0 : nil } }, set: { if $0 == nil { undo.asking = nil } })) { ask in

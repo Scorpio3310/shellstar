@@ -59,6 +59,19 @@ extension Tests {
         mac.open("notes")
         try await settle()
         check(asked > 0, "Another project's page gives its field the keyboard: \(asked)")
+        // How warm the page is beside the field: its red over its blue.
+        func warm() -> Int {
+            guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return -1 }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let found = rep.colorAt(x: 6, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return -1 }
+            return Int(((found.redComponent - found.blueComponent) * 255).rounded())
+        }
+        let usual = warm()
+        state.setReading(.paper)
+        try await settle()
+        check(abs(usual) <= 4 && warm() >= 6, "In Paper the page has the chat's warm ground before a word is said: \(usual), \(warm())")
+        state.setReading(.plain)
+        try await settle()
         asked = 0
         state.searching = true
         state.search = "sho"

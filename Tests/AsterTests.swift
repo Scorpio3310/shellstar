@@ -106,6 +106,8 @@ extension Tests {
         check(holds(.waiting) == .asks && holds(.stopped) == .wentWrong && holds(.held) == .waitsTurn && holds(.running) == .rests && holds(.done) == .rests,
               "The sidebar's mood gives the family")
         check([.starting, .working, .stuck].allSatisfy { holds($0) == .dots }, "Starting, at work with nothing known, and going in circles are the dots")
+        check(holds(.starting) { $0.resumes = true } == .rests && holds(.starting) { ($0.resumes, $0.sends) = (true, true) } == .dots,
+              "A harness that only starts again on a conversation that is there is no work, until a message is on its way")
         // The newest call that runs, and one whose input is still being written.
         let call = AsterRig.call
         check(works(call("a", .execute, .running, "tool", "{}", false, true), call("b", .edit, .running, "tool", "{}", false, true)) == .uses(.editing)

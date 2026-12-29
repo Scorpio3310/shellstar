@@ -37,6 +37,8 @@ extension Tests {
         try await chatStateRecordTimes(root)
         try await chatStateKeptTurns(root)
         try await chatStateRoundTripNotes(root)
+        try await chatStateAgainUnseen(root)
+        try await chatStateTerminalWentOn(root)
         try await chatStateStoppedTimes(root)
         try await chatStateRefused()
         try await chatStateCodex(root)
@@ -815,6 +817,177 @@ extension Tests {
               "And the refused one reads Run … Denied, not Ran … Failed")
         chats.close(chat)
         _ = await until { !chats.busy }
+    }
+
+    /// The report of 29 December: back from the terminal, a finished Mistral Vibe chat was read anew and then ran once more before
+    /// the person's eyes, its eighty steps one after the other with a Stop button, each time. The turns stay as they were from the
+    /// first moment on, and what the harness says again takes their place at once.
+    static func chatStateAgainUnseen(_ root: URL) async throws {
+        struct Look: Hashable { var ids: Int, steps: Int, open: Bool, busy: Bool, loading: Bool }
+        func look(_ chat: ChatSessionController) -> Look {
+            Look(ids: chat.turns.count, steps: chat.items.count, open: chat.openTurn != nil, busy: chat.busy, loading: chat.turns.isEmpty)
+        }
+        func said(_ tag: String, _ turns: Int, steps: Int) -> [ChatEvent] {
+            (1 ... turns).flatMap { turn -> [ChatEvent] in
+                [.turnStarted(id: "\(tag)-\(turn)"), .user(id: "\(tag)-\(turn)-user", ChatUserMessage(text: "Task \(turn)"))]
+                    + (1 ... steps).flatMap { step -> [ChatEvent] in
+                        [.toolStarted(id: "\(tag)-\(turn)-\(step)", name: "bash", kind: .execute, title: "bash: step \(step)"), .toolFinished(id: "\(tag)-\(turn)-\(step)", output: "", failed: false)]
+                    } + [.text(id: "\(tag)-\(turn)-text", "Done \(turn)."), .turnEnded(.endTurn, usage: nil)]
+            }
+        }
+        let folder = root.appendingPathComponent("again-unseen").path
+        for harness in ["vibe", "codex", "pi", "qwen", "claude"] {
+            let (chats, _, _) = watched(), first = FakeChatEngine(harness: harness), again = SayingAgainEngine(harness: harness, turns: said("load", 2, steps: 6), pace: .milliseconds(8))
+            var engines: [any ChatEngine] = [first, harness == "claude" ? FakeChatEngine(harness: harness) : again]
+            chats.chatMode.engine = { _, _ in engines.isEmpty ? FakeChatEngine(harness: harness) : engines.removeFirst() }
+            chats.chatMode.history = { _, _, _ in nil }
+            chats.chatMode.resume = { _, _, _ in }
+            // The terminal's program takes its time to go.
+            chats.chatMode.retire = { _ in try? await Task.sleep(for: .milliseconds(120)) }
+            let chat = OpenChat.still(folder: folder, model: "m", tool: harness, mode: .resume, phase: .running, activity: .idle)
+            chat.note(session: "7e6f1860-f0fe-4d6e-91ea-18227255\(harness.count)8e7")
+            chats.add(chat)
+            _ = await chat.switchToChat()
+            guard let before = chat.conversation else { check(false, "\(harness): the chat moves to the Chat view"); return }
+            _ = await until { chat.running }
+            for turn in 1 ... 2 {
+                try await before.send("Task \(turn)")
+                for step in 1 ... 6 { await first.say(.toolStarted(id: "live-\(turn)-\(step)", name: "bash", kind: .execute, title: "bash: step \(step)"), .toolFinished(id: "live-\(turn)-\(step)", output: "", failed: false)) }
+                await first.say(.text(id: "live-\(turn)-text", "Done \(turn)."), .turnEnded(.endTurn, usage: nil))
+                _ = await until { before.status == .idle && before.turns.count == turn && before.turns.last?.stop == .endTurn }
+            }
+            // The person has the work of the first turn open, a step of it, and a line of several steps.
+            let old = before.turns.map(\.id)
+            before.folds.flip(ChatWork.id(old[0]))
+            before.folds.toggle("live-1-2")
+            before.folds.run(["live-2-1", "live-2-2"], open: true)
+            let whole = look(before), folds = before.folds, rows = before.rows
+            check(whole.ids == 2 && whole.steps == 16 && !whole.open, "\(harness): two turns of six steps: \(whole)")
+            _ = await chat.switchToTerminal()
+            let told = before.turns
+            chats.chatMode.history = { _, _, _ in Thread.sleep(forTimeInterval: 0.1); return ChatHistory(turns: told) }
+            let move = Task { await chat.switchToChat() }
+            var looks: Set<Look> = [], spoke = false
+            _ = await until {
+                guard let after = chat.conversation, after !== before else { return false }
+                looks.insert(look(after))
+                if after.rereads { spoke = true }
+                return after.phase == .running && (harness == "claude" || after.turns.last?.id == "load-2")
+            }
+            _ = await move.value
+            guard let after = chat.conversation else { check(false, "\(harness): it moves to the Chat view again"); return }
+            let end = ContinuousClock.now + .milliseconds(150)
+            while ContinuousClock.now < end { looks.insert(look(after)); try? await Task.sleep(for: .milliseconds(5)) }
+            check(looks == [whole] && !spoke, "\(harness): back from the terminal the column has both turns whole from the first moment on, and nothing runs: \(looks)")
+            check(after.turns.map(\.id) == (harness == "claude" ? before.turns.map(\.id) : ["load-1", "load-2"]) && !after.repeating, "\(harness): then they are the harness's own: \(after.turns.map(\.id))")
+            check(after.rows === rows, "\(harness): the rows are the ones it had, with their heights")
+            let (turn, step, line) = harness == "claude" ? (old[0], "live-1-2", "live-2-1") : ("load-1", "load-1-2", "load-2-1")
+            check((harness != "claude" || after.folds == folds) && after.folds.shows(ChatWork.id(turn), standard: false) && after.folds.opens(step) && !after.folds.opens("load-1-3")
+                  && after.folds.runs(line) && after.folds.chosen.count == 1, "\(harness): what was open is open, under the names it has now: \(after.folds)")
+            // The next message goes on under them.
+            if harness != "claude" {
+                try await after.send("Task 3")
+                check(await until { after.turns.count == 3 } && after.openTurn == after.turns.last?.id, "\(harness): and the next message is the third turn")
+            }
+            chats.close(chat)
+            _ = await until { !chats.busy }
+        }
+
+        func chat(_ engine: any ChatEngine, _ turns: [ChatTurn]) -> ChatSessionController {
+            let chat = ChatSessionController(harness: "vibe", folder: folder, model: "m", session: "7e6f1860-f0fe-4d6e-91ea-1822725548e8") { _ in engine }
+            chat.load(turns.isEmpty ? nil : ChatHistory(turns: turns))
+            return chat
+        }
+        let old = [ChatTurn(id: "old-1", items: [ChatItem(id: "old-1-user", content: .user(ChatUserMessage(text: "Task 1")))], stop: .endTurn)]
+
+        // A chat from last time whose turns only its program says: it says that it reads them, and then they are there at once.
+        let asleep = chat(SayingAgainEngine(harness: "vibe", turns: said("load", 3, steps: 4), pace: .milliseconds(5)), [])
+        check(asleep.asleep, "Nothing of it is in the records")
+        asleep.begin()
+        check(asleep.rereads && !ChatOpening.shows(asleep), "It reads the conversation, and is no new chat")
+        var counts: Set<Int> = []
+        check(await until { counts.insert(asleep.turns.count); return asleep.turns.count == 3 } && counts == [0, 3] && !asleep.rereads && asleep.openTurn == nil, "All of it at once: \(counts.sorted())")
+        await asleep.end()
+
+        // What the harness asks now is shown at once, with what came before it.
+        let asks = chat(SayingAgainEngine(harness: "vibe", turns: Array(said("load", 1, steps: 2).dropLast(2)) + [.approval(id: "ask", ChatApproval(tool: nil, kind: .execute, summary: "Run it"))], hangs: true), old)
+        asks.begin()
+        check(await until { asks.pendingApproval?.id == "ask" } && asks.turns.map(\.id) == ["load-1"], "A question isn't kept from the person: \(asks.turns.map(\.id))")
+        await asks.end()
+
+        // Cut short: the column keeps what it had; where it had nothing, it shows what came.
+        let cut = SayingAgainEngine(harness: "vibe", turns: Array(said("load", 2, steps: 2).dropLast(3)), hangs: true), keeps = chat(cut, old)
+        keeps.begin()
+        _ = await until { keeps.phase != .resting }
+        try? await Task.sleep(for: .milliseconds(60))
+        await keeps.end()
+        check(keeps.turns.map(\.id) == ["old-1"] && !keeps.rereads, "Its program ended before it had said all of it, and the turns are still there: \(keeps.turns.map(\.id))")
+        let part = chat(SayingAgainEngine(harness: "vibe", turns: Array(said("load", 2, steps: 2).dropLast(3)), hangs: true), [])
+        part.begin()
+        try? await Task.sleep(for: .milliseconds(60))
+        check(part.turns.isEmpty && part.rereads, "Half of it doesn't show")
+        await part.end()
+        check(part.turns.map(\.id) == ["load-1", "load-2"] && part.openTurn == nil && !part.rereads, "With nothing else to show, what came does: \(part.turns.map(\.id))")
+        // It says all of it and is never there.
+        let hangs = chat(SayingAgainEngine(harness: "vibe", turns: said("load", 2, steps: 2), hangs: true), [])
+        hangs.patienceAgain = .milliseconds(80)
+        hangs.begin()
+        check(await until { hangs.turns.count == 2 } && hangs.phase == .running && !hangs.rereads, "A program that hangs after it doesn't keep it from the person")
+        await hangs.end()
+
+        // A line of the app's own under the turns meanwhile stays under them.
+        let slow = chat(SayingAgainEngine(harness: "vibe", turns: said("load", 1, steps: 4), pace: .milliseconds(12)), old)
+        slow.begin()
+        slow.tell("Committed.")
+        check(await until { slow.turns.contains { $0.id == "load-1" } }, "Said again")
+        let lines = slow.items.compactMap { if case .notice(let note) = $0.content { note.text } else { nil } }
+        check(lines == ["Committed."] && !slow.turns.contains { $0.id == "old-1" }, "The app's line is still there, once: \(lines) \(slow.turns.map(\.id))")
+        await slow.end()
+    }
+
+    /// The person writes on in the terminal and comes back: what was said there is under the rest at once, and the column goes to it.
+    static func chatStateTerminalWentOn(_ root: URL) async throws {
+        func turn(_ tag: String, _ number: Int) -> ChatTurn {
+            ChatTurn(id: "\(tag)-\(number)", items: [ChatItem(id: "\(tag)-\(number)-user", content: .user(ChatUserMessage(text: "Task \(number)"))),
+                                                     ChatItem(id: "\(tag)-\(number)-text", content: .assistant(ChatText(text: "Done \(number).", streaming: false)))], stop: .endTurn)
+        }
+        func said(_ turns: Int) -> [ChatEvent] {
+            (1 ... turns).flatMap { [.turnStarted(id: "load-\($0)"), .user(id: "load-\($0)-user", ChatUserMessage(text: "Task \($0)")), .text(id: "load-\($0)-text", "Done \($0)."), .turnEnded(.endTurn, usage: nil)] }
+        }
+        let session = "7e6f1860-f0fe-4d6e-91ea-1822725548e9"
+        // `records`: the app reads the harness's; else only its program says what was said in the terminal.
+        for records in [true, false] {
+            let engine = SayingAgainEngine(harness: "vibe", turns: said(3), pace: .milliseconds(6))
+            let back = ChatSessionController(harness: "vibe", folder: root.path, model: "m", session: session) { _ in engine }
+            back.keep(ChatLeft(session: session, turns: [turn("live", 1), turn("live", 2)], stood: .row("live-1", by: 40)))
+            check(back.turns.map(\.id) == ["live-1", "live-2"] && back.stood != nil && !back.loaded, "Before anything is read the column has what it had")
+            let sends = back.sends
+            back.load(records ? ChatHistory(turns: (1 ... 3).map { turn("read", $0) }) : nil)
+            check(back.turns.count == (records ? 3 : 2) && back.sends == sends + (records ? 1 : 0) && (back.stood == nil) == records,
+                  "\(records ? "Read, the third turn is there and the column goes to it" : "Unread, nothing moves yet"): \(back.turns.map(\.id)) \(back.sends - sends)")
+            var counts: Set<Int> = []
+            back.begin()
+            check(await until { counts.insert(back.turns.count); return back.turns.last?.id == "load-3" }, "Its program has said it")
+            check(counts == (records ? [3] : [2, 3]) && back.sends == sends + 1 && back.stood == nil && back.openTurn == nil,
+                  "Said again, all three are there at once, and the column went to the newest once: \(counts.sorted()) \(back.sends - sends)")
+            await back.end()
+        }
+        // Nothing was said there: the column stays where it was.
+        let same = ChatSessionController(harness: "vibe", folder: root.path, model: "m", session: session) { _ in SayingAgainEngine(harness: "vibe", turns: said(2)) }
+        same.keep(ChatLeft(session: session, turns: [turn("live", 1), turn("live", 2)], stood: .row("live-1", by: 40)))
+        let sends = same.sends
+        same.load(ChatHistory(turns: [turn("read", 1), turn("read", 2)]))
+        same.begin()
+        check(await until { same.turns.last?.id == "load-2" } && same.sends == sends && same.stood == .row("live-1", by: 40), "With nothing new nothing moves")
+        await same.end()
+        // Records that are read only once the program runs don't bring the same turns twice.
+        let late = ChatSessionController(harness: "claude", folder: root.path, model: "m", session: session) { _ in FakeChatEngine(harness: "claude") }
+        late.keep(ChatLeft(session: session, turns: [turn("live", 1), turn("live", 2)]))
+        late.begin()
+        _ = await until { late.phase == .running }
+        late.load(ChatHistory(turns: [turn("read", 1), turn("read", 2)]))
+        check(late.turns.map(\.id) == ["read-1", "read-2"], "Read late, each turn is there once: \(late.turns.map(\.id))")
+        await late.end()
     }
 
     /// QA round 6, S5: Oh My Pi keeps the reply the person stopped, with its times, but does not say it again as it

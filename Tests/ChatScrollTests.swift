@@ -59,7 +59,8 @@ private struct BesideView: View {
 /// A chat in a window that is never shown, and its column.
 @MainActor private final class ScrolledChat {
     let beside = Beside()
-    let name: String, state: PickerState, chat: OpenChat, conversation: ChatSessionController, fake = FakeChatEngine(), window: NSWindow, watch: ScrollWatch
+    let name: String, state: PickerState, chat: OpenChat, fake = FakeChatEngine(), window: NSWindow, watch: ScrollWatch
+    private(set) var conversation: ChatSessionController
     private(set) var column: NSScrollView!
     /// How long the column has been.
     var lengths: Set<CGFloat> = []
@@ -106,6 +107,24 @@ private struct BesideView: View {
         try await rest(900)
         try await rest(100)
     }
+    /// The chat went to its terminal and is back: another conversation with what this one left, and its column.
+    func back(harness: String, _ engine: any ChatEngine) async throws {
+        let left = ChatLeft(session: "back", turns: conversation.turns, rows: conversation.rows, folds: conversation.folds, stood: conversation.rows.place,
+                            seam: conversation.seam)
+        window.contentView = nil
+        _ = chat.leaveChat()
+        try await Task.sleep(for: .milliseconds(20))
+        conversation = ChatSessionController(harness: harness, folder: chat.folder, model: Tests.large, session: "back") { _ in engine }
+        conversation.keep(left)
+        chat.enterChat(conversation, resting: true)
+        window.contentView = NSHostingView(rootView: BesideView(beside: beside, state: state, chat: chat, conversation: conversation))
+        for _ in 0 ..< 60 {
+            try await rest(5)
+            column = views(ChatScrollWatch.Finder.self).first?.enclosingScrollView
+            if let column, column.documentView!.frame.height > 300 { break }
+        }
+        for _ in 0 ..< 6 { try await rest(10) }
+    }
     func rest(_ milliseconds: Int = 2) async throws {
         try await Task.sleep(for: .milliseconds(milliseconds))
         window.contentView?.layoutSubtreeIfNeeded()
@@ -148,6 +167,7 @@ extension Tests {
         try await chatScrollShapes(root, watch)
         try await chatScrollRead(root, watch)
         try await chatScrollOpened(root, watch)
+        try await chatScrollBack(root, watch)
         try await chatScrollRuns(root, watch)
         try await chatScrollLong(root, watch)
         try await chatScrollBeside(root, watch)
@@ -266,6 +286,57 @@ extension Tests {
             }
             check(off.isEmpty, "\(name) is as long wherever it is scrolled to, once its rows have been seen: \(off.first ?? "")")
         }
+    }
+
+    // MARK: To the terminal and back
+
+    /// Back from its terminal the column stands where the person was, and stays there as the records are read and as the harness has
+    /// said the conversation again, each under ids of their own. Where they wrote on in the terminal it goes to the newest.
+    @MainActor private static func chatScrollBack(_ root: URL, _ watch: ScrollWatch) async throws {
+        let words = "The totals are put together in one place now, and rounded once, where they are shown, so that a cart of many lines adds up."
+        func events(_ tag: String, _ turn: Int) -> [ChatEvent] {
+            [.user(id: "\(tag)u\(turn)", ChatUserMessage(text: "Question \(turn)"))] + (0 ..< turn % 4).flatMap { call("\(tag)c\(turn)-\($0)", .execute, "npm test \($0)", output: "done") }
+                + [.text(id: "\(tag)a\(turn)", String(repeating: words + "\n\n", count: 1 + turn % 3))]
+        }
+        func turns(_ tag: String, _ count: Int) -> [ChatTurn] {
+            talk(count) { events(tag, $0) }.map { ChatTurn(id: tag + $0.id, items: $0.items, stop: $0.stop) }
+        }
+        func said(_ tag: String, _ count: Int) -> [ChatEvent] {
+            (0 ..< count).flatMap { [.turnStarted(id: "\(tag)turn-\($0)")] + events(tag, $0) + [.turnEnded(.endTurn, usage: nil)] }
+        }
+        for part in [0.45, 0, 1.0] {
+            let open = try await ScrolledChat(root, "A chat that goes to its terminal", turns("", 24), size: CGSize(width: 824, height: 640), watch: watch)
+            try await open.toEnd()
+            try await open.go(open.least)
+            try await open.through(300, up: false)
+            if part < 1 { try await open.go(open.least + (open.most - open.least) * part, rest: 40) } else { try await open.toEnd() }
+            let place = open.end.offset, length = open.length, pinned = open.conversation.rows.place == .end
+            check(pinned == (part == 1), "It stands \(part) of the way: \(open.conversation.rows.place.map { "\($0)" } ?? "nowhere")")
+            var off: [String] = []
+            func look(_ when: String) { if abs(open.end.offset - place) > 1 || abs(open.length - length) > 1 { off.append("\(when): \(open.end.offset) of \(open.length), was \(place) of \(length)") } }
+            try await open.back(harness: "vibe", SayingAgainEngine(harness: "vibe", turns: said("again-", 24), pace: .milliseconds(1)))
+            look("shown again")
+            open.conversation.load(ChatHistory(turns: turns("read-", 24)))
+            for _ in 0 ..< 10 { try await open.rest(5); look("its records are read") }
+            open.conversation.begin()
+            for _ in 0 ..< 400 where open.conversation.turns.last?.id != "again-turn-23" { try await open.rest(5); look("the harness says it again") }
+            for _ in 0 ..< 90 { try await open.rest(10); look("it has said it") }
+            check(open.conversation.turns.last?.id == "again-turn-23" && off.isEmpty, "Back from the terminal it is where it was, \(part) of the way, and stays: \(off.prefix(3))")
+            check((open.conversation.rows.place == .end) == pinned, "and it keeps to its end as before, or doesn't")
+            await open.close()
+        }
+        let open = try await ScrolledChat(root, "A chat that went on in its terminal", turns("", 24), size: CGSize(width: 824, height: 640), watch: watch)
+        try await open.toEnd()
+        try await open.go(open.most * 0.4, rest: 40)
+        try await open.back(harness: "vibe", SayingAgainEngine(harness: "vibe", turns: said("again-", 26), pace: .milliseconds(1)))
+        open.conversation.load(ChatHistory(turns: turns("read-", 26)))
+        for _ in 0 ..< 80 { try await open.rest(10) }
+        check(abs(open.end.gap) <= 1, "With two turns more from the terminal it is at the newest: \(open.end.gap)")
+        open.conversation.begin()
+        for _ in 0 ..< 400 where open.conversation.turns.last?.id != "again-turn-25" { try await open.rest(5) }
+        for _ in 0 ..< 40 { try await open.rest(10) }
+        check(abs(open.end.gap) <= 1 && open.conversation.turns.count == 26, "and still as the harness has said them: \(open.end.gap)")
+        await open.close()
     }
 
     // MARK: What is read stays

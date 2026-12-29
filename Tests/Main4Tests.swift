@@ -688,6 +688,8 @@ extension Tests {
         }
         func release(_ lock: Int32) { precondition(flock(lock, LOCK_UN) == 0 && close(lock) == 0) }
         desk.select(Project(path: paths[0]))
+        // The folder that the second copy handed over is being written down.
+        await desk.settled()
         check(delegate.applicationShouldTerminate(app) == .terminateNow && !desk.busy, "With nothing being saved, Quit does not wait")
         var lock = hold()
         desk.perform(.pin)

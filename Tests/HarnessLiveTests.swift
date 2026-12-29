@@ -565,6 +565,10 @@ extension Tests {
             await liveQuit(run)
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "switch" {
+            await liveSwitch(run)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "outside" {
             await liveOutside(run)
             try run.finish(shape: nil, compared: false)
@@ -1404,6 +1408,76 @@ extension Tests {
         let lines = calls.map { "\(ChatToolWords.verb($0)) \($0.title), \(ChatToolSummary.of($0)?.text ?? "nothing"), \($0.output.debugDescription)" }
         run.say("quit while it asked", asks && run.file("never.txt") == nil && calls.last.map { ![.failed, .done].contains($0.status) || $0.denied } != false,
                 "asked \(asks), \(history == nil ? "no records" : "\(history!.turns.count) turns, ended \(history!.turns.last?.stop.map { "\($0)" } ?? "open")"), its line: \(lines.isEmpty ? "none" : lines.joined(separator: " | "))")
+    }
+
+    /// A chat goes to its terminal and comes back (`OpenChat.switchToTerminal`, `switchToChat`), with the turns the column had, the
+    /// harness's own records and its program going on with the conversation. The second time somebody has written on in between.
+    @MainActor private static func liveSwitch(_ run: LiveRun) async {
+        let harness = run.harness, word = harness == "claude" ? "bash" : "cmd"
+        struct Look: Hashable, CustomStringConvertible {
+            var turns: Int, calls: Int, open: Bool, busy: Bool, reads: Bool
+            @MainActor init(_ chat: ChatSessionController) {
+                turns = chat.turns.count { $0.items.contains { if case .user = $0.content { true } else { false } } }
+                calls = chat.items.count { if case .tool = $0.content { true } else { false } }
+                (open, busy, reads) = (chat.openTurn != nil, chat.busy, chat.rereads)
+            }
+            var description: String { "\(turns) turns \(calls) calls" + (open ? " OPEN" : "") + (busy ? " BUSY" : "") + (reads ? " READING" : "") }
+        }
+        func records(_ session: String) async -> ChatHistory? {
+            var acp = AcpHistory.Places()
+            acp.hermes = homeURL.appendingPathComponent(".hermes/state.db")
+            let project = run.project, places = acp, claude = homeURL.appendingPathComponent(".claude/projects")
+            return await Task.detached { harness == "hermes" ? AcpHistory.read(harness: harness, session: session, folder: project, places: places)
+                : ChatHistory.read(harness: harness, folder: project, session: session, claude: claude, pictures: nil) }.value
+        }
+        func left(_ chat: ChatSessionController, _ session: String) -> ChatLeft {
+            ChatLeft(session: session, permission: chat.permission, marks: chat.marks, turns: chat.turns, seen: chat.seen, took: chat.took, thought: chat.thought,
+                     figures: chat.meter.figures, rows: chat.rows, folds: chat.folds, stood: .end, seam: chat.seam)
+        }
+        /// Comes back from the terminal, and says all that the column looked like until a second after the harness was there.
+        func back(_ name: String, _ kept: ChatLeft, _ whole: Look, more: Int) async -> ChatSessionController {
+            let chat = run.chat(kept.session)
+            var looks: [Look] = []
+            func look() { let now = Look(chat); if looks.last != now { looks.append(now) } }
+            chat.keep(kept)
+            look()
+            let sends = chat.sends, history = await records(kept.session)
+            look()
+            chat.load(history)
+            look()
+            let began = ContinuousClock.now
+            chat.begin()
+            var there: ContinuousClock.Instant?
+            _ = await run.until(.seconds(60)) {
+                look()
+                if there == nil, chat.running, chat.turns.first?.id != history?.turns.first?.id && chat.turns.first?.id != kept.turns.first?.id || chat.running && !chat.capabilities.replays { there = .now }
+                return there.map { ContinuousClock.now > $0 + .seconds(1) } ?? (ContinuousClock.now > began + .seconds(20)) || !chat.active
+            }
+            let still = looks.allSatisfy { !$0.open && !$0.busy && !$0.reads && $0.turns >= whole.turns }, last = Look(chat)
+            run.say(name, still && last.turns == whole.turns + more && chat.sends == sends + (more > 0 ? 1 : 0) && looks.count <= 2 + more + (history == nil ? 0 : 1),
+                    "\(looks) records \(history.map { "\($0.turns.count) turns" } ?? "none"), its own after \(there.map { "\(began.duration(to: $0))" } ?? "never"), went to the newest \(chat.sends - sends) times")
+            return chat
+        }
+        let first = run.chat()
+        for turn in 1 ... 3 { _ = await run.turn(first, "[\(word) echo \(turn) > switch-\(turn).txt] Write number \(turn)") }
+        guard let session = first.session else { return run.say("switch, a chat of three turns", false, run.last(first)) }
+        let whole = Look(first), kept = left(first, session)
+        run.say("switch, a chat of three turns", whole.turns == 3 && whole.calls >= 3 && !whole.open, "\(whole)")
+        await run.end(first)
+        let second = await back("switch, back with nothing new", kept, whole, more: 0)
+        let again = left(second, session)
+        await run.end(second)
+        // As from the terminal: another run of the harness goes on with it.
+        let other = run.chat(session)
+        other.load(await records(session))
+        _ = await run.turn(other, "[\(word) echo 4 > switch-4.txt] Write number 4")
+        run.say("switch, gone on elsewhere", run.file("switch-4.txt") != nil, run.last(other))
+        await run.end(other)
+        let third = await back("switch, back with a turn more", again, whole, more: 1)
+        // The next message goes on under all of it.
+        let next = await run.turn(third, "[\(word) echo 5 > switch-5.txt] Write number 5")
+        run.say("switch, and on", next.ended && Look(third).turns == whole.turns + 2 && run.file("switch-5.txt") != nil, "\(Look(third)) \(run.last(third))")
+        await run.end(third)
     }
 
     /// What commands change in a folder beside the project: the chat lists it, asked first and not asked, and nothing that the person does there

@@ -274,6 +274,14 @@ final class ChatRowHeights: Sendable {
         built = heights.places(from: top - room, to: top + room * 2)
     }
 
+    /// Where the column stands: at its end, or this far below the top of a row.
+    enum Place: Equatable { case end, row(String, by: CGFloat) }
+    var place: Place? {
+        if ended { return .end }
+        guard let anchor, let shows, let top = heights.top(anchor.id) else { return nil }
+        return .row(anchor.id, by: shows.top - top)
+    }
+
     // MARK: What the column's scroll says
 
     /// How far the row that holds its place has been moved by what is above it, since the column was last put right.

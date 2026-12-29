@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.7
+
+### Mended
+
+- **A chat that comes back from its terminal stays as it was.** It was read anew each time, and with every harness but Claude Code it then ran once more before your eyes, one step after the other. Now its turns are there at once, at the place where you were, and what you wrote in the terminal stands under them. The same goes for a harness that starts again, as with another model. How full the context is stays in the status bar too.
+- **Aster is larger in the First Steps**, so that you see what it does.
+
 ## 1.0.6
 
 ### New

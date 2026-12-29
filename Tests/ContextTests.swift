@@ -1577,7 +1577,8 @@ extension Tests {
             return made.get() == 1 ? qwenFirst : qwenAgain
         }
         let resume = state.terminals.chatMode.resume
-        state.terminals.chatMode.resume = { _, _, _ in }
+        // As the terminal that takes its place does (`PickerState.open`).
+        state.terminals.chatMode.resume = { [weak state] chat, session, _ in state?.leaveCounts(of: chat, goesOn: session == chat.conversationID) }
         let qwen = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "qwen", mode: .resume, phase: .running, activity: .idle)
         qwen.note(session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e76")
         add(qwen)
@@ -1594,6 +1595,9 @@ extension Tests {
               "Back in the Chat view, before its engine counts again, the status bar says it: \(qwenFigure() ?? "-")")
         await qwenAgain.say(.usage(ChatUsage(context: 17 * 1024, window: 32_768)))
         check(await until { qwenFigure() == "17K of 32K" }, "The engine's new count takes its place: \(qwenFigure() ?? "-")")
+        await state.move(qwen, to: .terminal)
+        state.leaveCounts(of: qwen, goesOn: false)
+        check(state.carriedContext[qwen.id] == nil, "With another conversation in the row, or another model, it goes")
         state.terminals.close(qwen)
         state.terminals.chatMode.resume = resume
         state.catalog = Catalog(state: .offline)

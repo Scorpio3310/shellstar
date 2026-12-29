@@ -924,8 +924,12 @@ extension Tests {
 
         // The program says them and hangs before it is there: no turn is said to have lost its Undo, and the number stands.
         let stuck = try await back(SayingAgainEngine(harness: "qwen", turns: said(it.chat.turns), hangs: true), it.chat.turns, it.keeper, bench.project)
+        let had = stuck.turns.map(\.id)
         stuck.begin()
-        let stands = try await through(stuck, "again-2")
+        var stands = Set<Int>()
+        let waits = ContinuousClock.now + .milliseconds(600)
+        while ContinuousClock.now < waits { stands.insert(ChatChangesStrip.files(of: stuck).count); try? await Task.sleep(for: .milliseconds(5)) }
+        check(stuck.turns.map(\.id) == had, "again: the column keeps the turns it had while the program hangs: \(stuck.turns.map(\.id))")
         check(stands == [3] && stuck.turns.allSatisfy { stuck.undo.card($0.id, files: [], busy: false).foot?.hasPrefix("Can’t be undone") != true }, "again: while a program hangs the strip keeps its number: \(stands)")
         await stuck.end()
 

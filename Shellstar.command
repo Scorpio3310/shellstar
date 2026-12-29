@@ -17,7 +17,7 @@
 
 shopt -s extglob
 
-VERSION="1.0.6"
+VERSION="1.0.7"
 APP_TITLE="Shellstar"
 
 # ── paths ───────────────────────────────────────────────────────────────────

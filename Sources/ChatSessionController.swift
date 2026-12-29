@@ -399,11 +399,25 @@ final class ChatSessionController {
     /// The finished turns' blocks, for the column.
     @ObservationIgnored let blocks = ChatBlock.Kept()
     /// How tall the column's rows are, and which of them are built (ChatRows.swift).
-    @ObservationIgnored let rows = ChatRowTable()
+    @ObservationIgnored private(set) var rows = ChatRowTable()
+    /// Where the column stood as the chat went to its terminal: it opens there again (see `ChatLeft`).
+    @ObservationIgnored var stood: ChatRowTable.Place?
     /// The matches of what find looks for, for the column.
     @ObservationIgnored let found = ChatFinding.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
+    /// What it has said of them so far. Nobody sees it come: the turns the column has stay as they are until all of it is there,
+    /// and then it takes their place at once (`adopt`). Else a finished chat ran before the person's eyes from its first message
+    /// on, with a Stop button, each time its harness started again.
+    @ObservationIgnored private var again: ChatTranscript?
+    @ObservationIgnored private var agentsAgain = ChatAgents()
+    /// What the app itself wrote under the turns meanwhile, which goes under the ones said again too.
+    @ObservationIgnored private var meanwhile: [ChatEvent] = []
+    /// Shows what was said again where the program goes quiet before it is there, and the column has nothing else.
+    @ObservationIgnored private var quietAgain: Task<Void, Never>?
+    @ObservationIgnored var patienceAgain = Duration.seconds(2)
+    /// The harness says the conversation again, and the column has nothing of it to show yet.
+    private(set) var rereads = false
     /// Which of the turn's calls ran side by side.
     @ObservationIgnored private var order = StepOrder()
     /// It is at it: the turns here are not all of them yet.
@@ -654,8 +668,9 @@ final class ChatSessionController {
         earlier = carry(marks, into: carry(kept, into: history.turns))
         restored = !earlier.isEmpty
         if earlier.contains(where: { $0.items.contains(where: ChatAgentWords.starts) }) { hasAgents = true }
-        // Back from its terminal, a chat has turns of this run of the app in its records too.
-        seam = kept.isEmpty ? earlier.last?.id : nil
+        // Back from its terminal, a chat has turns of this run of the app in its records too: the mark stays where it was (`carry`).
+        if kept.isEmpty { seam = earlier.last?.id }
+        if !kept.isEmpty { wentOn(from: kept, to: earlier) }
         before = history.usage
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
         if let mode = history.permission { follow(mode) }
@@ -669,9 +684,11 @@ final class ChatSessionController {
     /// says them again itself, nor of a conversation that was cleared since. The run goes on in its own mode and effort.
     private func late(_ history: ChatHistory?) {
         guard let history, let firstRun, !cleared, !capabilities.replays else { return }
-        let past = carry(marks, into: carry(kept, into: Self.past(history.turns, before: firstRun, own: turns)))
+        // The ones that stood here meanwhile are among them, and not this run's own.
+        let own = earlier.filter { turn in !kept.contains { $0.id == turn.id } }
+        let past = carry(marks, into: carry(kept, into: Self.past(history.turns, before: firstRun, own: Self.joined(own, transcript.turns))))
         guard !past.isEmpty else { return }
-        earlier = Self.joined(past, earlier)
+        earlier = Self.joined(past, own)
         restored = true
         seam = past.last?.id
         if before == nil { before = history.usage }
@@ -696,6 +713,12 @@ final class ChatSessionController {
     func keep(_ left: ChatLeft) {
         kept = left.turns
         shownLeft = left.turns
+        // They stand in the column until the records are read, which may take a while: the terminal's program has to go first.
+        if earlier.isEmpty { earlier = left.turns }
+        if let rows = left.rows { self.rows = rows }
+        folds = left.folds
+        stood = left.stood
+        seam = left.seam
         marks = left.marks
         seen.merge(left.seen) { mine, _ in mine }
         took.merge(left.took) { mine, _ in mine }
@@ -714,6 +737,12 @@ final class ChatSessionController {
         }
         for (old, new) in places where old != new { meter.figures[new] = meter.figures[new] ?? meter.figures[old] }
         checker?.renamed(places)
+        if folds != ChatFolds() {
+            let now = Dictionary(turns.map { ($0.id, $0) }) { first, _ in first }
+            folds.rename(before.reduce(into: [:]) { names, old in
+                if let turn = places[old.id].flatMap({ now[$0] }) { names.merge(Self.names(of: old, in: turn)) { first, _ in first } }
+            })
+        }
         if let named = seam.flatMap({ places[$0] }) { seam = named }
         for turn in turns {
             guard let began = turn.began, seen[turn.id] == nil else { continue }
@@ -723,6 +752,26 @@ final class ChatSessionController {
             if let asked, seen[asked.id] == nil { seen[asked.id] = began }
         }
         return turns
+    }
+
+    /// What a turn and its items are called in the same turn said again: the first message there is the first here, and so on, for each
+    /// sort of which there are as many.
+    private static func names(of old: ChatTurn, in turn: ChatTurn) -> [String: String] {
+        func sort(_ item: ChatItem) -> String {
+            switch item.content {
+            case .user: "user"
+            case .assistant: "text"
+            case .thinking: "thinking"
+            case .tool: "call"
+            default: "other"
+            }
+        }
+        var names = [old.id: turn.id]
+        let (mine, theirs) = (Dictionary(grouping: old.items, by: sort), Dictionary(grouping: turn.items, by: sort))
+        for (sort, items) in mine where sort != "other" && theirs[sort]?.count == items.count {
+            for (item, now) in zip(items, theirs[sort] ?? []) { names[item.id] = now.id }
+        }
+        return names
     }
 
     /// The turns `said` again, by the records or by the harness as it goes on, with what the column showed `before`
@@ -831,6 +880,7 @@ final class ChatSessionController {
     /// The harness has said the turns again as it went on: what the column showed before that they leave out is put
     /// back (see `carried`).
     private func replayed() {
+        adopt()
         // Under other ids, maybe: what can be undone is found among them again.
         defer {
             undo.arrange(self.turns)
@@ -847,11 +897,74 @@ final class ChatSessionController {
         // live, which the records may not keep (QA round 6, S1).
         let turns = carry(marks, into: carry(shown, into: carry(shownLeft, into: transcript.turns)))
         if turns != transcript.turns { transcript.carry(turns) }
+        if !shownLeft.isEmpty { wentOn(from: shown.isEmpty ? shownLeft : shown, to: self.turns) }
+    }
+    /// The person went on with the conversation in its terminal: back in the Chat view the column goes to the newest of it, as after a
+    /// message sent here, wherever it stood before.
+    private func wentOn(from before: [ChatTurn], to now: [ChatTurn]) {
+        guard now.count(where: Self.prompted) > before.count(where: Self.prompted) else { return }
+        stood = nil
+        sends += 1
+    }
+
+    /// Takes in an event of the turns said again, out of sight. Returns whether that was all there was to do with it.
+    private func rehearse(_ event: ChatEvent) -> Bool {
+        again?.apply(event)
+        _ = agentsAgain.hear(event)
+        quietAgain?.cancel()
+        switch event {
+        // About the program and not about a turn: heard as ever.
+        case .session, .commands, .title, .ended, .cleared, .unsaid, .unread, .unfollowed, .work: return false
+        default: break
+        }
+        if case .user(let id, _) = event, !queued.isEmpty { read(id) }
+        // A program that says it all and is never there: it shows all the same, where nothing else does.
+        guard earlier.isEmpty, again?.openTurn == nil else { return true }
+        quietAgain = Task { [weak self, patienceAgain, run = runs] in
+            try? await Task.sleep(for: patienceAgain)
+            guard !Task.isCancelled, let self, run == runs, again != nil else { return }
+            adopt()
+            repeating = true
+        }
+        return true
+    }
+    /// Whether the event asks the person something now. What was asked in an earlier run has its answer.
+    private static func asks(_ event: ChatEvent) -> Bool {
+        switch event {
+        case .child(_, let inner): asks(inner)
+        case .approval(_, let approval): approval.pending
+        case .question(_, let question): question.pending
+        default: false
+        }
+    }
+    /// What the harness has said again takes the place of the turns the column had, all at once.
+    private func adopt() {
+        guard var said = again else { return }
+        dropAgain(clears: false)
+        if !said.turns.isEmpty, !earlier.isEmpty { (shown, earlier) = (earlier, []) }
+        for event in meanwhile { said.apply(event) }
+        meanwhile = []
+        transcript = said
+        agents = agentsAgain
+        if !agents.all.isEmpty { hasAgents = true }
+    }
+    private func dropAgain(clears: Bool = true) {
+        quietAgain?.cancel()
+        (again, quietAgain) = (nil, nil)
+        if rereads { rereads = false }
+        if clears { meanwhile = [] }
+    }
+    /// The run is over before it had said all of it: the column keeps what it has, else it shows what came.
+    private func cutAgain() { if earlier.isEmpty { adopt() } else { dropAgain() } }
+    /// A line of the app's own in the conversation.
+    private func write(_ event: ChatEvent) {
+        transcript.apply(event)
+        if again != nil { meanwhile.append(event) }
     }
 
     /// The conversation has a new name, as the person gave it: the chat's row says it.
     func named(_ title: String) {
-        transcript.apply(.title(title))
+        write(.title(title))
         if let named = transcript.title { heard(.title(named)) }
     }
     /// Does what the person asks of the chat, and says under it why where it does not. Returns whether it did.
@@ -868,7 +981,7 @@ final class ChatSessionController {
     func note(_ line: GitLine) {
         let id = "git-" + UUID().uuidString
         gitLine = id
-        transcript.apply(.notice(id: id, ChatNote(level: .info, text: line.text, git: line)))
+        write(.notice(id: id, ChatNote(level: .info, text: line.text, git: line)))
     }
     /// How long the chat was on its own, and why it stopped: a quiet line after its last turn. Where the turns are not here yet, as in a chat
     /// from the last time the app ran, it waits for them.
@@ -877,7 +990,7 @@ final class ChatSessionController {
         guard !transcript.turns.isEmpty || loaded && !earlier.isEmpty else { return awayLine = note }
         awayLine = nil
         let id = "away-" + record.id.uuidString
-        if !transcript.turns.isEmpty { transcript.apply(.notice(id: id, note)) } else if !earlier[earlier.count - 1].items.contains(where: { $0.id == id }) {
+        if !transcript.turns.isEmpty { write(.notice(id: id, note)) } else if !earlier[earlier.count - 1].items.contains(where: { $0.id == id }) {
             earlier[earlier.count - 1].items.append(ChatItem(id: id, content: .notice(note)))
         }
     }
@@ -886,7 +999,7 @@ final class ChatSessionController {
     }
     /// The app's own answer to a command: a quiet line in the conversation, and the column goes there.
     func tell(_ words: String) {
-        transcript.apply(.notice(id: "app-" + UUID().uuidString, ChatNote(level: .info, text: words)))
+        write(.notice(id: "app-" + UUID().uuidString, ChatNote(level: .info, text: words)))
         sends += 1
     }
     /// Says `text` over the conversation until the next turn has ended.
@@ -974,6 +1087,8 @@ final class ChatSessionController {
         // A harness that says its past turns again as it goes on with a conversation has them take the place of these.
         replaying = made.capabilities.replays && start.resume != nil
         (heardCount, matched, matching, repeating) = (0, nil, nil, false)
+        dropAgain()
+        if replaying { (again, agentsAgain, rereads) = (transcript, agents, earlier.isEmpty) }
         offered(by: made, said: false)
         rewinding = made.rewinding
         let events = made.events, hold = hold
@@ -1720,6 +1835,13 @@ final class ChatSessionController {
             return
         }
         var holds = false
+        // What asks the person now can't wait for the rest: all of it shows, as it comes.
+        if again != nil {
+            if Self.asks(event) {
+                adopt()
+                repeating = true
+            } else if rehearse(event) { return }
+        }
         // Codex goes on with a conversation by saying its turns again: they replace the ones read from its records.
         if replaying, case .turnStarted = event, !earlier.isEmpty {
             shown = earlier
@@ -1918,6 +2040,7 @@ final class ChatSessionController {
         guard run == runs else { return }
         if case .ended = phase { return }
         takeWaiting(run)
+        cutAgain()
         repeating = false
         var error: String?
         if case .ended(let said) = transcript.session.status { error = said }
@@ -1967,6 +2090,7 @@ final class ChatSessionController {
         guard run == runs else { return }
         fetched()
         takeWaiting(run)
+        cutAgain()
         if case ChatEngineError.setup(let problem) = error { setup = problem }
         if case ChatEngineError.unread(let loss) = error {
             lose(loss)

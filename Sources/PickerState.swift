@@ -4217,11 +4217,7 @@ final class PickerState {
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {
-            chatFacts[replacing.id] = nil
-            chatContext[replacing.id] = nil
-            rolloutContext[replacing.id] = nil
-            carriedContext[replacing.id] = nil
-            contextCounters[replacing.id] = nil
+            leaveCounts(of: replacing, goesOn: mode == .resume && session != nil && session == replacing.conversationID && model == replacing.model)
             // Another conversation in the row is another chat: a site let through for the one before stays behind.
             if mode != .resume || session == nil || session != replacing.conversationID { takePasses(replacing.id, tool, session) }
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)

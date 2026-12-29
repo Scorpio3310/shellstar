@@ -338,9 +338,10 @@ extension Tests {
               && events.all.contains { if case .notice("r-1", let note) = $0 { note.text == "Reviewing current changes" } else { false } },
               "The review says what it reviews, and its findings are the reply")
         try await engine.run(command("new"), arguments: "")
-        check(wrote("thread/start")?["cwd"]?.string == "/Users/person/project"
-              && events.all.contains { if case .cleared(let id) = $0 { id == fresh } else { false } }
-              && events.all.contains { if case .session(let id, _, _) = $0 { id == fresh } else { false } },
+        let begun = await events.wait { all in
+            all.contains { if case .cleared(let id) = $0 { id == fresh } else { false } } && all.contains { if case .session(let id, _, _) = $0 { id == fresh } else { false } }
+        }
+        check(wrote("thread/start")?["cwd"]?.string == "/Users/person/project" && begun,
               "/new starts a thread in the same folder, and the chat goes on in it")
         check(script.mismatches.isEmpty && script.done, "Codex was asked what the session has, in order: \(script.mismatches.prefix(2))")
         await engine.stop()

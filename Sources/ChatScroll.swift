@@ -52,7 +52,7 @@ import AppKit
     /// The column has just been opened at the start of a turn, which it keeps at its top while it is laid out (see `open`),
     /// and the turn's first row, with the room over it.
     @ObservationIgnored private var opening = false
-    @ObservationIgnored private var head: (row: String, above: CGFloat)?
+    @ObservationIgnored private var head: (row: String, above: CGFloat, by: CGFloat?)?
     /// The row that find takes the column to, until it is there.
     @ObservationIgnored private var wanted: (row: String, part: CGFloat)?
     /// The column let go of its end for something that is to open or has opened, and nobody has moved it since.
@@ -263,12 +263,13 @@ import AppKit
     /// that shows whole is at the column's end, which the column then keeps to. That is kept so for as long as the column
     /// is laid out, as some of its rows are a guess at first. After that nothing holds it: an open chat never moves by
     /// itself.
-    func open(at row: String, above: CGFloat) {
+    /// `by`: not its start but where the person was, so far below the row's top.
+    func open(at row: String, above: CGFloat = 0, by: CGFloat? = nil) {
         finding = nil
         wanted = nil
         keep(false)
         opening = true
-        head = (row, above)
+        head = (row, above, by)
         opens += 1
         let count = opens
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
@@ -291,7 +292,7 @@ import AppKit
     private func begin() {
         guard view != nil, let head, let top = rows.heights.top(head.row) else { return }
         let now = last, end = max(-now.top, now.length - now.room)
-        let place = max(-now.top, ChatColumn.over + top + head.above - now.top - Self.over)
+        let place = max(-now.top, ChatColumn.over + top + (head.by ?? head.above - now.top - Self.over))
         set(place >= end - 1)
         rows.hold(head.row)
         guard abs(now.offset - min(place, end)) > 1 else { return }

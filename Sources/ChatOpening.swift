@@ -88,7 +88,7 @@ struct ChatOpening: View {
 
     /// Not while the turns of a conversation from before are read, nor while the folder waits for the person's trust:
     /// that is the one question then.
-    static func shows(_ conversation: ChatSessionController) -> Bool { conversation.loaded && conversation.folderTrust == nil }
+    static func shows(_ conversation: ChatSessionController) -> Bool { conversation.loaded && !conversation.rereads && conversation.folderTrust == nil }
     /// Things to begin with are for a new conversation whose program runs, or is on its way. In a folder that is not
     /// trusted nothing runs, also after Not Now, and a chat from before begins where it was.
     static func begins(_ conversation: ChatSessionController) -> Bool { shows(conversation) && conversation.active && !conversation.recorded }

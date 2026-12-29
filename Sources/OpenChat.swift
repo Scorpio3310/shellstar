@@ -1177,4 +1177,9 @@ struct ChatLeft {
     var thought: [String: TimeInterval] = [:]
     var figures: [String: ChatTurnFigures] = [:]
     var ultracode: Bool? = nil
+    /// How the column stood: its rows with their heights, what the person had opened in it, and where they were in it.
+    var rows: ChatRowTable? = nil
+    var folds = ChatFolds()
+    var stood: ChatRowTable.Place? = nil
+    var seam: String? = nil
 }

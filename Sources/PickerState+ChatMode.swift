@@ -239,6 +239,16 @@ extension PickerState {
         }
     }
 
+    /// What was known of a row's context goes as something else runs in it. The count that goes across a move stays where the same
+    /// conversation goes on with the same model, as in the terminal that it was carried to (`carry`): else it was gone before it was said.
+    func leaveCounts(of chat: OpenChat, goesOn: Bool) {
+        chatFacts[chat.id] = nil
+        chatContext[chat.id] = nil
+        rolloutContext[chat.id] = nil
+        contextCounters[chat.id] = nil
+        if !goesOn { carriedContext[chat.id] = nil }
+    }
+
     /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
     /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone. `draft`: the chat
     /// written on the project's page, which is that new chat unless the project's choices have changed since. `quietly`:

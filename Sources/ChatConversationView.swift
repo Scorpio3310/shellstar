@@ -110,7 +110,7 @@ struct ChatConversationView: View {
         let rows = conversation.rows
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if blocks.isEmpty, !conversation.loaded { reading }
+                if blocks.isEmpty, !conversation.loaded || conversation.rereads { reading }
                 // Each block has its own room over it (see `ChatRhythm`). Not a `LazyVStack`: see ChatRows.swift.
                 ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize, reading: state.reading))) { row in
                     let entry = row.entry
@@ -259,6 +259,14 @@ struct ChatConversationView: View {
         if let row = conversation.question {
             scroll.asks(row, above: placed.first { $0.id == row }?.above ?? 0)
             return scroll.toQuestion()
+        }
+        // Back from its terminal: where the person was.
+        if let stood = conversation.stood {
+            conversation.stood = nil
+            switch stood {
+            case .end: return scroll.toEnd()
+            case .row(let row, let by): if placed.contains(where: { $0.id == row }) { return scroll.open(at: row, by: by) }
+            }
         }
         guard conversation.transcript.openTurn == nil, let start = ChatBelow.start(placed, of: conversation.turns.last),
               let first = placed.first(where: { $0.id == start }) else { return scroll.toEnd() }

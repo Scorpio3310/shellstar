@@ -7,15 +7,25 @@ import SwiftUI
 struct FirstStepsPane: View {
     let state: PickerState
     let step: FirstStep
+    @State private var high: CGFloat = 0
 
     var body: some View {
-        switch step {
-        case .model, .place: FirstExample(state: state, place: step == .model ? .chat : state.firstPlace, capsule: step == .place)
-        case .look: FirstReply(state: state)
-        case .network: FirstNetworkPage(state: state)
-        case .begin: FirstWindow(state: state)
+        Group {
+            switch step {
+            case .model, .place: FirstExample(state: state, place: step == .model ? .chat : state.firstPlace, capsule: step == .place)
+            case .look: FirstReply(state: state)
+            case .network: FirstNetworkPage(state: state)
+            case .begin: FirstWindow(state: state)
+            }
         }
+        .environment(\.firstCell, FirstAsterView.cell(in: high))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { high = $0 }
     }
+}
+
+extension EnvironmentValues {
+    /// How large a cell of Aster is in the example (`FirstAsterView.cell`).
+    @Entry var firstCell: CGFloat = 1
 }
 
 private extension View {
@@ -113,8 +123,9 @@ private struct FirstField: View {
 private struct FirstStar: View {
     let state: PickerState
     let scene: AsterScene
+    @Environment(\.firstCell) private var cell
     var body: some View {
-        FirstAster(scene: scene, moves: state.asterMoves).frame(width: CGFloat(AsterArt.wide), height: CGFloat(AsterArt.high))
+        FirstAster(scene: scene, moves: state.asterMoves, cell: cell).frame(width: CGFloat(AsterArt.wide) * cell, height: CGFloat(AsterArt.high) * cell)
             .opacity(state.aster ? 1 : 0).padding(.trailing, AsterPlace.end).frame(maxWidth: .infinity, alignment: .trailing).firstColumn().accessibilityHidden(true)
     }
 }
@@ -428,9 +439,21 @@ private struct FirstWindow: View {
 
 // MARK: - Aster
 
-/// Aster on its own, at the size it has over a small composer, doing what it is told. It moves as it does there: Core Animation is given
+/// Aster on its own, doing what it is told, larger than over a composer: here the person meets it. It moves as it does there: Core Animation is given
 /// all of it once, and nothing goes on where nobody sees it.
 final class FirstAsterView: NSView {
+    /// A cell's width in points in an example so high: whole points, so that every screen shows even cells, and in a low window the
+    /// size it has over a small composer, as the words need the room.
+    static func cell(in high: CGFloat) -> CGFloat { high >= 560 ? 2 : 1 }
+    var cell: CGFloat = 1 {
+        didSet {
+            guard cell != oldValue else { return }
+            setFrameSize(intrinsicContentSize)
+            star.frame = bounds
+            invalidateIntrinsicContentSize()
+            play()
+        }
+    }
     var scene = AsterScene.rest { didSet { if scene != oldValue { play(again: true) } } }
     /// Settings › Chats › Let Aster Move.
     var moves = true { didSet { if moves != oldValue { play() } } }
@@ -451,7 +474,7 @@ final class FirstAsterView: NSView {
         layer?.addSublayer(star)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Not from a nib") }
-    override var intrinsicContentSize: NSSize { NSSize(width: AsterArt.wide, height: AsterArt.high) }
+    override var intrinsicContentSize: NSSize { NSSize(width: CGFloat(AsterArt.wide) * cell, height: CGFloat(AsterArt.high) * cell) }
     override func isAccessibilityElement() -> Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -474,7 +497,7 @@ final class FirstAsterView: NSView {
     /// Shows it as it is now, and gives Core Animation how it goes on. `again`: another act begins, after the one before.
     private func play(again: Bool = false) {
         guard let window else { return }
-        let wish = wishes(), next = AsterInk.of(effectiveAppearance, strong: wish.strong), dense = window.backingScaleFactor, pixels = max(1, Int(dense.rounded()))
+        let wish = wishes(), next = AsterInk.of(effectiveAppearance, strong: wish.strong), dense = window.backingScaleFactor, pixels = max(1, Int((cell * dense).rounded()))
         if next != ink { (ink, pictures) = (next, [:]) }
         let now = CACurrentMediaTime()
         guard seen(window), !wish.still, moves else {
@@ -487,7 +510,7 @@ final class FirstAsterView: NSView {
         lay(reel.once, reel.after, reel.ends, dense)
     }
     private func lay(_ once: [AsterTrack], _ after: [(track: AsterTrack, long: Double)], _ ends: Double, _ dense: CGFloat) {
-        let (next, order) = AsterView.lay(once, after, ends, on: parts, cell: 1, dense: dense, from: { _ in 0 }) { picture in
+        let (next, order) = AsterView.lay(once, after, ends, on: parts, cell: cell, dense: dense, from: { _ in 0 }) { picture in
             if pictures[picture] == nil { pictures[picture] = AsterArt.cells(picture).image(ink) }
             return pictures[picture]
         }
@@ -499,7 +522,8 @@ final class FirstAsterView: NSView {
 struct FirstAster: NSViewRepresentable {
     var scene: AsterScene
     var moves = true
+    var cell: CGFloat = 1
     func makeNSView(context: Context) -> FirstAsterView { FirstAsterView() }
-    func updateNSView(_ view: FirstAsterView, context: Context) { (view.moves, view.scene) = (moves, scene) }
+    func updateNSView(_ view: FirstAsterView, context: Context) { (view.cell, view.moves, view.scene) = (cell, moves, scene) }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: FirstAsterView, context: Context) -> CGSize? { nsView.intrinsicContentSize }
 }

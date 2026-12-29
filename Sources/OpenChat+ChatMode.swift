@@ -81,7 +81,8 @@ extension OpenChat {
     /// quit asks about it and keeps it, and no other chat opens its conversation.
     func switchToTerminal() async -> ChatSwitch {
         if let reason = refusal(to: .terminal) { return .refused(reason) }
-        let program = process
+        // Before the column goes.
+        let program = process, stood = conversation?.rows.place
         guard let id = conversationID, let controller = leaveChat(for: .terminal) else { return .refused("The conversation is not known.") }
         moving = .terminal
         defer { moving = nil }
@@ -91,7 +92,8 @@ extension OpenChat {
         leftChatView = ChatLeft(session: id, permission: controller.permission, marks: controller.marks,
                                 reverted: controller.reverted, untold: controller.untold,
                                 turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
-                                figures: controller.meter.figures, ultracode: controller.ultracodeChosen)
+                                figures: controller.meter.figures, ultracode: controller.ultracodeChosen,
+                                rows: controller.rows, folds: controller.folds, stood: stood, seam: controller.seam)
         let written = await recorded(id)
         guard phase == .starting else { return .refused("The chat was closed before it could move.") }
         leftChat()

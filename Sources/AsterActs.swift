@@ -70,6 +70,8 @@ struct AsterTurn: Equatable, Sendable {
     var held = false
     /// A message of the person's is on its way, or goes by itself next.
     var sends = false
+    /// The harness only starts again on a conversation that is there, and nobody has asked it anything yet.
+    var resumes = false
     /// The turn is over and the project's check runs.
     var checks = false
     /// The conversation ends in a failure of this run of the app.
@@ -293,7 +295,7 @@ extension AsterAct {
         if step.writes { return .writes }
         // With no turn of its own any more it waits for them too. While the model itself thinks it doesn't.
         if !step.thinks, turn.awaits || step.delegates || turn.open == nil && crew.works { return .waitsForCrew }
-        if turn.open != nil || turn.sends || [.starting, .working, .stuck].contains(mood) { return .dots }
+        if turn.open != nil || turn.sends || [.working, .stuck].contains(mood) || mood == .starting && !turn.resumes { return .dots }
         if turn.finished != nil { return .finished }
         if mood.over || now >= turn.quiet + AsterPast.awake { return .asleep }
         return .rests
@@ -335,7 +337,8 @@ extension AsterTurn {
         let quiet = seen.flatMap { $0.turn == last?.id ? max($0.at, conversation.heardAt) : nil } ?? conversation.heardAt
         let done = own && open == nil && activity == .done && last?.stop == .endTurn && seen?.turn != last?.id
         let steps = done ? last.map(Self.steps) ?? 0 : 0
-        return AsterTurn(open: open, folder: conversation.folder, awaits: conversation.transcript.crew != nil, held: conversation.held != nil, sends: sends, checks: conversation.holdsEnd,
+        return AsterTurn(open: open, folder: conversation.folder, awaits: conversation.transcript.crew != nil, held: conversation.held != nil, sends: sends,
+                         resumes: open == nil && last != nil && !sends && !conversation.opening, checks: conversation.holdsEnd,
                          failed: conversation.endsInFailure && (own || gone),
                          finished: done ? last?.id : nil, steps: steps, quiet: quiet)
     }

@@ -490,6 +490,20 @@ struct ChatFolds: Equatable, Sendable {
         if flipped.contains(id) { flipped.remove(id) } else { flipped.insert(id) }
     }
 
+    /// The turns and their items have other names now, as a harness says them again: what was open in them stays open. Some are kept with
+    /// a word and a colon before the name.
+    mutating func rename(_ names: [String: String]) {
+        guard !names.isEmpty, self != ChatFolds() else { return }
+        func named(_ id: String) -> String {
+            if let name = names[id] { return name }
+            guard let colon = id.firstIndex(of: ":"), let name = names[String(id[id.index(after: colon)...])] else { return id }
+            return id[...colon] + name
+        }
+        let now = ChatFolds(chosen: Dictionary(chosen.map { (named($0.key), $0.value) }) { $1 }, flipped: Set(flipped.map(named)), watched: Set(watched.map(named)),
+                            kept: Set(kept.map(named)))
+        if now != self { self = now }
+    }
+
     /// Thinking starts closed; a summary of reasoning, which is short and written to be read, starts open.
     static func opensThinking(_ thinking: ChatThinking) -> Bool { !(thinking.summary ?? "").isEmpty }
 }

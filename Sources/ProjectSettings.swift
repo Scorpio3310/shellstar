@@ -40,16 +40,22 @@ struct ProjectSetting: Equatable, Identifiable {
     /// project have no folder of the person's for instructions and a check to be about.
     @MainActor static func all(_ state: PickerState) -> [ProjectSetting] {
         let path = state.path, loose = LooseChats.is(path), terminal = state.chatPlace == .terminal
-        let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: path), terminal: terminal)
+        let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: path), terminal: terminal, byBlock: byBlock(state, path))
         if loose { return [fence, options(state.optionsText, name: state.harness.name)] }
         let known = state.networks.of(path)
-        return [fence, network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal),
-                instructions(state.instructions.summary(path), tool: state.tool), check(state.check(for: path), word: state.checkWord), options(state.optionsText, name: state.harness.name)]
+        let untold = state.newChatsUntold(in: path) ? NetworkWords.untold(project: state.networks.reading, locked: state.networks.locked) : nil
+        return [fence, network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal, tool: state.tool, untold: untold),
+                instructions(state.instructions.summary(path), tool: state.tool, terminal: terminal), check(state.check(for: path), word: state.checkWord), options(state.optionsText, name: state.harness.name)]
     }
 
     private static let inTerminal = "Chats that open in Terminal can’t be kept to a folder"
-    /// `name`: the harness's. `terminal`: new chats open in Terminal.
-    static func fence(name: String, availability: Fence.Availability, setting: Fence.Setting, terminal: Bool = false) -> ProjectSetting {
+    /// Whether a folder's chats are kept to it although nobody chose that: Codex's, with Block Internet.
+    @MainActor static func byBlock(_ state: PickerState, _ path: String) -> Bool {
+        state.chatPlace != .terminal && !Fence.holdsHome(path) && PickerState.alwaysKept(state.tool, state.newSwitches(in: path))
+    }
+    static let keptByBlock = "Codex’s own sandbox can’t run inside Block Internet’s, so these chats are kept to this folder as well"
+    /// `name`: the harness's. `terminal`: new chats open in Terminal. `byBlock`: they are kept without the person's word.
+    static func fence(name: String, availability: Fence.Availability, setting: Fence.Setting, terminal: Bool = false, byBlock: Bool = false) -> ProjectSetting {
         var row = ProjectSetting(kind: .fence, title: "Keep to This Folder", symbol: setting.on ? Fence.lockSymbol : Fence.lockSymbol + ".open",
                                  text: setting.choice == .off ? "Files anywhere" : setting.choice == .keep ? "This folder only" : "This folder only, doesn’t ask", set: setting.on,
                                  help: setting.on ? "Chats change files only in this folder and in temporary folders" : "Chats can read and change whatever you can")
@@ -59,12 +65,15 @@ struct ProjectSetting: Equatable, Identifiable {
             (row.symbol, row.text, row.set, row.help) = (Fence.lockSymbol + ".open", "Folder can’t be kept", false, why)
             if setting.on { (row.note, row.warns) = (terminal ? inTerminal : "\(name) starts no chat here while Keep to This Folder is on", true) }
         case .firstStart(let what): if setting.on { (row.note, row.warns) = (what, true) }
-        case .available: if setting.on, terminal { (row.note, row.warns) = (inTerminal, true) }
+        case .available:
+            if setting.on, terminal { (row.note, row.warns) = (inTerminal, true) }
+            if !setting.on, byBlock { (row.symbol, row.text, row.set, row.note, row.help) = (Fence.lockSymbol, "This folder only", true, keptByBlock, "Chats change files only in this folder and in temporary folders") }
         }
         return row
     }
-    /// `blocked`: new chats start with Block Internet, by the project's word or by Settings'.
-    @MainActor static func network(_ network: ProjectNetwork, doubted: Bool = false, blocked: Bool, terminal: Bool = false) -> ProjectSetting {
+    /// `blocked`: new chats start with Block Internet, by the project's word or by Settings'. `untold`: or for want of an answer, and
+    /// why there is none. `tool`: the project's harness, some of which start no chat with what is set here.
+    @MainActor static func network(_ network: ProjectNetwork, doubted: Bool = false, blocked: Bool, terminal: Bool = false, tool: String = Harness.standard, untold: String? = nil) -> ProjectSetting {
         let off = network.off.sorted(), stands = network.list.map { SiteStand($0, always: true, keeping: .kept) }
         var row = ProjectSetting(kind: .network, title: "Network", symbol: "arrow.up.arrow.down.circle",
                                  text: blocked ? "Internet blocked" : off.isEmpty ? "Internet allowed" : off.count == 1 ? "1 site blocked" : "\(off.count) sites blocked", set: blocked || !off.isEmpty,
@@ -72,20 +81,29 @@ struct ProjectSetting: Equatable, Identifiable {
                                      : "New chats can’t reach " + InstructionsRow.list(off.count > 3 ? off.prefix(2) + ["\(off.count - 2) more"] : off))
         if doubted { (row.note, row.warns) = (NetworkWords.doubt.title, true) }
         else if terminal, blocked || !off.isEmpty { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept off the internet or a site", true) }
+        else if blocked, NetworkBlock.unheld[tool] != nil { (row.note, row.warns) = ("\(Harness.named(tool).name) starts no chat here while Block Internet is on", true) }
+        else if !blocked, !off.isEmpty, PickerState.ruleless(tool) { (row.note, row.warns) = ("\(Harness.named(tool).name) starts no chat here while single sites are blocked", true) }
+        else if blocked, let untold { (row.note, row.warns) = (untold, true) }
         return row
     }
     /// Nil before the folder was read: then nothing is said of what is in it. `tool`: the project's harness. It is orange only where
     /// that one doesn't get them: a CLAUDE.md alone always misses some other, and nothing is wrong for who works with Claude Code.
-    static func instructions(_ summary: InstructionsEditor.Summary?, tool: String = Harness.standard) -> ProjectSetting {
+    /// `terminal`: new chats open in Terminal, where nobody gives them the person's own.
+    static func instructions(_ summary: InstructionsEditor.Summary?, tool: String = Harness.standard, terminal: Bool = false) -> ProjectSetting {
         var row = ProjectSetting(kind: .instructions, title: "Instructions", symbol: "doc.text", text: "Instructions")
         guard let summary else { return row }
         let line = InstructionsRow.line(summary), count = lines(summary)
         row.text = count > 0 ? (count == 1 ? "1 line" : "\(count) lines") + " of instructions" : summary.files.aboveOnly ? "Instructions from above" : "No instructions"
         row.short = count > 0 ? (count == 1 ? "1 line" : "\(count) lines") : nil
         row.set = count > 0 || summary.files.aboveOnly
-        row.warns = ProjectInstructions.reading(tool, summary.files, readsClaude: summary.readsClaude).state == .misses
-        if row.warns { row.note = line.note }
-        row.help = line.empty ? line.help : sentences([line.text, line.help])
+        let state = ProjectInstructions.reading(tool, summary.files, readsClaude: summary.readsClaude).state, name = Harness.named(tool).name
+        let own = ProjectInstructions.lines(summary.personal) > 0
+        // What the help doesn't say by itself.
+        let more = state == .cannot ? row.set ? "\(name) reads its own workspace only" : nil
+            : own && terminal ? "Chats that open in Terminal aren’t given your own" : own && ProjectInstructions.personal(tool).state == .cannot ? "\(name) can’t be given your own" : nil
+        row.warns = state == .misses || more != nil
+        if row.warns { row.note = sentences([state == .misses ? line.note : nil, more]) }
+        row.help = line.empty ? line.help : sentences([line.text, line.help, more])
         return row
     }
     /// How many lines a chat is given: the project's and the person's own. A CLAUDE.md that only names AGENTS.md, or is that same

@@ -137,6 +137,14 @@ extension Tests {
               && PickerState.sitesRefused("openclaw")?.contains("can’t be blocked") == true && PickerState.sitesRefused("openclaw")?.contains("Block Internet") == false,
               "Where it can't hold it says so")
         let row = { ProjectSetting.network($0, doubted: $1, blocked: $2, terminal: $3) }, two = ProjectNetwork(sites: [off, OwnSite(name: "a.example"), on])
+        func by(_ tool: String, _ network: ProjectNetwork, blocked: Bool, untold: String? = nil) -> ProjectSetting { ProjectSetting.network(network, blocked: blocked, tool: tool, untold: untold) }
+        check(by("codex", two, blocked: false).warns && by("codex", two, blocked: false).note == "Codex starts no chat here while single sites are blocked" && !by("codex", two, blocked: true).warns && !by("claude", two, blocked: false).warns,
+              "A harness that starts no chat with sites blocked is said to, in orange: \(by("codex", two, blocked: false).tip)")
+        check(by("openclaw", ProjectNetwork(), blocked: true).note == "OpenClaw starts no chat here while Block Internet is on" && !by("openclaw", ProjectNetwork(), blocked: false).warns && !by("hermes", ProjectNetwork(), blocked: true).warns,
+              "and one that can't be kept off the internet: \(by("openclaw", ProjectNetwork(), blocked: true).tip)")
+        let refused = NetworkWords.untold(project: .refused, locked: false)
+        check(by("claude", ProjectNetwork(), blocked: true, untold: refused).warns && by("claude", ProjectNetwork(), blocked: true, untold: refused).tip.hasPrefix("The Keychain can’t be read. You may want new chats blocked, so they are. ")
+              && NetworkWords.untold(project: .reading, locked: false) == nil && !by("claude", ProjectNetwork(), blocked: true).warns, "Blocked for want of an answer says why, once that is known: \(refused ?? "nothing")")
         check(row(ProjectNetwork(), false, false, true).text == "Internet allowed" && row(ProjectNetwork(), false, false, true).note == nil && !row(ProjectNetwork(), false, false, true).set && row(two, false, false, false).text == "2 sites blocked" && row(two, false, false, false).set
               && row(ProjectNetwork(sites: [off]), false, false, false).text == "1 site blocked" && row(two, false, true, false).text == "Internet blocked" && row(two, true, false, false).warns && row(two, true, false, false).note == NetworkWords.doubt.title
               && row(two, false, false, true).note == "Chats that open in Terminal can’t be kept off the internet or a site" && row(two, false, false, true).warns, "The project's place in the tray")

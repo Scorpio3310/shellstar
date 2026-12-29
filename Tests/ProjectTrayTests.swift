@@ -32,13 +32,18 @@ extension Tests {
         check(first.warns && first.tip.hasPrefix("Start Goose once with this off first. Chats change files only") && !fence(.off, .firstStart("Start Goose once.")).warns, "One that has to be started without it first says so, and only where it is on: \(first.tip)")
         check(fence(.keep, terminal: true).warns && fence(.keep, terminal: true).note == "Chats that open in Terminal can’t be kept to a folder" && !fence(.off, terminal: true).warns, "In Terminal it doesn't hold, which is orange as well")
         check(fence(.keep, gateway, terminal: true).note == "Chats that open in Terminal can’t be kept to a folder", "There such a harness does start, and what is said is that")
+        let block = ProjectSetting.fence(name: "Codex", availability: .available, setting: Fence.Setting(.off), byBlock: true)
+        check(block.text == "This folder only" && block.set && !block.warns && block.symbol == "lock" && block.tip.hasPrefix(ProjectSetting.keptByBlock + ". Chats change files only"), "Codex is kept to the folder by Block Internet, and the tray says so and why: \(block.tip)")
+        check(ProjectSetting.fence(name: "Codex", availability: .available, setting: Fence.Setting(.keep), byBlock: true).note == nil, "Where it was chosen there is nothing to explain")
+        let why = ProjectFolderPanel.why(home: false, can: .available, setting: Fence.Setting(.off), name: "Codex", terminal: false, byBlock: true)
+        check(why?.words == ProjectSetting.keptByBlock && why?.warns == false, "and its panel says it over the choices, one of which says Files anywhere: \(String(describing: why))")
     }
 
     private static func trayInstructions() {
-        func said(_ change: (inout InstructionsEditor.Summary) -> Void, tool: String = "claude") -> ProjectSetting {
+        func said(_ change: (inout InstructionsEditor.Summary) -> Void, tool: String = "claude", terminal: Bool = false) -> ProjectSetting {
             var summary = InstructionsEditor.Summary(files: InstructionFiles(folder: "/tmp/shop"))
             change(&summary)
-            return .instructions(summary, tool: tool)
+            return .instructions(summary, tool: tool, terminal: terminal)
         }
         func agents(_ text: String) -> (inout InstructionsEditor.Summary) -> Void { { ($0.files.agents, $0.files.agentsText, $0.files.agentsBytes, $0.files.anyAgents) = ("/tmp/shop/AGENTS.md", text, text.utf8.count, true) } }
         func claude(_ text: String) -> (inout InstructionsEditor.Summary) -> Void { { ($0.files.claude, $0.files.claudeText, $0.files.claudeChain, $0.files.claudeHere, $0.files.anyClaude) = ("/tmp/shop/CLAUDE.md", text, text, true, true) } }
@@ -58,6 +63,12 @@ extension Tests {
         let given = said { claude("One\n")(&$0); $0.readsClaude = true }
         check(!given.tip.contains("Codex") && given.tip.contains("Mistral Vibe"), "Given to every harness that can, only those that can't are named: \(given.tip)")
         check(missed.tip.components(separatedBy: "Codex").count == 2, "Whom they miss is said once")
+        // What the project's harness is never given is said as well, and nothing where there is nothing to give.
+        let mine: (inout InstructionsEditor.Summary) -> Void = { $0.personal = "Mine\n" }
+        let vibe = said(mine, tool: "vibe"), claw = said(agents("One\n"), tool: "openclaw"), outside = said(mine, terminal: true)
+        check(vibe.warns && vibe.note == "Mistral Vibe can’t be given your own" && vibe.tip.hasSuffix("Mistral Vibe can’t be given your own") && !said(agents("One\n"), tool: "vibe").warns, "The person's own lines, for a harness that takes none: \(vibe.tip)")
+        check(claw.warns && claw.note == "OpenClaw reads its own workspace only" && !said({ _ in }, tool: "openclaw").warns, "OpenClaw reads neither: \(claw.tip)")
+        check(outside.warns && outside.note == "Chats that open in Terminal aren’t given your own" && !said(agents("One\n"), terminal: true).warns, "In Terminal nobody gives them the person's own: \(outside.tip)")
         let above = said { $0.files.anyAgents = true }
         check(above.text == "Instructions from above" && above.set, "Those of a folder above are not none: \(above.text)")
     }

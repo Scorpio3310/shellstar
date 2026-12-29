@@ -121,8 +121,7 @@ extension Tests {
         }
 
         // What an earlier version of the app kept: only by the model.
-        let name = "shellstar-owns-" + UUID().uuidString, defaults = UserDefaults(suiteName: name)!
-        defer { UserDefaults.standard.removePersistentDomain(forName: name) }
+        let defaults = LooseDefaults(suiteName: nil)!
         defaults.set(["claude one-30B": all, "claude two-30B": all, "claude claude-haiku-5": ["low"], "pi one-30B": ["off", "high"]], forKey: ChatEffort.Owns.levelsKey)
         defaults.set(["claude one-30B": "high", "claude two-30B": "low"], forKey: ChatEffort.Owns.key)
         let old = ChatEffort.Owns()
@@ -354,6 +353,13 @@ extension Tests {
         check(none.sign == .trouble && none.warns && gone.warns && gone.help == "other-9B is not on oMLX any more", "None chosen, and one that has gone: \(gone.help)")
         let off = word(Catalog(state: .offline)), asks = word(Catalog(state: .checking)), key = word(Catalog(state: .auth))
         check(off.sign == .trouble && off.word == "oMLX stopped" && !off.warns && asks.sign == .busy && asks.word == nil && key.word == "check key", "An engine that is stopped, that is asked and that wants a key: \(off) \(asks) \(key)")
+        // On another engine than the window's: that one is known to run before its list is here.
+        let other = FakeEngine(kind: .ollama, answer: { _ in Catalog(state: .ready) }), away = OpenChat.still(folder: folder.path, model: "two-9B", tool: "claude", phase: .running, engine: other)
+        state.watch.changed([other.identity: .ready])
+        let early = ModelWord.of(state, away)
+        await state.list(other, for: "claude")
+        let late = ModelWord.of(state, away)
+        check(early.sign == .busy && early.help == "Asking Ollama…" && !early.warns && late.sign == .trouble && late.help == "two-9B is not on Ollama any more", "A model isn't said to be gone before there is a list: \(early.help), \(late.help)")
         // In a chat: of the chat's own model.
         let chat = OpenChat.still(folder: folder.path, model: "two-9B", tool: "claude", phase: .running, engine: fake)
         check(word(panelList([panelModel("one-30B", 20, loaded: true), panelModel("two-9B", 5)]), "one-30B", chat).word == "not loaded", "In a chat it is the chat's model")
@@ -439,12 +445,23 @@ extension Tests {
               "Before a reply there would stop it asks: \(state.unloadRequest?.message ?? "nothing")")
         state.cancelUnload()
         check(state.changesElsewhere.isEmpty && row("also-20B").memory?.unloads == true && calls.get().count == before, "Cancel leaves it")
+        // The question may close a moment before its answer comes, which counts all the same, and once.
+        state.toggleLoaded(row("also-20B"), nil)
+        _ = await panelSoon { state.unloadRequest != nil }
+        let question = state.unloadRequest
+        state.cancelUnload()
+        state.confirmUnload(question)
+        state.confirmUnload(question)
+        check(await panelSoon { calls.get().count == before + 1 && calls.get().last == "unload ollama also-20B" && state.changesElsewhere.isEmpty }, "An answer after its question has closed counts: \(calls.get().dropFirst(before))")
+        near.update { models in for index in models.indices where models[index].id == "also-20B" { models[index].loaded = true } }
+        await state.list(fakes[.ollama]!, for: state.tool)
+        let since = calls.get().count
         state.toggleLoaded(row("also-20B"), nil)
         _ = await panelSoon { state.unloadRequest != nil }
         state.confirmUnload(state.unloadRequest)
         check(await panelSoon { calls.get().last == "unload ollama also-20B" && row("also-20B").memory?.unloads == false } && state.unloadRequest == nil, "and Unload unloads it there: \(calls.get())")
         state.confirmUnload(UnloadRequest(id: "also-20B", active: 2, elsewhere: "fake-ollama"))
-        check(calls.get().count == before + 1, "An answer that comes twice starts nothing")
+        check(calls.get().count == since + 1, "An answer that comes twice starts nothing")
         // A list that was asked for before the load, and comes after it, has the last word no longer.
         late.set(true)
         let asked = Task { await state.list(fakes[.ollama]!, for: state.tool) }
@@ -455,6 +472,19 @@ extension Tests {
         late.set(false)
         await asked.value
         check(await panelSoon { state.changesElsewhere.isEmpty } && row("also-20B").memory?.unloads == true, "An answer from before the load is not taken for the state after it: \(String(describing: row("also-20B").memory))")
+        // The window goes to another engine once this one has answered, while the list is asked for again.
+        state.take(.ollama, model: "also-20B")
+        await panelSettled(state) { state.engine.kind == .ollama }
+        await state.refresh()
+        waits.set(0)
+        late.set(true)
+        state.toggleLoaded("near-24B")
+        _ = await panelSoon { calls.get().last == "load ollama near-24B" && waits.get() >= 1 }
+        state.take(.omlx, model: "one-30B")
+        await panelSettled(state) { state.engine.kind == .omlx }
+        let left = state.changesElsewhere.count
+        late.set(false)
+        check(await panelSoon { state.changesElsewhere.isEmpty } && left == 1 && row("near-24B").busy == nil && row("also-20B").memory?.off == false, "A load that is over is over, also where the window left at its end: \(left), \(state.changesElsewhere)")
         await state.settled()
     }
     @MainActor private static func panelSettled(_ state: PickerState, _ done: () -> Bool) async { _ = await panelSoon { done() } }

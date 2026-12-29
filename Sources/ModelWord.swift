@@ -72,6 +72,8 @@ struct ModelWord: Equatable {
         case .running: break
         }
         if id.isEmpty { return ModelWord(sign: .trouble, warns: true, help: "Choose a model") }
+        // It runs, and its list isn't here yet: nothing is said to be missing from it.
+        if ![.ready, .empty].contains(catalog.state) { return ModelWord(sign: .busy, help: "Asking \(name)…") }
         guard let model = catalog.model(id) else {
             // A harness may have a name of its own for the model that answers in its chat.
             guard chat?.conversation?.running != true else { return ModelWord(sign: .unknown) }

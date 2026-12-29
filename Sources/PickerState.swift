@@ -4019,8 +4019,8 @@ final class PickerState {
         guard let request = unloadRequest else { return }
         unloadRequest = nil
         guard request.elsewhere == nil else {
+            // Which engine it was about is kept: the question may close a moment before its answer comes.
             if let target = unloadElsewhere?.engine { changesElsewhere[Self.place(request.id, target)] = nil }
-            unloadElsewhere = nil
             return
         }
         transitions[request.id] = nil
@@ -4053,7 +4053,8 @@ final class PickerState {
             try? await Task.sleep(for: .milliseconds(700))
             await renew()
         }
-        transitions[id] = nil
+        // The window may have gone to another engine while the list was asked for, and taken the change along as one of this one's.
+        (transitions[id], changesElsewhere[Self.place(id, engine)], startsElsewhere[Self.place(id, engine)]) = (nil, nil, nil)
     }
 
     // MARK: Model memory on another engine

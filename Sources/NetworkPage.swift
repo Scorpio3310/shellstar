@@ -163,6 +163,14 @@ extension OpenChat {
         case .read: "Blocked because the Keychain hadn’t answered when the chat started."
         }
     }
+    /// The same of a project whose new chats are blocked so. Nil while the Keychain is asked, which is over in a moment.
+    static func untold(project reading: NetworkBook.Reading, locked: Bool) -> String? {
+        switch reading {
+        case .reading where locked: "Your Keychain is locked. New chats are blocked until it is open"
+        case .refused: "The Keychain can’t be read. You may want new chats blocked, so they are"
+        case .reading, .read: nil
+        }
+    }
     /// Under Skip Statistics and Updates: that it is asked for, and what of it stays.
     static func skip(on: Bool, wait: NetworkWait?, blocked: Bool, harness: String, name: String) -> String {
         if let wait { return waits(wait) }

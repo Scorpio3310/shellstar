@@ -248,7 +248,7 @@ struct ProjectFolderPanel: View {
         let setting = state.fence(for: path), home = Fence.holdsHome(path), can = Fence.availability(state.tool), choice: Fence.Setting.Choice = home ? .off : setting.choice
         VStack(alignment: .leading, spacing: 0) {
             ProjectPanelLook.head("Keep to This Folder", LooseChats.is(path) ? "For chats without a project, from their next start" : "For chats in \(URL(fileURLWithPath: path).lastPathComponent), from their next start")
-            if let why = Self.why(home: home, can: can, setting: setting, name: state.harness.name, terminal: state.chatPlace == .terminal) { ProjectPanelLook.note(why.words, warns: why.warns) }
+            if let why = Self.why(home: home, can: can, setting: setting, name: state.harness.name, terminal: state.chatPlace == .terminal, byBlock: ProjectSetting.byBlock(state, path)) { ProjectPanelLook.note(why.words, warns: why.warns) }
             VStack(spacing: 0) {
                 row(.off, choice, "Files anywhere", "Chats can read and change whatever you can")
                 row(.keep, choice, "This folder only", "They change files only here and in temporary folders, and can’t read your keys or your other projects", off: home || !can.offered)
@@ -262,9 +262,9 @@ struct ProjectFolderPanel: View {
     }
 
     /// What doesn't hold, or why it can't be.
-    static func why(home: Bool, can: Fence.Availability, setting: Fence.Setting, name: String, terminal: Bool) -> (words: String, warns: Bool)? {
+    static func why(home: Bool, can: Fence.Availability, setting: Fence.Setting, name: String, terminal: Bool, byBlock: Bool = false) -> (words: String, warns: Bool)? {
         if home { return ("This folder holds your home folder, so there is nothing to keep the chat out of.", true) }
-        let row = ProjectSetting.fence(name: name, availability: can, setting: setting, terminal: terminal)
+        let row = ProjectSetting.fence(name: name, availability: can, setting: setting, terminal: terminal, byBlock: byBlock)
         return (can.offered ? row.note : row.tip).map { ($0, row.warns) }
     }
     static func also(_ count: Int) -> String { count == 0 ? "No other folder" : count == 1 ? "1 other folder" : "\(count) other folders" }

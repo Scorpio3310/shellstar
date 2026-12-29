@@ -1793,7 +1793,8 @@ final class ChatSessionController {
         case .turnEnded(let stop, let usage):
             if let usage { report(usage, request: false) }
             // By now it has said all that it has: no levels with this model, so that a page says that and not that it isn't known.
-            if let engine, engine.efforts.isEmpty, ChatCapabilities.standard(harness).effort, case .endTurn = stop { owns.keep(levels: [], harness, model) }
+            // Not as an earlier chat is read again, which some do before they say their levels.
+            if !replaying, let engine, engine.efforts.isEmpty, ChatCapabilities.standard(harness).effort, case .endTurn = stop { owns.keep(levels: [], harness, model) }
             if !replaying, notice != nil { notice = nil }
             if !replaying, refusal != nil { refusal = nil }
             if !replaying {

@@ -136,8 +136,16 @@ extension Tests {
         state.browsers.policy.enabled = true
         choose()
         check(state.browsers.shown.isEmpty && !state.browserShown && item?.title == "Show Browser", "Hide Browser closes it again")
-        check(BrowserMenu.window() == nil || NSApp.windows.contains { $0.contentViewController is NSHostingController<PickerView> },
-              "The menu finds the window's state through the window that shows it, and none without one")
+        do {
+            // The window as the app makes it: with anything else in it the whole side pane would be grey in the View menu, and its keys dead.
+            let own = LauncherWindow.make(root: MainView(state: state))
+            check(BrowserMenu.window() === state, "The menu finds the window's state through the window that shows it")
+            own.contentViewController = nil
+            own.close()
+            check(BrowserMenu.window() !== state, "and none without one")
+            let launcher = try String(contentsOfFile: "Sources/Launcher.swift", encoding: .utf8)
+            check(launcher.contains("LauncherWindow.make(root: MainView(state: state)"), "which is what the app puts into it")
+        }
 
         // MARK: Expand Browser
 

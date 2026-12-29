@@ -40,12 +40,11 @@ enum ChatColumn {
     }
 
     /// The page behind the column: white in light, the text background in dark, as a document is.
-    static let page = Color(nsColor: .textBackgroundColor)
+    static let page = ChatHue(usual: .textBackgroundColor, paper: ChatPaper.page)
     /// A card on the page, a little lighter than the page in dark.
-    static let card = tone(.white, rgb(0x232223))
+    static let card = ChatHue(usual: shade(.white, rgb(0x232223)), paper: ChatPaper.card)
     /// The thin line around cards.
-    static let line = tone(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55)))
-    static var lineColor: NSColor { shade(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55))) }
+    static let line = ChatHue(usual: shade(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55))), paper: ChatPaper.line)
     /// The bar beside a quote and beside thinking.
     static let bar = Color(nsColor: barColor)
     static var barColor: NSColor { shade(grey(0, 0.16), grey(1, 0.2), contrast: (grey(0, 0.5), grey(1, 0.55))) }
@@ -55,8 +54,8 @@ enum ChatColumn {
     static let well = tone(grey(0, 0.055), grey(1, 0.09))
     static var wellColor: NSColor { shade(grey(0, 0.055), grey(1, 0.09)) }
     /// The ground of output and of a diff, set into a card.
-    static let inset = tone(rgb(0xF4F4F5), grey(1, 0.05))
-    static let bubble = tone(rgb(0xECECEF), rgb(0x333336))
+    static let inset = ChatHue(usual: shade(rgb(0xF4F4F5), grey(1, 0.05)), paper: ChatPaper.inset)
+    static let bubble = ChatHue(usual: shade(rgb(0xECECEF), rgb(0x333336)), paper: ChatPaper.bubble)
     static let addedColor = shade(rgb(0x196F2A), rgb(0x52CF6B)), added = Color(nsColor: addedColor)
     static let removedColor = shade(rgb(0xB51C21), rgb(0xFC746D)), removed = Color(nsColor: removedColor)
     static let addedGroundColor = shade(rgb(0x30C047, 0.13), rgb(0x30C047, 0.17)), addedGround = Color(nsColor: addedGroundColor)
@@ -207,13 +206,13 @@ struct ChatConversationView: View {
                 .frame(maxWidth: ChatColumn.width)
                 // Over the column and under the dock with its shadow: what Aster stands before while words pass there.
                 .background(alignment: .topTrailing) {
-                    if state.aster { AsterGroundFigure(ground: scroll.ground, size: state.asterSize).offset(x: -AsterPlace.end, y: -state.asterSize.box.height).allowsHitTesting(false).accessibilityHidden(true) }
+                    if state.aster { AsterGroundFigure(ground: scroll.ground, size: state.asterSize, page: ChatColumn.page.on(state.reading)).offset(x: -AsterPlace.end, y: -state.asterSize.box.height).allowsHitTesting(false).accessibilityHidden(true) }
                 }
                 .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
                 .frame(maxWidth: .infinity)
                 .background(alignment: .top) {
                     // The column's text goes under the composer, and fades out before it.
-                    LinearGradient(colors: [ChatColumn.page.opacity(0), ChatColumn.page], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
+                    LinearGradient(colors: [ChatColumn.page.colour(on: state.reading).opacity(0), ChatColumn.page.colour(on: state.reading)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
                 }
             }
         }

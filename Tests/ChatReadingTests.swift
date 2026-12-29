@@ -570,6 +570,8 @@ extension Tests {
         let terminals = state.terminals
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         state.recent = [large: Speed(generation: 47, prompt: 1180)]
+        // SHELLSTAR_READING=paper draws them in that style.
+        if let style = ProcessInfo.processInfo.environment["SHELLSTAR_READING"].flatMap(ChatReading.init(rawValue:)) { state.setReading(style) }
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
             .environment(\.appearsActive, true))
         func spin(_ done: () -> Bool) {

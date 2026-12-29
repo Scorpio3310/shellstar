@@ -288,7 +288,7 @@ struct ChatThumbnail: View {
             Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: fill ? .fill : .fit)
         } else {
             ZStack {
-                ChatColumn.inset
+                Rectangle().fill(ChatColumn.inset)
                 Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(.tertiary)
             }
         }

@@ -136,7 +136,7 @@ enum ChatProse {
         let headline = line(size, letters: size * 16.5 / ChatMeasure.size, measure.headline)
         for (index, block) in blocks.enumerated() {
             let last = index == blocks.count - 1, quoted = block.place.contains(.quote)
-            let colour = style.secondary || quoted ? ChatInk.secondaryColor : look.words
+            let colour = style.secondary || quoted ? look.back : look.words
             let paragraph = NSMutableParagraphStyle(), left = indent(block.place, size: size)
             (paragraph.firstLineHeadIndent, paragraph.headIndent) = (left, left)
             // A line that is all code, or has a taller letter in it, is as tall as the others.
@@ -147,7 +147,7 @@ enum ChatProse {
                 words = inline(said, font: base, colour: colour, folder: folder, look: set)
             case .heading(let level, let said):
                 (paragraph.minimumLineHeight, paragraph.maximumLineHeight, paragraph.lineSpacing) = (headline.height, headline.height, headline.spacing)
-                func font(_ look: ChatLook) -> NSFont { .systemFont(ofSize: look.headings[min(level, look.headings.count) - 1] * size / ChatMeasure.size, weight: look.headed) }
+                func font(_ look: ChatLook) -> NSFont { look.letters(look.headings[min(level, look.headings.count) - 1] * size / ChatMeasure.size) }
                 // All of it is bold: what is so in it has the heading's own ink and weight, and no ground.
                 var own = set
                 (own.strong, own.title, own.marker) = (nil, nil, nil)
@@ -375,7 +375,7 @@ final class ChatProseLayout: NSLayoutManager {
         tick.line(to: NSPoint(x: rect.minX + side * 0.43, y: rect.minY + side * 0.7))
         tick.line(to: NSPoint(x: rect.minX + side * 0.75, y: rect.minY + side * 0.32))
         (tick.lineWidth, tick.lineCapStyle, tick.lineJoinStyle) = (side * 0.13, .round, .round)
-        NSColor.textBackgroundColor.setStroke()
+        look.page.setStroke()
         tick.stroke()
     }
 

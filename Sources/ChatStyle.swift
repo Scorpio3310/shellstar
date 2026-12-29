@@ -19,27 +19,27 @@ enum ChatRadius {
 }
 
 /// The inks of what is not the model's or the person's own words: one grey, one warning colour, one red, for the whole
-/// window. Each reads as text (4.5:1) on the page, a card, a well and a popover, in light and in dark; the system's
-/// secondary label, orange and red do not in light. With Increase Contrast each is stronger.
+/// window. Each reads as text (4.5:1) on the page, a card, a well and a popover, in light and in dark, and on those of Paper as well; the
+/// system's secondary label, orange and red do not in light. With Increase Contrast each is stronger.
 enum ChatInk {
     /// Quiet text: hints, notes, descriptions and meta lines. Black at 58% in light (about 5.3:1 on white); white at 62%
     /// in dark (about 6:1 on a popover's ground).
     static let secondary = Color(nsColor: secondaryColor)
     static let secondaryColor = ChatColumn.shade(NSColor(white: 0, alpha: 0.58), NSColor(white: 1, alpha: 0.62),
                                                  contrast: (NSColor(white: 0, alpha: 0.75), NSColor(white: 1, alpha: 0.8)))
-    /// The words of a warning and the sign beside them: a deep orange in light (5.4:1 on white, where the system's has
+    /// The words of a warning and the sign beside them: a deep orange in light (5.7:1 on white, where the system's has
     /// 2.2:1), the system's bright one in dark. A bar or a wash, which nobody reads, keeps `Color.orange`.
     static let warning = Color(nsColor: warningColor)
-    static let warningColor = ChatColumn.shade(NSColor(srgbRed: 0.66, green: 0.32, blue: 0, alpha: 1), NSColor(srgbRed: 1, green: 0.62, blue: 0.04, alpha: 1),
+    static let warningColor = ChatColumn.shade(NSColor(srgbRed: 0.64, green: 0.308, blue: 0, alpha: 1), NSColor(srgbRed: 1, green: 0.62, blue: 0.04, alpha: 1),
                                                contrast: (NSColor(srgbRed: 0.52, green: 0.24, blue: 0, alpha: 1), NSColor(srgbRed: 1, green: 0.7, blue: 0.25, alpha: 1)))
     /// The words of what has failed or run out, and the sign beside them.
     static let critical = Color(nsColor: criticalColor)
-    static let criticalColor = ChatColumn.shade(NSColor(srgbRed: 0.8, green: 0.13, blue: 0.1, alpha: 1), NSColor(srgbRed: 1, green: 0.42, blue: 0.39, alpha: 1),
+    static let criticalColor = ChatColumn.shade(NSColor(srgbRed: 0.78, green: 0.125, blue: 0.095, alpha: 1), NSColor(srgbRed: 1, green: 0.43, blue: 0.4, alpha: 1),
                                                 contrast: (NSColor(srgbRed: 0.65, green: 0.08, blue: 0.06, alpha: 1), NSColor(srgbRed: 1, green: 0.55, blue: 0.52, alpha: 1)))
     /// Words that say what was chosen otherwise than usual, such as a new worktree: a deeper blue than the system's in light
     /// and a paler one in dark, as its own has 4:1 on either page.
     static let chosen = Color(nsColor: chosenColor)
-    static let chosenColor = ChatColumn.shade(NSColor(srgbRed: 0, green: 0.38, blue: 0.86, alpha: 1), NSColor(srgbRed: 0.36, green: 0.66, blue: 1, alpha: 1),
+    static let chosenColor = ChatColumn.shade(NSColor(srgbRed: 0, green: 0.375, blue: 0.85, alpha: 1), NSColor(srgbRed: 0.36, green: 0.66, blue: 1, alpha: 1),
                                               contrast: (NSColor(srgbRed: 0, green: 0.28, blue: 0.68, alpha: 1), NSColor(srgbRed: 0.56, green: 0.78, blue: 1, alpha: 1)))
     /// The numbers beside a diff's lines, which are looked up and not read: 3:1, as a sign.
     static let number = Color(nsColor: numberColor)
@@ -51,7 +51,7 @@ enum ChatInk {
 /// shadow, which a dark page needs to show it at all; in light the page's white with a thin line and a soft shadow.
 enum ChatLift {
     /// The ground: white in light, #2C2C2E in dark (the system's popover grey).
-    static let ground = ChatColumn.tone(.white, NSColor(srgbRed: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255, alpha: 1))
+    static let ground = ChatHue(usual: ChatColumn.shade(.white, NSColor(srgbRed: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255, alpha: 1)), paper: ChatPaper.lift)
     /// Its edge: the cards' line in light, white at 14% in dark.
     static let edge = ChatColumn.tone(NSColor(white: 0, alpha: 0.11), NSColor(white: 1, alpha: 0.14),
                                       contrast: (NSColor(white: 0, alpha: 0.5), NSColor(white: 1, alpha: 0.55)))

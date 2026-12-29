@@ -494,19 +494,38 @@ extension Tests {
             let levels = [light(one), light(other)].sorted()
             return (levels[1] + 0.05) / (levels[0] + 0.05)
         }
-        let grounds: [(String, NSColor)] = [("page", .textBackgroundColor), ("well", ChatColumn.wellColor), ("card", NSColor(ChatColumn.card)),
-                                            ("card that asks", NSColor(ChatColumn.askingGround)), ("popover", NSColor(ChatLift.ground))]
         let inks: [(String, NSColor)] = [("secondary", ChatInk.secondaryColor), ("warning", ChatInk.warningColor), ("critical", ChatInk.criticalColor)]
         for name in [NSAppearance.Name.aqua, .darkAqua] {
-            let weak = inks.flatMap { ink in
-                grounds.compactMap { ground -> String? in
-                    let under = drawn(ground.1, name, over: drawn(.textBackgroundColor, name))
-                    let ratio = contrast(drawn(ink.1, name, over: under), under)
-                    return ratio < 4.5 ? "\(ink.0) on \(ground.0) \(ratio)" : nil
+            // On Paper's warm page and what stands on it they are the same, and so they read there too, with the red and the green of diffs.
+            for reading in [ChatReading.plain, .paper] {
+                let page = drawn(ChatColumn.page.on(reading), name)
+                let grounds: [(String, NSColor)] = [("page", ChatColumn.page.on(reading)), ("well", ChatColumn.wellColor), ("card", ChatColumn.card.on(reading)), ("inset", ChatColumn.inset.on(reading)),
+                                                    ("card that asks", NSColor(ChatColumn.askingGround)), ("popover", ChatLift.ground.on(reading))]
+                let weak = (inks + [("added", ChatColumn.addedColor), ("removed", ChatColumn.removedColor), ("chosen", ChatInk.chosenColor)]).flatMap { ink in
+                    grounds.compactMap { ground -> String? in
+                        let under = drawn(ground.1, name, over: page)
+                        let ratio = contrast(drawn(ink.1, name, over: under), under)
+                        return ratio < 4.5 ? "\(ink.0) on \(ground.0) \(ratio)" : nil
+                    }
                 }
+                check(weak.isEmpty, "The grey, the warning colour, the blue, the red and the green read on every ground in \(name == .aqua ? "light" : "dark"), \(reading.name)"
+                      + (weak.isEmpty ? "" : ": \(weak)"))
+                // In a diff, on their own grounds over the inset, and what is said there.
+                let inset = drawn(ChatColumn.inset.on(reading), name, over: page)
+                let lines = [(ChatColumn.addedColor, ChatColumn.addedGroundColor), (ChatColumn.removedColor, ChatColumn.removedGroundColor), (.labelColor, ChatColumn.addedGroundColor), (.labelColor, ChatColumn.removedGroundColor)].map { ink, ground in
+                    let under = drawn(ground, name, over: inset)
+                    return contrast(drawn(ink, name, over: under), under)
+                }
+                let bubble = drawn(ChatColumn.bubble.on(reading), name, over: page), said = contrast(drawn(.labelColor, name, over: bubble), bubble)
+                check(lines.allSatisfy { $0 >= 4.5 } && said >= 7, "So do a diff's lines on their red and green, and what a person says, \(reading.name): \(lines), \(said)")
+                // Code's colours are as strong on the warm ground as on the usual one, or nearly.
+                let usual = drawn(ChatColumn.inset.usual, name, over: drawn(ChatColumn.page.usual, name))
+                let faint = ChatSyntax.inks.compactMap { kind, colour -> String? in
+                    let was = contrast(drawn(colour, name, over: usual), usual), now = contrast(drawn(colour, name, over: inset), inset)
+                    return now >= 4.5 || now >= was * 0.9 ? nil : "\(kind) \(now), was \(was)"
+                }
+                check(faint.isEmpty, "And code's colours, \(reading.name): \(faint)")
             }
-            check(weak.isEmpty, "The grey, the warning colour and the red read on every ground in \(name == .aqua ? "light" : "dark")"
-                  + (weak.isEmpty ? "" : ": \(weak)"))
             func ratio(_ ink: NSColor) -> CGFloat {
                 let page = drawn(.textBackgroundColor, name)
                 return contrast(drawn(ink, name, over: page), page)

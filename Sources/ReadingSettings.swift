@@ -36,6 +36,7 @@ extension ChatReading {
         case .colour: "Colour"
         case .marker: "Marker"
         case .ink: "Ink"
+        case .paper: "Paper"
         case .own: "Your Own"
         }
     }
@@ -46,6 +47,7 @@ extension ChatReading {
         case .colour: "Headings and code in colour, as in a terminal."
         case .marker: "One ink. Colour lies behind the words, as from a highlighter."
         case .ink: "No colour. Weight, lines and frames say it."
+        case .paper: "A warm page and brown inks, as in a book."
         case .own: "Your colours for headings, code, marks and links."
         }
     }
@@ -107,6 +109,8 @@ struct ReadingPreview: View {
         .frame(maxWidth: .infinity, minHeight: Self.tall, alignment: .topLeading)
         .background(ChatColumn.page, in: shape)
         .overlay { shape.strokeBorder(ChatColumn.line) }
+        // The page is the style's too.
+        .environment(\.chatType, ChatType(words: Self.words, reading: reading, own: own))
         .accessibilityHidden(true)
     }
     private func reply(_ reading: ChatReading) -> some View {
@@ -137,6 +141,7 @@ struct ReadingTiles: View {
                         ReadingTile(look: style.look(own), chosen: style == chosen, keyed: keyed && style == chosen)
                             // Only Your Own shows the look whose colours are being chosen.
                             .environment(\.colorScheme, style == .own ? look ?? scheme : scheme)
+                            .environment(\.chatType, ChatType(reading: style))
                         Text(style.name).font(.system(size: 11.5, weight: style == chosen ? .semibold : .regular)).foregroundStyle(style == chosen ? .primary : .secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -210,7 +215,7 @@ private struct ReadingTile: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous), line = look.line
         VStack(alignment: .leading, spacing: 5) {
-            Text("Aa").font(Font(NSFont.systemFont(ofSize: 14, weight: look.headed))).foregroundStyle(Color(nsColor: look.heading)).frame(height: 16)
+            Text("Aa").font(Font(look.letters(look.serif ? 15 : 14))).foregroundStyle(Color(nsColor: look.heading)).frame(height: 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topLeading) { if case .bar(let bar) = look.sign { Capsule().fill(Color(nsColor: bar)).frame(width: 2.5, height: 12).offset(x: -5, y: 2) } }
                 .overlay(alignment: .bottom) { if case .rule(let rule) = look.sign { Rectangle().fill(Color(nsColor: rule)).frame(height: 1).offset(y: 1.5) } }
@@ -227,7 +232,7 @@ private struct ReadingTile: View {
         .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .topLeading)
         .background(ChatColumn.page, in: shape)
         .clipShape(shape)
-        .overlay { shape.strokeBorder(chosen ? Color.accentColor : ChatColumn.line, lineWidth: chosen ? 2.5 : 1) }
+        .overlay { shape.strokeBorder(chosen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ChatColumn.line), lineWidth: chosen ? 2.5 : 1) }
         .background { if keyed { shape.inset(by: -3).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
         .accessibilityHidden(true)
     }

@@ -166,8 +166,8 @@ extension OpenChat {
     /// The same of a project whose new chats are blocked so. Nil while the Keychain is asked, which is over in a moment.
     static func untold(project reading: NetworkBook.Reading, locked: Bool) -> String? {
         switch reading {
-        case .reading where locked: "Your Keychain is locked. New chats are blocked until it is open"
-        case .refused: "The Keychain can’t be read. You may want new chats blocked, so they are"
+        case .reading where locked: "Your Keychain is locked. New chats are blocked until it is open."
+        case .refused: "The Keychain can’t be read. You may want new chats blocked, so they are."
         case .reading, .read: nil
         }
     }

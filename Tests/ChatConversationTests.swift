@@ -304,6 +304,9 @@ extension Tests {
             .notice(ChatItem(id: "n", content: .notice(ChatNote(level: .info, text: "total"))), ChatNote(level: .info, text: "total")),
         ]
         let matches = ChatFinding.matches(blocks, "total")
+        let tale = (1 ... 100).map { "Line \($0)" + ($0 == 3 || $0 == 98 ? " zebra" : "") }.joined(separator: "\n")
+        let places = [ChatFinding.part(of: 0, "zebra", in: [tale]), ChatFinding.part(of: 1, "zebra", in: [tale]), ChatFinding.part(of: 1, "zebra", in: ["zebra", tale]), ChatFinding.part(of: 9, "zebra", in: [tale])]
+        check(abs(places[0] - 0.025) < 0.001 && abs(places[1] - 0.975) < 0.001 && places[2] < 0.05 && places[3] == 0.5, "In a long reply find goes to where the match is: \(places)")
         check(matches == [ChatFindMatch(block: "u", index: 0), ChatFindMatch(block: "m", index: 0), ChatFindMatch(block: "m", index: 1), ChatFindMatch(block: "m", index: 2)],
               "Find looks through the person's messages and the replies with their code, not through notes")
         let marked = ChatFinding.marked("a total and a total", ChatFindMark(query: "total", current: 1))

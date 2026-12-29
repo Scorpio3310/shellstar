@@ -480,6 +480,16 @@ class ChatProseTextView: NSTextView {
     @objc func copyMarkdown(_ sender: Any?) { ChatCopy.put(markdown) }
     @objc func copyConversation(_ sender: Any?) { if let conversation { ChatCopy.put(conversation()) } }
 
+    /// A text view that gets another width scrolls what it is in, by itself. Here the column says what stays in view: the two styles have
+    /// other widths and the same heights, and the choice between them moves nothing.
+    private var sizing = false
+    override func setFrameSize(_ size: NSSize) {
+        sizing = true
+        super.setFrameSize(size)
+        sizing = false
+    }
+    override func scrollToVisible(_ rect: NSRect) -> Bool { sizing ? false : super.scrollToVisible(rect) }
+
     /// Beside another view SwiftUI may ask how tall the text would be at widths it doesn't get in the end.
     override func viewWillDraw() {
         if let container = textContainer, container.widthTracksTextView, abs(container.size.width - bounds.width) > 0.5 { container.size.width = bounds.width }

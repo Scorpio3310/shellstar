@@ -98,6 +98,21 @@ enum ChatFinding {
         fileprivate(set) var made = 0
     }
 
+    /// About where in a block one of its matches is, from its top to its end, for a reply that is taller than the window: by the lines of
+    /// its texts, a long one counted as the lines it takes.
+    static func part(of index: Int, _ query: String, in texts: [String]) -> CGFloat {
+        func tall(_ text: Substring) -> CGFloat { text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + 1 + CGFloat($1.utf8.count / 90) } }
+        let all = texts.reduce(0) { $0 + tall($1[...]) }
+        var left = index, over: CGFloat = 0
+        for text in texts {
+            let found = ranges(of: query, in: text)
+            if found.indices.contains(left) { return min(1, (over + tall(text[..<found[left].lowerBound]) - 0.5) / all) }
+            left -= found.count
+            over += tall(text[...])
+        }
+        return 0.5
+    }
+
     /// What one block marks, with the chosen match of the whole column.
     static func mark(_ block: String, query: String?, chosen: ChatFindMatch?) -> ChatFindMark? {
         guard let query else { return nil }

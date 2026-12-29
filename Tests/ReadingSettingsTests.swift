@@ -98,8 +98,8 @@ extension Tests {
                 bench.state.setReading(reading)
                 for _ in 0 ..< 8 { await bench.rest(60) }
                 let now = stands(was.words, near: was.y)
-                check(texts(bench).allSatisfy { $0.content?.style.reading == reading } && now.map { abs($0 - was.y) < 45 } == true,
-                      "At \(part) of the chat every text is \(reading.name) at once, and what was read stays within two lines: \(was) \(now ?? -1)")
+                check(texts(bench).allSatisfy { $0.content?.style.reading == reading } && now.map { abs($0 - was.y) <= 1 } == true,
+                      "At \(part) of the chat every text is \(reading.name) at once, and what was read stays where it was: \(was) \(now ?? -1)")
             }
         }
         // At its end it stays there.

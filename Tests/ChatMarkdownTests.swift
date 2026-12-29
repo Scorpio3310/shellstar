@@ -83,6 +83,9 @@ extension Tests {
               "What is listed under an item stands closer than the items do: \(rooms("- **One**\n  - a\n  - b\n- **Two**"))")
         check(lists("- a\n- b\n  under\n- c").allSatisfy(\.roomy) && lists("- a\n- b").allSatisfy { !$0.roomy }, "A list with more than a line in one item stands further apart, all of it")
         check(lists("9. a\n10. b").map(\.figures) == [2, 2], "The words after 9 and 10 begin at one place")
+        // As they come in, a letter at a time: the next number stands alone for a moment, and the list stays as it is.
+        let coming = (1 ... 12).map { "\($0). Item" }.joined(separator: "\n"), jumps = coming.indices.filter { rooms(String(coming[...$0])).contains(ChatMeasure.standard.roomy) }.map { String(coming[...$0].suffix(8)) }
+        check(jumps.isEmpty, "A list that is written keeps the room between its items: \(jumps)")
         check(ChatMarkdown.blocks("- a\n- b\n\nWords\n\n- c").compactMap { if case .item(let item) = $0.kind { item.first } else { nil } } == [true, false, true], "After words a list is another")
     }
 
@@ -95,6 +98,7 @@ extension Tests {
         reads("999. a\n1000. b", ["999. a", "1000. b"], "And be long")
         reads("```\n- a\n    - b\n\n1. c\n> d\n| e |\n```", ["``` - a /     - b /  / 1. c / > d / | e |"], "What is in code is code, with its indent")
         reads("Do this:\n```sh\nnpm i\n```\n1. a\n```\nb\n```\n2. c", ["Do this:", "```sh npm i", "1. a", "``` b", "2. c"], "Code at the edge is in no item, and the list goes on with its number")
+        reads("1. ```npm install``` puts them in place.\n2. Then:\n   ```sh\n   npm test\n   ```\n\n```npm ci``` is quicker\nWords", ["1. ```npm install``` puts them in place.", "2. Then:", "  ```sh npm test", "```npm ci``` is quicker / Words"], "Three backticks that end on their line are code among words, and take nothing that comes after")
         reads("a\n\n---\n\n***\nb\n- c\n---", ["a", "---", "---", "b", "- c", "---"], "Rules")
         reads("| a\nb", ["| a", "b"], "A bar that begins no table")
         reads("| a | b |\n|---|:-:|\n| 1 | 2 |\nAfter", ["a | b // 1 | 2", "After"], "A table ends with its last bar")

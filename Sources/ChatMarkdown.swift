@@ -126,7 +126,8 @@ enum ChatMarkdown {
             // Right under words it goes on with them, wherever it stands; after an empty line it is in the items it is indented to.
             if words.isEmpty {
                 leave(column)
-            } else if mark != nil, !words[0].isEmpty, let last = open.last {
+            } else if mark != nil, !words[0].isEmpty, let last = open.last, !line.utf8.allSatisfy({ (0x30 ... 0x39).contains($0) }) {
+                // Figures alone are most often the next item's number, whose dot is still on its way: the list would jump at each.
                 lists[last.list].roomy = true
             }
             words.append(line)
@@ -241,7 +242,8 @@ enum ChatMarkdown {
 
         private static func fences(_ words: Substring) -> Bool {
             guard let letter = words.utf8.first, letter == UInt8(ascii: "`") || letter == UInt8(ascii: "~") else { return false }
-            return words.hasPrefix("```") || words.hasPrefix("~~~")
+            // With another backtick on its line it is code among words: ```npm install``` puts them in place.
+            return words.hasPrefix("~~~") || words.hasPrefix("```") && !words.drop { $0 == "`" }.contains("`")
         }
         private mutating func begin(code line: String, at column: Int) {
             flush()

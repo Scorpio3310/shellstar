@@ -162,7 +162,7 @@ struct ChatConversationView: View {
             guard let chosen, conversation.sought == nil else { return }
             // The work that opened for the match stays open.
             if let found, !folds.watched.contains(found) { conversation.folds.unfold(found) }
-            reveal(chosen, shown.step, live: found.map(folds.watched.contains) ?? false)
+            reveal(chosen, shown.step, in: shown.block, live: found.map(folds.watched.contains) ?? false)
         }
         .onChange(of: conversation.find.shown) { scroll.bar() }
         // What opened by itself in a turn stays open while the person may be reading it: until they send a message, or
@@ -286,6 +286,8 @@ struct ChatConversationView: View {
         /// What find found, the chosen one, and the turn it is in, whose work is open for it.
         var matches: [ChatFindMatch] = []
         var chosen: ChatFindMatch?
+        /// The block that it is in.
+        var block: ChatBlock?
         var found: String?
         /// The step whose row has the chosen match, and its group.
         var step: (id: String, group: [ChatItem])?
@@ -316,7 +318,7 @@ struct ChatConversationView: View {
             shown.matches = ChatFinding.matches(every.map(\.block), looking, folder: conversation.folder, kept: conversation.found)
             shown.chosen = shown.matches.isEmpty ? nil : shown.matches[min(conversation.find.current, shown.matches.count - 1)]
             let entry = shown.chosen.flatMap { match in every.first { $0.id == match.block } }
-            shown.found = entry?.turn
+            (shown.found, shown.block) = (entry?.turn, entry?.block)
             if let chosen = shown.chosen, case .tools(let items)? = entry?.block {
                 shown.step = ChatRuns.found(chosen.index, looking, in: items, folder: conversation.folder).map { ($0, items) }
             }
@@ -335,8 +337,11 @@ struct ChatConversationView: View {
     }
 
     /// Find's match comes into view, with the line of several steps open that it is in. That stays open.
-    private func reveal(_ match: ChatFindMatch, _ step: (id: String, group: [ChatItem])?, live: Bool) {
-        guard let step else { return scroll.find(match.block) }
+    private func reveal(_ match: ChatFindMatch, _ step: (id: String, group: [ChatItem])?, in block: ChatBlock?, live: Bool) {
+        guard let step else {
+            guard let block, let looking = conversation.find.looking else { return scroll.find(match.block) }
+            return scroll.find(match.block, part: ChatFinding.part(of: match.index, looking, in: ChatFinding.texts(block, folder: conversation.folder)))
+        }
         // An agent's task is in its frame, which opens to all of them.
         if let frame = ChatCrewPart.frame(of: step.id, in: step.group, told: conversation.agents), !conversation.folds.shows(frame, standard: false) { conversation.folds.flip(frame) }
         func look() -> ChatRuns.Look { ChatRuns.Look(conversation, live: live, going: false) }

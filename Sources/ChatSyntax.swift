@@ -173,50 +173,6 @@ enum ChatSyntax {
 
     // MARK: Which language
 
-    /// The language of each fenced block of the Markdown, by the block's code as `ChatMarkdown.blocks` has it: the first
-    /// word after the fence, ```` ```swift ````.
-    @MainActor static func fenced(_ markdown: String) -> [String: String] {
-        guard markdown.contains("```") || markdown.contains("~~~") else { return [:] }
-        let key = markdown as NSString
-        if let kept = fences.object(forKey: key) { return kept.languages }
-        var languages: [String: String] = [:], open: [String]?, fence = "", language = ""
-        func close() {
-            guard let code = open?.joined(separator: "\n"), !language.isEmpty, languages[code] == nil else { return }
-            languages[code] = language
-        }
-        for raw in markdown.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if open != nil {
-                if line.hasPrefix(fence) && line.drop(while: { $0 == fence.first }).isEmpty {
-                    close()
-                    open = nil
-                } else {
-                    open?.append(raw)
-                }
-            } else if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                fence = String(line.prefix(3))
-                let info = line.drop { $0 == fence.first }.trimmingCharacters(in: .whitespaces)
-                language = String(info.prefix { !$0.isWhitespace && $0 != "{" && $0 != "," }).lowercased()
-                open = []
-            }
-        }
-        close()
-        fences.setObject(Languages(languages), forKey: key, cost: markdown.utf8.count)
-        return languages
-    }
-
-    private final class Languages {
-        let languages: [String: String]
-        init(_ languages: [String: String]) { self.languages = languages }
-    }
-    @MainActor private static let fences: NSCache<NSString, Languages> = {
-        let cache = NSCache<NSString, Languages>()
-        cache.totalCostLimit = 4 << 20
-        // A message that is still being written is a new one at every word.
-        cache.countLimit = 64
-        return cache
-    }()
-
     /// The language of a file, by its extension or its name.
     static func language(path: String) -> String? {
         let name = (path as NSString).lastPathComponent

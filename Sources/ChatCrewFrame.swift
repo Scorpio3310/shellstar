@@ -280,7 +280,7 @@ struct ChatAgentRow: View {
     private func report(_ says: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ChatWellHeader { Text("Report") } trailing: { ChatCopyButton(text: says, label: "Copy Report") }
-            ChatMarkdownView(text: says, compact: true, size: type.step).padding(.horizontal, 12).padding(.vertical, 10)
+            ChatMarkdownView(text: says, size: type.step).padding(.horizontal, 12).padding(.vertical, 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .chatInset()

@@ -886,7 +886,7 @@ extension Tests {
 
     static func chatViewReports() {
         let blocks = ChatMarkdown.blocks(CartScript.context)
-        guard case .table(let header, let rows, _)? = blocks.last else { return check(false, "/context's table is a table") }
+        guard case .table(let header, let rows, _)? = blocks.last?.kind else { return check(false, "/context's table is a table") }
         check(blocks.first == .heading(2, "Context Usage") && header == ["Category", "Tokens", "Percentage"] && rows.count == 5
               && rows[0] == ["System prompt", "1.9k", "1.5%"] && ChatTableView.figures(rows, 1) && !ChatTableView.figures(rows, 0),
               "Claude Code's answer to /context is Markdown with a table, whose columns of figures are at the right")
@@ -923,8 +923,7 @@ extension Tests {
             ```
             ---
             """)
-        check(blocks == [.heading(2, "The fix"), .paragraph("`cartTotal()` now **subtracts** the discount.\nIt rounds to cents."),
-                         .bullet("one", depth: 0), .bullet("two", depth: 1), .numbered("1", "first"), .quote("quoted"), .code("const a = 1"), .rule],
+        check(outline(blocks) == ["## The fix", "`cartTotal()` now **subtracts** the discount. / It rounds to cents.", "- one", "  - two", "1. first", "> quoted", "```ts const a = 1", "---"],
               "The model's Markdown in blocks: a heading, a paragraph, lists, a quote, code and a rule")
         check(ChatMarkdown.blocks("```\nnot closed") == [.code("not closed")] && ChatMarkdown.blocks("") == [],
               "A code block that is not closed yet, as it streams, still shows")
@@ -1634,7 +1633,8 @@ extension Tests {
         try? await Task.sleep(for: .milliseconds(400))
         await scrollUp()
         let top = offset()
-        for _ in 0 ..< 2 { await fake.say(.textDelta(id: "reply-8", story + "\n\n")) }
+        // Not more than one, so that the turn is no taller than what shows (see the last check).
+        await fake.say(.textDelta(id: "reply-8", story + "\n\n"))
         await fake.say(.turnEnded(.endTurn, usage: nil))
         _ = await soon { conversation.status == .idle }
         _ = await settled()

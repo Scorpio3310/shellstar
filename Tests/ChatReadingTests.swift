@@ -44,8 +44,8 @@ extension Tests {
         Do you want me to make that change?
         """
 
-    /// The type of the reading column: what is said a size larger than the system's text, in lines of 1.45 its size, and an
-    /// answer of words alone no more than a tenth taller for it; the grounds of code and the bars of quotes drawn by the
+    /// The type of the reading column: what is said a size larger than the system's text, in lines of 22 points, and so with more
+    /// room than the system's own; the grounds of code and the bars of quotes drawn by the
     /// text's own layout; and every size along with the terminal's.
     @MainActor static func chatReadingType() {
         // The same words as they were set before, at the system's 13 points.
@@ -72,18 +72,18 @@ extension Tests {
         // Over many widths: at one of them a word more or less in a line decides.
         let widths = stride(from: CGFloat(600), through: 760, by: 4)
         let grown = widths.reduce(0) { $0 + height(now, $1) } / widths.reduce(0) { $0 + height(was, $1) }
-        check(grown > 1 && grown <= 1.105, "An answer of words alone is a tenth taller than it was at most: \(grown)")
+        check(grown > 1.2 && grown <= 1.3, "An answer of words alone has a quarter more room than the system's own text: \(grown)")
         let line = ChatProse.line(.systemFont(ofSize: 14))
-        check(line.height + line.spacing == 20, "A line of 14 points is 20 high: \(line)")
+        check(line.height + line.spacing == 20, "A line of 14 points in a table is 20 high: \(line)")
 
-        let prose = ChatProse.attributed([.paragraph("Use `npm test` now"), .quote("One"), .quote("Two"), .paragraph("Then"), .quote("Three")], style: ChatProse.Style())
-        func value(_ key: NSAttributedString.Key, _ word: String) -> Int? {
-            prose.attribute(key, at: (prose.string as NSString).range(of: word).location, effectiveRange: nil) as? Int
-        }
-        check(prose.string == "Use npm test now\nOne\nTwo\nThen\nThree" && value(.chatCode, "npm") != nil && value(.chatCode, "Use") == nil,
+        let prose = ChatProse.attributed(ChatMarkdown.blocks("Use `npm test` now\n\n> One\n> Two\n\nThen\n\n> Three"), style: ChatProse.Style())
+        func at(_ word: String) -> Int { (prose.string as NSString).range(of: word).location }
+        func marked(_ key: NSAttributedString.Key, _ word: String) -> Bool { prose.attribute(key, at: at(word), effectiveRange: nil) != nil }
+        check(prose.string == "Use npm test now\nOne\nTwo\nThen\nThree" && marked(.chatCode, "npm") && !marked(.chatCode, "Use"),
               "Inline code is marked for its ground, and its words are not changed")
-        check(value(.chatQuote, "One") != nil && value(.chatQuote, "One") == value(.chatQuote, "Two") && value(.chatQuote, "Then") == nil
-              && value(.chatQuote, "Three") != value(.chatQuote, "One"), "Quotes one after another share their bar")
+        var bar = NSRange()
+        _ = prose.attribute(.chatQuote, at: at("One"), longestEffectiveRange: &bar, in: NSRange(location: 0, length: prose.length))
+        check((prose.string as NSString).substring(with: bar) == "One\nTwo\n" && !marked(.chatQuote, "Then") && marked(.chatQuote, "Three"), "Lines of a quote one after another share their bar")
 
         // Everything grows with the terminal's text.
         let larger = ChatType.beside(terminal: TerminalFont.standard + 3)

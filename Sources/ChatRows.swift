@@ -209,6 +209,8 @@ final class ChatRowHeights: Sendable {
     @ObservationIgnored private(set) var anchor: (id: String, top: CGFloat, height: CGFloat)?
     /// What of the anchor stands in its place: its top, or about where in it find's match is, from 0 to 1.
     @ObservationIgnored private var part: CGFloat = 0
+    /// How the words were set as the rows were last asked for.
+    @ObservationIgnored private var type: ChatType?
 
     init(ended: Bool = true) { self.ended = ended }
 
@@ -224,6 +226,9 @@ final class ChatRowHeights: Sendable {
     /// Of `placed`, the rows to build now, each with its place.
     func rows(of placed: [ChatBlock.Placed], type: ChatType) -> [Row] {
         let width = heights.width
+        // Another style or size makes every row another height. In a long one it isn't its top that is read, but what stands at the view's.
+        if let old = self.type, old != type, part == 0, let anchor, let shows, anchor.height > 0 { part = min(max((shows.top - anchor.top) / anchor.height, 0), 1) }
+        self.type = type
         waiting = placed.indices.filter { placed[$0].block.waits }
         return places(of: placed.map(\.id)) { ChatRowGuess.height(placed[$0], width: width, type: type) }.map { Row(place: $0, entry: placed[$0]) }
     }
@@ -332,19 +337,23 @@ enum ChatRowGuess {
     private static func own(_ block: ChatBlock, width: CGFloat, type: ChatType) -> CGFloat {
         switch block {
         case .user(_, let message): lines(message.text, width: width * 0.8 - 24, size: type.words) + 16 + (message.attachments.isEmpty ? 0 : 60)
-        case .text(_, let text): lines(text.text, width: width, size: type.words)
+        case .text(_, let text): said(text.text, width: width, size: type.words)
         case .footer: 22
         case .thinking, .work, .notice, .compaction, .check: 24
         case .tools(let items): CGFloat(ChatRuns.rows(items, ChatRuns.Look()).count) * 26
         case .changes(_, let files): 48 + CGFloat(min(files.count, 6)) * 20
         case .plan(_, let steps): 48 + CGFloat(steps.count) * 22
-        case .proposal(_, let plan, _): lines(plan, width: width - 24, size: type.words) + 60
-        case .planned(_, let text): lines(text.text, width: width - 24, size: type.words) + 40
+        case .proposal(_, let plan, _): said(plan, width: width - 24, size: type.words) + 60
+        case .planned(_, let text): said(text.text, width: width - 24, size: type.words) + 40
         case .approval, .question, .problem: 120
         }
     }
+    /// The model's words, in their own measures.
+    private static func said(_ text: String, width: CGFloat, size: CGFloat) -> CGFloat {
+        lines(text, width: width, size: size, line: ChatMeasure.standard.line / ChatMeasure.size, between: ChatMeasure.standard.paragraph / ChatMeasure.size)
+    }
     /// A letter of the system's font is about half as wide as it is tall. An empty line parts two paragraphs.
-    private static func lines(_ text: String, width: CGFloat, size: CGFloat) -> CGFloat {
+    private static func lines(_ text: String, width: CGFloat, size: CGFloat, line: CGFloat = ChatType.leading, between: CGFloat = 0.7) -> CGFloat {
         let room = max(10, Int(width / (size * 0.5)))
         var (all, empty, own) = (0, 0, 0)
         func end() { if own == 0 { empty += 1 } else { all += (own + room - 1) / room }; own = 0 }
@@ -352,7 +361,7 @@ enum ChatRowGuess {
             if letter == 10 { end() } else if letter & 0xC0 != 0x80 { own += 1 }
         }
         end()
-        return CGFloat(max(1, all)) * size * ChatType.leading + CGFloat(empty) * size * 0.7
+        return CGFloat(max(1, all)) * size * line + CGFloat(empty) * size * between
     }
 }
 

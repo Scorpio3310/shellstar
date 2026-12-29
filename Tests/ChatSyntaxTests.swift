@@ -65,7 +65,7 @@ extension Tests {
 
         // Which language.
         let markdown = "Here:\n```swift title=\"Cart.swift\"\nlet a = 1\n```\n\n~~~python\nx = 2\n~~~\n```\nplain\n```\n```ts\nconst streaming"
-        let fenced = ChatSyntax.fenced(markdown)
+        let fenced = Dictionary(ChatMarkdown.blocks(markdown).compactMap { if case .code(let code, let word) = $0.kind, !word.isEmpty { (code, word) } else { nil } }) { one, _ in one }
         check(fenced == ["let a = 1": "swift", "x = 2": "python", "const streaming": "ts"],
               "A block's language is the first word after its fence, also of one still coming: \(fenced)")
         check(ChatSyntax.language(path: "/p/src/cart.TS") == "ts" && ChatSyntax.language(path: "/p/Dockerfile") == "dockerfile"

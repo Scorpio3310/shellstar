@@ -467,6 +467,8 @@ struct Tests {
         if only == "crew" { try renderCrew(Store(store.dir.appendingPathComponent("crew-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=tables draws Markdown tables in the column, into build/tables.
         if only == "tables" { try renderTables(); return }
+        // SHELLSTAR_RENDER_ONLY=styles draws the model's words in both styles of Settings › Chats › Reading, into build/styles.
+        if only == "styles" { try renderStyles(Store(store.dir.appendingPathComponent("styles-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=agents draws the page of a chat's agents beside it, into build/agents.
         if only == "agents" { try renderAgents(Store(store.dir.appendingPathComponent("agents-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=whyslow draws the row under a reply with what its time went to, into build/whyslow.
@@ -1307,6 +1309,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatonce" { try await chatOnce(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "live" { try await harnessLive(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
+        // SHELLSTAR_TEST_ONLY=reading runs the checks of the model's Markdown, of its two styles and of the setting for them.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "reading" { try await chatMarkdown(temp); return }
         // SHELLSTAR_TEST_ONLY=chattables runs the checks of Markdown tables in the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chattables" { try await chatTables(); return }
         // SHELLSTAR_TEST_ONLY=stepends runs the checks of when a step begins and how one ends that never ran or was stopped alone.

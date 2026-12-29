@@ -202,7 +202,7 @@ private struct AgentTask: View {
             if open {
                 VStack(alignment: .leading, spacing: 0) {
                     ChatWellHeader { Text("Task") } trailing: { ChatCopyButton(text: prompt, label: "Copy Task") }
-                    ChatMarkdownView(text: prompt, compact: true, size: type.step).padding(.horizontal, 12).padding(.vertical, 10)
+                    ChatMarkdownView(text: prompt, size: type.step).padding(.horizontal, 12).padding(.vertical, 10)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .chatInset()

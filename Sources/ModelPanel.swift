@@ -76,6 +76,8 @@ struct ModelChoices: Equatable {
         var word: String?
         /// On a page, of an engine that lists no model to choose: it can be the project's all the same.
         var takes = false
+        /// More than its own line: models, or a word under it.
+        var full: Bool { !rows.isEmpty || word != nil }
         var id: String { kind.rawValue }
     }
     var parts: [Part] = []
@@ -248,14 +250,15 @@ struct ModelPanel: View {
             ChoiceLook.line
             list(choices)
             // The page and the chat say it as well, behind this panel or far from the button that was pressed.
-            if !state.notice.isEmpty, state.notice != known {
+            if tells {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).accessibilityHidden(true)
                     Text(state.notice).fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.system(size: 12)).foregroundStyle(ChatInk.warning).padding(.horizontal, 13).padding(.top, 8).accessibilityElement(children: .combine)
             }
-            ChoiceLook.line.padding(.top, 6)
+            // An engine that is a line alone stands in the middle between two rules, and rows have a little room under them.
+            ChoiceLook.line.padding(.top, tells || choices.missed != nil || choices.parts.last.map(\.full) ?? true ? 6 : 0)
             foot
         }
         .font(.system(size: 13))
@@ -272,6 +275,9 @@ struct ModelPanel: View {
         .task { await state.keepLists(chat, panels) }
     }
 
+    /// Something was said since the panel opened: why a load failed.
+    private var tells: Bool { !state.notice.isEmpty && state.notice != known }
+
     private var search: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .medium)).foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
@@ -286,7 +292,9 @@ struct ModelPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let held = choices.held { memory(held) }
-                    ForEach(choices.parts) { part in engine(part, ruled: choices.held != nil || part.id != choices.parts.first?.id) }
+                    ForEach(Array(choices.parts.enumerated()), id: \.element.id) { index, part in
+                        engine(part, ruled: choices.held != nil || index > 0, room: index == 0 || choices.parts[index - 1].full)
+                    }
                     if let missed = choices.missed {
                         said("No model has “\(missed)” in its name").padding(.horizontal, 13).padding(.top, 14).padding(.bottom, 12)
                     }
@@ -322,12 +330,13 @@ struct ModelPanel: View {
     }
 
     /// `ruled`: something stands over it, and a line sets off an engine that isn't just running.
-    @ViewBuilder private func engine(_ part: ModelChoices.Part, ruled: Bool) -> some View {
+    /// `room`: rows stand over that line, and not an engine that is a line alone.
+    @ViewBuilder private func engine(_ part: ModelChoices.Part, ruled: Bool, room: Bool) -> some View {
         let plain = part.state.isEmpty && part.act == nil && !part.busy, marked = panels.spot == .init(area: .engine, id: part.id)
         // An engine that lists nothing can be the project's all the same. Where something else has to be done first, that shows at the
         // pointer and for the arrow keys.
         let uses = part.takes && (part.act == nil || part.state.isEmpty || over == part.id || marked)
-        if !plain, ruled { ChoiceLook.line.padding(.top, 5) }
+        if !plain, ruled { ChoiceLook.line.padding(.top, room ? 5 : 0) }
         HStack(spacing: 7) {
             // Its help is on its words alone: over the whole row it would be the buttons' as well.
             title(part.kind.name).lineLimit(1).fixedSize().help(part.help)

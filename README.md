@@ -37,7 +37,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="The foot of a chat at work: the composer with the harness, the model on oMLX and Ask First, Aster over it, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat at work: the composer with the harness, the model with a green dot, as it is in memory, the effort High and Ask First, Aster over it, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
 </picture><br><b>Runs on your Mac</b><br>The model runs on oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
@@ -116,7 +116,7 @@ A project is a folder, and its page is where a chat begins, also with **+** and 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/page-dark.png">
-  <img src="docs/images/page-light.png" alt="A project's page: New chat in coffee-store, the field with a task, the harness, the model on its engine and Ask First, under it the branch with 2 changes, Model loaded and npm test passed, and the project's chats: one that asks, one at work in a worktree and two that are done" width="840">
+  <img src="docs/images/page-light.png" alt="A project's page: New chat in coffee-store, the field with a task, the harness, the model, which is in memory, the effort and Ask First, on the tray that says what the chats are given: Files anywhere, Internet allowed, No instructions, npm test passed, No launch options and, at its end, main with 2 changes, then the project's chats: one that asks, one at work in a worktree and two that are done" width="840">
 </picture></p>
 
 ### The Chat view

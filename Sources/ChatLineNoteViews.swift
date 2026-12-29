@@ -266,20 +266,7 @@ private struct ChatNotePanel: View {
         }
         .padding(12)
         .frame(width: 380)
-        .background(ChatNoteKeys())
-    }
-}
-
-/// Gives the panel's window the keyboard, which the composer under it has.
-private struct ChatNoteKeys: NSViewRepresentable {
-    func makeNSView(context: Context) -> Keys { Keys() }
-    func updateNSView(_ view: Keys, context: Context) {}
-
-    final class Keys: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            Task { [weak self] in self?.window?.makeKey() }
-        }
+        .background(PanelKeys())
     }
 }
 

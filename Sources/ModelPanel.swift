@@ -247,6 +247,8 @@ struct ModelPanel: View {
         }
         .font(.system(size: 13))
         .frame(width: Self.width)
+        .background(PanelKeys())
+        .defaultFocus($typing, true)
         .onAppear {
             typing = true
             if chat == nil { panels.last = state.lasts() }

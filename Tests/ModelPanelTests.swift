@@ -51,6 +51,12 @@ extension Tests {
         check(await panelSoon { panels.open == nil } && state.unloadRequest != nil, "The panel closes when it is asked whether a reply may stop")
         state.cancelUnload()
         check(state.modelID == "two-30B", "Nothing was chosen by that")
+        // A popover's window has no keyboard by itself: what is typed went to the composer under it.
+        let hung = AskedForKeys(contentRect: CGRect(x: 0, y: 0, width: ModelPanel.width, height: 500), styleMask: .borderless, backing: .buffered, defer: true)
+        hung.isReleasedWhenClosed = false
+        hung.contentView = NSHostingView(rootView: ModelPanel(state: state, chat: nil, conversation: nil, panels: panels))
+        check(await panelSoon { hung.asked > 0 }, "The panel's window asks for the keyboard: \(hung.asked)")
+        hung.contentView = nil
     }
 
     private static func panelSoon(_ limit: Duration = .seconds(10), _ done: () -> Bool) async -> Bool {
@@ -645,4 +651,10 @@ extension Tests {
         })
         both.terminals.close(chat)
     }
+}
+
+/// Counts how often it is asked to take the keyboard, and takes it never.
+private final class AskedForKeys: NSWindow {
+    var asked = 0
+    override func makeKey() { asked += 1 }
 }

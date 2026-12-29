@@ -19,6 +19,20 @@ extension View {
     }
 }
 
+/// Gives a popover's window the keyboard, for its field: the window under it keeps it otherwise, and what is typed goes to the
+/// composer there.
+struct PanelKeys: NSViewRepresentable {
+    func makeNSView(context: Context) -> Keys { Keys() }
+    func updateNSView(_ view: Keys, context: Context) {}
+
+    final class Keys: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            Task { [weak self] in self?.window?.makeKey() }
+        }
+    }
+}
+
 /// Stands in a popover's content and closes it with Escape.
 struct PopoverEscape: NSViewRepresentable {
     let close: () -> Void

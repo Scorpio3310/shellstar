@@ -492,12 +492,20 @@ struct Store {
     func setAster(_ on: Bool, _ file: String = AsterSettings.shows) throws {
         try locked { try write(on ? "on\n" : "off\n", file) }
     }
-    /// How the model's words are set in the Chat view. Plain, unless the file names the other style.
+    /// How the model's words are set in the Chat view. Plain, unless the file names another style.
     var reading: ChatReading {
         ChatReading(rawValue: ((try? read(ReadingSettings.file)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .plain
     }
     func setReading(_ reading: ChatReading) throws {
         try locked { try write(reading.rawValue + "\n", ReadingSettings.file) }
+    }
+    /// The colours of Your Own: Colour's at first, and Plain's where the file can't be read.
+    var readingInks: ChatInks {
+        guard fm.fileExists(atPath: file(ReadingSettings.inks).path) else { return .standard }
+        return ChatInks(text: (try? read(ReadingSettings.inks)) ?? "")
+    }
+    func setReadingInks(_ inks: ChatInks) throws {
+        try locked { try write(inks.text, ReadingSettings.inks) }
     }
     /// The engines whose chats don't take turns, a name a line: Chats Take Turns, switched off for them.
     static let turns = "turns-off"

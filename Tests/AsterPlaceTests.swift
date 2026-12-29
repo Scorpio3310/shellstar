@@ -270,7 +270,7 @@ extension Tests {
         check(menu == nil && opened.count == 1, "It has a menu")
         let items = opened.first?.items ?? []
         if items.count == 2 { _ = items[1].target?.perform(items[1].action, with: items[1]) }
-        check(pane == 1 && bench.state.settingsNavigation.pane == .chats, "Aster Settings… opens the pane Chats")
+        check(pane == 1 && bench.state.settingsNavigation.pane == .appearance, "Aster Settings… opens the page Appearance")
         if items.count == 2 { _ = items[0].target?.perform(items[0].action, with: items[0]) }
         await bench.rest(200)
         await bench.state.settled()

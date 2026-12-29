@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// How the model's Markdown is read and set: what stands under a list's item stays in it, and its two styles stand on the same
+// How the model's Markdown is read and set: what stands under a list's item stays in it, and its styles stand on the same
 // measures. SHELLSTAR_TEST_ONLY=reading. All texts are made up.
 
 extension Tests {
@@ -13,7 +13,12 @@ extension Tests {
         markdownSpeed()
         readingMeasures()
         readingInks()
+        readingLinks()
+        readingHeights()
+        readingGrounds()
         try readingCopies()
+        readingOwn()
+        try await readingOwnKept(root)
         try await readingSetting(root)
         try await readingPlace(root)
     }
@@ -245,9 +250,34 @@ extension Tests {
         let segments = ChatMarkdown.segments(longReport(2_000)), set = (0 ..< 5).map { _ in spent { for segment in segments { _ = segment.searchable } } }.min() ?? 0
         print("LONG REPORT 250 lines \(short) ms, 2,000 lines \(long) ms, and \(set) ms to set them")
         check(long < short * 24, "Eight times the lines take about eight times as long to read: \(short) ms and \(long) ms")
+
+        // Set and laid out as a chat has it, and a window's height of it drawn: no style takes a tenth longer than Plain. Taken in turns, the least
+        // of each, and again while one seems to, as the Mac may be busy with something else for a while.
+        let blocks = ChatMarkdown.segments(longReport(2_000)).flatMap { segment -> [ChatMarkdown.Block] in if case .prose(let blocks) = segment { blocks } else { [] } }
+        var least = [ChatReading: Double]()
+        let (host, window) = stand("Words", .standard)
+        defer { window.contentView = nil; window.close() }
+        guard let view = parts(host, ChatProseTextView.self).first, let layout = view.layoutManager as? ChatProseLayout, let container = view.textContainer else { return check(false, "It is drawn by a text view") }
+        for round in 0 ..< 60 where round < 6 || least.values.contains(where: { $0 > (least[.plain] ?? 0) * 1.1 }) {
+            for reading in ChatReading.allCases {
+                let style = ChatProse.Style(reading: reading)
+                let took = spent {
+                    container.lineFragmentPadding = ChatProse.edge(style)
+                    view.show(style.look.line, sign: style.look.sign, size: style.size)
+                    view.textStorage?.setAttributedString(ChatProse.attributed(blocks, style: style))
+                    layout.ensureLayout(for: container)
+                    view.setFrameSize(NSSize(width: 640, height: 1_000))
+                    if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) { view.cacheDisplay(in: view.bounds, to: rep) }
+                }
+                least[reading] = min(least[reading] ?? .infinity, took)
+            }
+        }
+        let plain = least[.plain] ?? 0
+        print("LONG REPORT in each style: " + ChatReading.allCases.map { "\($0.name) \(((least[$0] ?? 0) * 10).rounded() / 10) ms" }.joined(separator: ", "))
+        check(least.values.allSatisfy { $0 <= plain * 1.1 }, "No style takes a tenth longer than Plain")
     }
 
-    // MARK: The two styles
+    // MARK: The styles
 
     @MainActor private static func stand(_ text: String, _ type: ChatType, width: CGFloat = 640, contrast: Bool = false) -> (host: NSHostingView<AnyView>, window: NSWindow) {
         let host = NSHostingView(rootView: AnyView(ChatMarkdownView(text: text).environment(\.chatType, type).frame(width: width)))
@@ -289,9 +319,9 @@ extension Tests {
             check(left["under it"] == edge + 19 && left["◦\tdeep"] == edge + 21, "What goes on in an item begins where its words do, and a list in it too: \(left)")
             tops.append(top)
         }
-        check(tops[0] == tops[1], "Every line stands at the same place in both: \(tops)")
+        check(tops.count == ChatReading.allCases.count && tops.allSatisfy { $0 == tops[0] }, "Every line stands at the same place in all: \(tops)")
 
-        // Wide enough that no line breaks: then all breaks alike, and one text is as tall in both, at every size.
+        // Wide enough that no line breaks: then all breaks alike, and one text is as tall in all, at every size.
         var uneven: [String] = []
         for text in [report, Self.readingAnswer, longReport(200)] {
             for points in [11, 13, 16, 22] {
@@ -300,10 +330,10 @@ extension Tests {
                     defer { window.contentView = nil; window.close() }
                     return host.fittingSize.height
                 }
-                if tall[0] != tall[1] { uneven.append("\(points) pt: \(tall)") }
+                if Set(tall).count > 1 { uneven.append("\(points) pt: \(tall)") }
             }
         }
-        check(uneven.isEmpty, "A text whose lines break alike is as tall in both styles: \(uneven)")
+        check(uneven.isEmpty, "A text whose lines break alike is as tall in every style: \(uneven)")
 
         // Code, a table and a quote stand in the item they belong to.
         let inside = "- One\n  ```sh\n  npm test\n  ```\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n  > Quoted\n\n10. Ten\n    ```sh\n    npm i\n    ```"
@@ -346,13 +376,145 @@ extension Tests {
             ChatColumn.strong = strong
             for dark in [false, true] {
                 for (reading, look) in ChatReading.allCases.map({ ($0, $0.look) }) {
-                    let inks: [(String, NSColor?)] = [("words", look.words), ("heading", look.heading), ("title", look.line.title), ("mark", look.mark), ("code", look.line.code.ink)]
-                    let found = inks.compactMap { name, ink in ink.map { ink in (name, min(ratio(ink, on: .textBackgroundColor, dark), ratio(ink, on: NSColor(ChatColumn.card), dark))) } }
-                    check(found.allSatisfy { $0.1 >= (strong ? 7 : 4.5) }, "The inks of \(reading.rawValue) read in \(dark ? "dark" : "light")\(strong ? " with Increase Contrast" : ""): \(found.map { "\($0.0) \(($0.1 * 10).rounded() / 10)" })")
+                    let inks: [(String, NSColor?)] = [("words", look.words), ("heading", look.heading), ("title", look.line.title), ("mark", look.mark), ("code", look.line.code.ink), ("link", look.line.link.ink),
+                                                      ("cell", look.cells.words), ("head", look.cells.head)]
+                    var found = inks.compactMap { name, ink in ink.map { ink in (name, min(ratio(ink, on: .textBackgroundColor, dark), ratio(ink, on: NSColor(ChatColumn.card), dark))) } }
+                    if let ground = look.line.marker?.colour, let title = look.line.title { found.append(("title on its ground", ratio(title, on: ground, dark))) }
+                    // The system's own blue is as strong as it is.
+                    check(found.allSatisfy { $0.1 >= (strong && $0.0 != "link" ? 7 : 4.5) }, "The inks of \(reading.rawValue) read in \(dark ? "dark" : "light")\(strong ? " with Increase Contrast" : ""): \(found.map { "\($0.0) \(($0.1 * 10).rounded() / 10)" })")
+                    // What is no letter: 3:1, as a sign.
+                    let bar: NSColor? = switch look.sign { case .bar(let one), .rule(let one): one; case nil: nil }
+                    let signs = [bar, look.line.code.ground?.frame, look.frame, look.cells.under, reading == .marker || reading == .ink ? look.line.link.line : nil].compactMap { $0.map { ratio($0, on: .textBackgroundColor, dark) } }
+                    check(signs.allSatisfy { $0 >= 3 }, "So do its bars, rules, frames and lines: \(signs)")
                     if strong { check(ratio(look.words, on: .textBackgroundColor, dark) >= ratio(.labelColor, on: .textBackgroundColor, dark), "The words are at least as strong as the system's") }
                 }
             }
         }
+    }
+
+    // MARK: One height, whatever the style
+
+    /// The lines of the long reply break in every style where they do in Plain, but in those whose code has no ground, as it is narrower there.
+    @MainActor private static func readingHeights() {
+        let widths = Array(stride(from: 360, through: 680, by: 8)).map { CGFloat($0) }
+        for text in [stylesReply, readingAnswer, stylesBold.joined(separator: "\n\n")] {
+            for points in [TerminalFont.standard, 17] {
+                let tall = ChatReading.allCases.map { reading -> [CGFloat] in
+                    let (host, window) = stand(text, .beside(terminal: points, reading: reading), width: 360)
+                    defer { window.contentView = nil; window.close() }
+                    return widths.map { width in
+                        host.rootView = AnyView(ChatMarkdownView(text: text).environment(\.chatType, .beside(terminal: points, reading: reading)).frame(width: width))
+                        host.layoutSubtreeIfNeeded()
+                        return host.fittingSize.height
+                    }
+                }
+                for (reading, own) in zip(ChatReading.allCases, tall) {
+                    let same = zip(own, tall[0]).count { $0 == $1 }, narrower = reading.look.line.code.ground == nil
+                    check(same == widths.count || narrower, "\(reading.name) is as tall as Plain at \(same) of \(widths.count) widths, \(points) pt, \(Int(own[0])) to \(Int(own[own.count - 1])) points")
+                }
+            }
+        }
+    }
+
+    // MARK: Grounds, bars and frames
+
+    /// What the styles draw besides letters is where it belongs, and find's marks and a selection are the same over it as on the page.
+    @MainActor private static func readingGrounds() {
+        let text = "### Head\n\nSome **bold words** and `code` here\n\nMore"
+        func at(_ rep: NSBitmapImageRep, _ view: NSView, _ x: CGFloat, _ y: CGFloat) -> [Int] {
+            let scale = CGFloat(rep.pixelsWide) / view.bounds.width, found = rep.colorAt(x: Int(x * scale), y: Int(y * scale))
+            return [found?.redComponent, found?.greenComponent, found?.blueComponent, found?.alphaComponent].map { Int((($0 ?? 0) * 255).rounded()) }
+        }
+        for dark in [false, true] {
+            /// A colour at a few places: over the words' own height beside "bold", at the bar, at the rule and at the frame of "code"; then beside a match and in a selection.
+            func colours(_ reading: ChatReading, mark: ChatFindMark? = nil, selected: Bool = false) -> [String: [Int]] {
+                let host = NSHostingView(rootView: AnyView(ChatMarkdownView(text: text).environment(\.chatType, ChatType(reading: reading)).environment(\.chatFindMark, mark).frame(width: 400)))
+                host.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+                let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                defer { window.contentView = nil; window.close() }
+                host.layoutSubtreeIfNeeded()
+                guard let view = parts(host, ChatProseTextView.self).first, let layout = view.layoutManager, let container = view.textContainer else { return [:] }
+                func box(_ words: String) -> NSRect { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: (view.string as NSString).range(of: words), actualCharacterRange: nil), in: container) }
+                let bold = box("bold words"), code = box("code"), head = box("Head"), left = container.lineFragmentPadding
+                if selected { view.setSelectedRange((view.string as NSString).range(of: "Some bold words and")) }
+                guard let rep = drawn(view, dark) else { return [:] }
+                let letter = layout.glyphIndexForCharacter(at: (view.string as NSString).range(of: "code").location), font = view.textStorage?.attribute(.font, at: (view.string as NSString).range(of: "code").location, effectiveRange: nil) as? NSFont
+                // Where the ground of code begins.
+                let top = layout.lineFragmentRect(forGlyphAt: letter, effectiveRange: nil).minY + layout.location(forGlyphAt: letter).y - (font?.ascender ?? 0) - 2
+                // Between the two words, over the small letters.
+                let middle = box("bold").maxX + 2
+                return ["ground": at(rep, view, middle, bold.minY + 3), "before": at(rep, view, bold.minX - 5, bold.minY + 3), "edge": at(rep, view, bold.minX - 1.5, bold.minY + 3),
+                        "bar": left >= 12 ? at(rep, view, left - 10, head.minY + 10) : [0, 0, 0, 0], "rule": at(rep, view, 300, head.minY + 24.4), "frame": at(rep, view, code.midX, top + 0.6)]
+            }
+            let all = Dictionary(uniqueKeysWithValues: ChatReading.allCases.map { ($0, colours($0)) }), none = [0, 0, 0, 0]
+            for (reading, found) in all {
+                let look = reading.look
+                check((found["ground"] != none) == (look.line.marker != nil) && (found["edge"] != none) == (look.line.marker != nil) && found["before"] == none, "Bold words stand on a ground in Marker, a little wider than they are, \(reading.name): \(found)")
+                check((found["bar"] != none) == look.barred && (found["rule"] != none) == (reading == .ink), "A bar beside a heading in Marker, a rule under it in Ink, \(reading.name)")
+            }
+            check(all[.ink]?["frame"] != none && all[.ink]?["frame"] != all[.plain]?["frame"], "Code in Ink has a frame: \(all[.ink] ?? [:])")
+            // The first match is "words", the chosen one or not.
+            for chosen in [0, nil] {
+                let mark = ChatFindMark(query: "bold words", current: chosen), plain = colours(.plain, mark: mark)
+                for reading in ChatReading.allCases where reading.look.line.marker != nil {
+                    let found = colours(reading, mark: mark)
+                    check(found["ground"] == plain["ground"] && plain["ground"] != none && plain["ground"] != all[reading]?["ground"], "A match stands on find's own colour alone, \(reading.name)\(dark ? ", dark" : ""): \(found["ground"] ?? []) \(plain["ground"] ?? [])")
+                }
+            }
+            let plain = colours(.plain, selected: true), marker = colours(.marker, selected: true)
+            check(plain["ground"] == marker["ground"] && plain["ground"] != none, "And a selection hides the ground\(dark ? ", dark" : ""): \(plain["ground"] ?? []) \(marker["ground"] ?? [])")
+        }
+    }
+
+    // MARK: Links
+
+    /// A view's own drawing, dark or light, on nothing.
+    @MainActor private static func drawn(_ view: NSView, _ dark: Bool) -> NSBitmapImageRep? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+        return rep
+    }
+    /// How much of a line across the view from `left` to `right` is drawn, with `y` from its top.
+    @MainActor private static func filled(_ rep: NSBitmapImageRep, _ view: NSView, y: CGFloat, from left: CGFloat, to right: CGFloat) -> [Bool] {
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        return (Int((left * scale).rounded(.up)) ..< Int(right * scale)).map { (rep.colorAt(x: $0, y: Int((y * scale).rounded()))?.alphaComponent ?? 0) > 0.3 }
+    }
+
+    /// A link has a line under it wherever the model's words are drawn, so that it never hangs on its colour alone.
+    @MainActor private static func readingLinks() {
+        for reading in ChatReading.allCases {
+            for secondary in [false, true] {
+                let type = ChatType(reading: reading), words = "Now [cart.main](https://example.com/c) and on\n\n| A |\n|---|\n| [cart.main](https://example.com/c) |"
+                let host = NSHostingView(rootView: AnyView(ChatMarkdownView(text: words, secondary: secondary).environment(\.chatType, type).frame(width: 400)))
+                host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+                let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                defer { window.contentView = nil; window.close() }
+                host.layoutSubtreeIfNeeded()
+                let views = parts(host, ChatProseTextView.self)
+                check(views.count == 2, "The words and a table")
+                for (view, dark) in views.flatMap({ [($0, false), ($0, true)] }) {
+                    guard let rep = drawn(view, dark), let layout = view.layoutManager, let container = view.textContainer else { return check(false, "It draws") }
+                    let link = (view.string as NSString).range(of: "cart.main"), glyphs = layout.glyphRange(forCharacterRange: link, actualCharacterRange: nil)
+                    let box = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+                    let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil), base = view.textContainerOrigin.y + line.minY + layout.location(forGlyphAt: glyphs.location).y
+                    let size = (view.textStorage?.attribute(.font, at: link.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 14, y = base + size * 3 / 14 + 0.4
+                    let under = filled(rep, view, y: y, from: box.minX + 1, to: box.maxX - 1), before = filled(rep, view, y: y, from: box.minX - 3, to: box.minX - 1)
+                    check(under.allSatisfy { $0 } && !before.contains(true), "A line under a link and no further, \(reading.name)\(secondary ? ", words that stand back" : "")\(view is ChatTableTextView ? ", in a table" : "")\(dark ? ", dark" : ""): \(under.filter { $0 }.count) of \(under.count)")
+                }
+            }
+        }
+        // Where a letter comes down to it, it leaves room.
+        let (host, window) = stand("[pppp](https://example.com/c)", .standard)
+        defer { window.contentView = nil; window.close() }
+        guard let view = parts(host, ChatProseTextView.self).first, let rep = drawn(view, false), let layout = view.layoutManager else { return check(false, "It draws") }
+        let base = layout.location(forGlyphAt: 0).y, across = filled(rep, view, y: base + 3.4, from: ChatProse.edge(ChatProse.Style()), to: ChatProse.edge(ChatProse.Style()) + layout.location(forGlyphAt: 3).x)
+        let turns = zip(across, across.dropFirst()).count { $0 != $1 }
+        check(turns >= 6 && across.contains(true), "It leaves room for the letters that come down to it: \(turns)")
     }
 
     // MARK: Copied and found

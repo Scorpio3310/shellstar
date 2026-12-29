@@ -110,7 +110,7 @@ struct ChatConversationView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if blocks.isEmpty, !conversation.loaded || conversation.rereads { reading }
                 // Each block has its own room over it (see `ChatRhythm`). Not a `LazyVStack`: see ChatRows.swift.
-                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize, reading: state.reading))) { row in
+                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: state.chatType)) { row in
                     let entry = row.entry
                     VStack(alignment: .leading, spacing: 14) {
                         block(entry, folds: folds, newest: newest, next: next, found: found, changed: changed)
@@ -234,7 +234,7 @@ struct ChatConversationView: View {
         .coordinateSpace(.named(AsterPlace.chat))
         .modifier(AsterRoom(state: state))
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
-        .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
+        .environment(\.chatType, state.chatType)
     }
 
     /// A row's block. `newest`: the turn of the newest reply, `next` the block that the next steps go into, `found` the turn
@@ -1171,7 +1171,7 @@ struct ChatCompactionView: View {
 
 // MARK: The model's words
 
-/// The model's words, or others in its Markdown, in the style of Settings › Chats › Reading.
+/// The model's words, or others in its Markdown, in the style of Settings › Appearance › Reading.
 struct ChatMarkdownView: View {
     let text: String
     var streaming = false
@@ -1196,15 +1196,15 @@ struct ChatMarkdownView: View {
                 let last = index == segments.count - 1, room = index == 0 ? 0 : ChatProse.room(segments[index - 1], segment, size: size)
                 switch segment {
                 case .prose(let blocks):
-                    let edge = ChatProse.edge(size, type.reading)
+                    let style = ChatProse.Style(size: size, secondary: secondary, reading: type.reading, own: type.own), edge = ChatProse.edge(style)
                     ChatProseText(content: ChatProseText.Content(
-                        blocks: blocks, style: ChatProse.Style(size: size, secondary: secondary, reading: type.reading),
+                        blocks: blocks, style: style,
                         caret: streaming && last, mark: mark, first: firsts[index],
                         // Words that still come link their files once they have come.
                         folder: streaming ? nil : links?.folder),
                         markdown: text, conversation: conversation, links: links, pictured: pictured)
                         // The text view has the room for the grounds of code at a line's ends besides the column's width.
-                        .padding(.horizontal, -edge).padding(.bottom, -ChatProse.foot)
+                        .padding(.horizontal, -edge).padding(.bottom, -ChatProse.foot(size))
                         .padding(.top, room)
                 case .alone(let block):
                     // In an item or a quote it stands at the edge of their words.
@@ -1226,7 +1226,7 @@ struct ChatMarkdownView: View {
         case .table(let header, let rows, let sides):
             ChatTableView(content: ChatTableText.Content(
                 header: header, rows: rows, sides: sides, size: size - 1, secondary: secondary, live: live,
-                mark: mark, first: first, folder: streaming ? nil : links?.folder, reading: type.reading),
+                mark: mark, first: first, folder: streaming ? nil : links?.folder, reading: type.reading, own: type.own),
                 markdown: text, conversation: conversation, links: links)
         default:
             Divider()
@@ -1274,6 +1274,7 @@ struct ChatCodeBlock: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .chatInset()
+        .overlay { if let frame = type.look.frame { RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous).strokeBorder(Color(nsColor: frame)).allowsHitTesting(false) } }
         .contextMenu { Button("Copy Code") { ChatCopy.put(code) } }
     }
 

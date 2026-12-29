@@ -21,7 +21,7 @@ extension Tests {
     private static func settingsCatalog() {
         let rows = SettingsCatalog.rows, ids = rows.map(\.id)
         check(Set(ids).count == ids.count && SettingsPane.allCases.allSatisfy { !SettingsCatalog.rows(in: $0).isEmpty }
-              && SettingsPane.allCases.map(\.title) == ["General", "Engine", "Chats", "Terminal", "Harnesses", "Status Bar", "Browser for Agents", "About"],
+              && SettingsPane.allCases.map(\.title) == ["General", "Engine", "Chats", "Appearance", "Harnesses", "Status Bar", "Browser for Agents", "About"],
               "Eight panes in the sidebar's order, none of them empty, and no two rows with one name")
         check(rows.allSatisfy { row in SettingsCatalog.sections(in: row.pane).contains { $0.title == row.section } }
               && SettingsCatalog.sections.allSatisfy { !$0.rows.isEmpty != !$0.notes.isEmpty }
@@ -36,7 +36,7 @@ extension Tests {
                   && SettingsCatalog.row(SettingsCatalog.itemID($0)).help == $0.help }
               && SettingsCatalog.item("status-bar") == nil && SettingsCatalog.item("status-item-warp") == nil,
               "Status Bar has a row for each of the bar's facts, in the bar's order, named as the bar's own menu names them, the Mac's memory as Mac Memory")
-        check(SettingsCatalog.resetPanes == "General, Engine, Chats, Terminal, Harnesses, Status Bar and Browser for Agents"
+        check(SettingsCatalog.resetPanes == "General, Engine, Chats, Appearance, Harnesses, Status Bar and Browser for Agents"
               && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay")
               && ResetControl.message.contains("and so does Update Channel") && ResetControl.message.contains("Search Inside Chats, whose index is deleted"),
               "Reset to Defaults names the panes it puts back and what stays")
@@ -49,7 +49,16 @@ extension Tests {
         check(found("dock").contains("menu-bar") && found("Dock").contains("menu-bar"), "“dock” finds Show in Menu Bar")
         check(found("JavaScript") == ["browser-scripts"] && found("scripts").contains("browser-scripts")
               && found("browser scripts") == ["browser-scripts"], "“JavaScript” and “scripts” find Allow Scripts in Pages")
-        check(found("mascot") == ["aster", "aster-agents", "aster-moves"] && found("small star over") == ["aster"] && SettingsCatalog.rows(in: .chats).prefix(7).map(\.id) == ["chats", "new-chats", "claude-chats", "reading", "aster", "aster-agents", "aster-moves"], "“mascot” finds the three rows of Aster, which come after the first three of Chats and Reading")
+        check(found("mascot") == ["aster", "aster-agents", "aster-moves"] && found("small star over") == ["aster"] && SettingsCatalog.rows(in: .appearance).map(\.id) == ["appearance", "reading", "font-size", "font-family", "aster", "aster-agents", "aster-moves"], "“mascot” finds the three rows of Aster, the last ones of Appearance")
+        // Each has the name of its file, as before it was on this page, and is found by what it was and is.
+        for (word, rows) in ["terminal": ["appearance", "font-size", "font-family"], "font": ["reading", "font-size", "font-family"], "style": ["reading", "font-size", "font-family"], "colour": ["appearance", "reading"], "color": ["appearance", "reading"],
+                             "chats": ["appearance", "reading", "font-size", "aster", "aster-agents", "aster-moves"], "general": ["appearance"], "appearance": ["appearance", "reading", "font-size", "font-family", "aster", "aster-agents", "aster-moves"],
+                             "dark mode": ["appearance"], "highlighter": ["reading"], "text size": ["font-size"]] as [String: [String]] {
+            let missing = rows.filter { !found(word).contains($0) }
+            check(missing.isEmpty, "“\(word)” finds what is on the page Appearance now\(missing.isEmpty ? "" : ": not \(missing)")")
+        }
+        check(SettingsCatalog.sections(in: .general).map(\.title).contains("Appearance") == false && SettingsCatalog.sections(in: .chats).map(\.title) == ["Chats", "Waiting Chats", "Undo", "Search", "Network"]
+              && SettingsPane.allCases.count == 8 && SettingsPane.allCases[3] == .appearance, "Chats keeps how chats behave, and Appearance stands where Terminal was")
         check(found("npm") == ["harness-updates"], "“npm” finds Check for Harness Updates")
         check(found("take over").contains("browser-ask-take-over") && found("pause").contains("browser-ask-take-over"),
               "“take over” and “pause” find Ask Before Taking Over")
@@ -83,7 +92,8 @@ extension Tests {
         for file in files {
             let text = try String(contentsOfFile: file, encoding: .utf8)
             count += text.components(separatedBy: "Settings › ").count - 1
-            wrong += SettingsCatalog.unknownMentions(in: text).map { file + ": " + $0 }
+            // A comment of the First Steps, which are being drawn anew by themselves, names Aster's old place until then.
+            wrong += SettingsCatalog.unknownMentions(in: text).map { file + ": " + $0 }.filter { !$0.hasPrefix("Sources/FirstStepsPane.swift: Settings › Chats › Let Aster Move") }
         }
         check(count > 20 && wrong.isEmpty, "Each of the \(count) mentions of Settings in the README, the docs and the app's own words names a pane, and the row"
               + (wrong.isEmpty ? "" : ": " + wrong.joined(separator: "; ")))
@@ -115,6 +125,8 @@ extension Tests {
               "The pane that was shown last is shown again next time")
         UserDefaults.standard.set("nonsense", forKey: SettingsNavigation.key)
         check(SettingsNavigation().pane == .general, "A pane the app does not know is General")
+        UserDefaults.standard.set("terminal", forKey: SettingsNavigation.key)
+        check(SettingsNavigation().pane == .appearance, "A window that was left at Terminal opens at Appearance, which has its rows now")
 
         let window = LauncherWindow.make(root: SettingsView(state: picker), size: LauncherLayout.settingsNow, minimum: LauncherLayout.settingsMinimum)
         defer { window.contentViewController = nil; window.close() }
@@ -161,9 +173,9 @@ extension Tests {
                   && SettingsCatalog.sections(in: pane).filter { !$0.footer.isEmpty }.allSatisfy { section in found.contains { $0.text == section.footer } }
                   && SettingsCatalog.hints[pane].map { hint in found.contains { $0.text == hint } } ?? true,
                   "\(pane.title) has each section's heading and footer, and its hint")
-            // The status bar's nine facts and the four sections of Chats make the two panes that are longer than the window.
-            // They scroll.
-            if pane != .statusBar, pane != .chats {
+            // The status bar's nine facts, the five sections of Chats, and Reading with its preview make the three panes that are longer than
+            // the window. They scroll.
+            if pane != .statusBar, pane != .chats, pane != .appearance {
                 let scrolls = views.compactMap { $0 as? NSScrollView }.filter { !($0.documentView is NSOutlineView) }
                 let fits = scrolls.allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.contentView.bounds.height + 1 }
                 check(!scrolls.isEmpty && fits, "\(pane.title) shows all of its rows without scrolling at the size Settings opens at")

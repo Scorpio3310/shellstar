@@ -60,9 +60,9 @@ final class AsterView: NSView {
     var reads: @MainActor () -> Bool = { false }
     /// The person has the app in front.
     var front: @MainActor () -> Bool = { NSApp.isActive }
-    /// Settings › Chats › Let Aster Move. Off, it is as with Reduce Motion.
+    /// Settings › Appearance › Let Aster Move. Off, it is as with Reduce Motion.
     var moves = true { didSet { if moves != oldValue { redraw(reads: true) } } }
-    /// Settings › Chats › Show a Small Star for Each Agent. Off, there is none and no number, and the big star looks after the
+    /// Settings › Appearance › Show a Small Star for Each Agent. Off, there is none and no number, and the big star looks after the
     /// agents all the same.
     var agents = true {
         didSet {
@@ -682,7 +682,7 @@ struct AsterPlace: View {
             guard let state, let chat, let conversation, state.onScreen else { return nil }
             return .of(chat, conversation, begun: begun)
         }, shown: scroll.roomy && !covered, agents: state.asterAgents, moves: state.asterMoves, size: state.asterSize, limit: limit, stands: { [weak ground] in ground?.stand($0, limit: $1) }, reads: { [weak ground] in (ground?.away ?? 0) > 0 }, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
-                    hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats, section: AsterSettings.section) })
+                    hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .appearance, section: AsterSettings.section) })
             .accessibilityHidden(true)
     }
 }

@@ -277,7 +277,7 @@ private struct FirstNetworkPage: View {
     @State private var allowed = false
 
     var body: some View {
-        let blocked = state.network.newChat.blocked && state.firstOutside == nil, sites = allowed ? 2 : 1
+        let held = state.network.newChat.blocked && state.firstOutside != nil, blocked = state.network.newChat.blocked, sites = allowed ? 2 : 1
         // A harness whose chats share one program has no single sites.
         let single = !NetworkGateway.harnesses.contains(state.tool)
         VStack(spacing: 0) {
@@ -289,8 +289,8 @@ private struct FirstNetworkPage: View {
             .padding(.horizontal, 17).frame(height: FirstStepsView.head).overlay(alignment: .bottom) { Rectangle().fill(ChatColumn.line).frame(height: 1) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(blocked && !single ? "The internet is blocked" : blocked ? sites == 1 ? "Only registry.npmjs.org can be reached" : "Only 2 sites can be reached" : "2 sites were reached").font(.system(size: 16, weight: .semibold))
-                    Text(blocked && !single ? "Only this Mac and the model on it can be reached. 1 attempt was stopped." : blocked ? "You allowed \(sites == 1 ? "it" : "them") in coffee-store, until you take \(sites == 1 ? "it" : "them") back." + (sites == 1 ? " 1 attempt was stopped." : "")
+                    Text(held ? "No chat starts" : blocked && !single ? "The internet is blocked" : blocked ? sites == 1 ? "Only registry.npmjs.org can be reached" : "Only 2 sites can be reached" : "2 sites were reached").font(.system(size: 16, weight: .semibold))
+                    Text(held ? "What you chose can’t be kept off the internet, and with Block Internet on it doesn’t start." : blocked && !single ? "Only this Mac and the model on it can be reached. 1 attempt was stopped." : blocked ? "You allowed \(sites == 1 ? "it" : "them") in coffee-store, until you take \(sites == 1 ? "it" : "them") back." + (sites == 1 ? " 1 attempt was stopped." : "")
                          : NetBytes.both(sent: 3_000, received: 564_000) + "." + (state.firstElsewhere != nil ? "" : state.firstOutside.map { if case .model = $0 { "" } else { " The model runs on this Mac." } } ?? " The model runs on this Mac."))
                         .foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2).padding(.bottom, 13)
                     VStack(spacing: 0) {
@@ -301,7 +301,7 @@ private struct FirstNetworkPage: View {
                         }
                     }
                     .networkGroup().allowsHitTesting(false)
-                    if blocked {
+                    if held {} else if blocked {
                         if single {
                         heading("Your Sites", nil, "")
                         VStack(spacing: 0) {

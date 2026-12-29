@@ -1098,6 +1098,15 @@ struct Store {
             })
         }
     }
+    /// Folders that were opened and have no chat yet: after all others, as nothing was started in them. What is there already stays as it is.
+    func list(_ paths: [String]) throws {
+        let paths = paths.filter { printable($0) && $0.hasPrefix("/") }
+        try locked {
+            let items = try history(), known = Set(items.map(\.path) + (try pins())), fresh = paths.filter { !known.contains($0) }
+            guard !fresh.isEmpty else { return }
+            try save((items + fresh.map { Project(path: $0) }).suffix(Store.mostFolders))
+        }
+    }
     func edit(_ path: String, operation: String, restore: (Int, Int)? = nil) throws {
         guard printable(path), path.hasPrefix("/") else { throw LauncherError.invalid }
         try locked {

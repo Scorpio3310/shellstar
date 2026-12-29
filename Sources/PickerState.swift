@@ -1266,7 +1266,9 @@ final class PickerState {
         let taken = unmade ? (path: path, harness: uses[path], model: saved[path], engine: engine.identity) : nil
         do {
             projects = try store.projects()
-            projects.insert(contentsOf: staged.filter { item in !projects.contains { $0.path == item.path } }, at: 0)
+            // What was opened last comes first until it has a chat, although the history has it at its end.
+            let ahead = staged.filter { item in !projects.contains { $0.path == item.path && ($0.pinned || $0.time > 0) } }
+            projects = ahead + projects.filter { item in !ahead.contains { $0.path == item.path } }
         } catch { notice = "Could not read project history." }
         arrange()
         adoptEngine(refreshing: false)
@@ -1888,6 +1890,8 @@ final class PickerState {
         staged = paths.map { Project(path: $0) }
         reload()
         bringForward(fresh)
+        // One without a chat was forgotten with the next folder, or as the app was quit.
+        if !fresh.isEmpty { enqueue { [self] in try? await save { try $0.list(fresh) } } }
         path = paths[0]
         giveFirstModel(to: path)
         if launch {

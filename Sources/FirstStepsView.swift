@@ -26,6 +26,7 @@ struct FirstStepsView: View {
     static func column(_ width: CGFloat) -> CGFloat { width < 810 ? 312 : 344 }
     /// The head is as tall as the bar with the window's three buttons.
     static let head: CGFloat = 52
+    @State private var full = false
     /// The words' column stands a little back, as the sidebar does.
     static let ground = ChatColumn.tone(NSColor(white: 0.965, alpha: 1), NSColor(white: 0.15, alpha: 1))
 
@@ -38,12 +39,13 @@ struct FirstStepsView: View {
                 FirstStepsPane(state: state, step: step).frame(maxWidth: .infinity, maxHeight: .infinity).background(ChatColumn.page)
             }
         }
-        .ignoresSafeArea(.container, edges: .top)
+        // In full screen the window's bar lies over what is under it, and the count of the steps would be: there they begin below it.
+        .ignoresSafeArea(.container, edges: full ? [] : .top)
         .navigationTitle(appName).toolbar(removing: .title)
         // A bar with nothing in it, which keeps the window's three buttons where they stand over the sidebar.
         .toolbar { ToolbarItem(placement: .primaryAction) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }.sharedBackgroundVisibility(.hidden) }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .background { FirstTitleBar() }
+        .background { FirstTitleBar(full: $full) }
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
         .sheet(isPresented: Binding(get: { state.screen == .models }, set: { if !$0, state.screen == .models { state.show(.projects) } })) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
@@ -62,6 +64,7 @@ struct FirstStepsView: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+        .onChange(of: state.endpoint) { state.takeFirstServer() }
         .onChange(of: state.installRequest?.id) { _, id in if let id { state.firstSteps.awaited = id } }
         .onChange(of: step) { _, now in
             let place = state.firstStepsPlace(now)
@@ -163,19 +166,38 @@ private struct FirstQuestions: ViewModifier {
     }
 }
 
-/// No line under the window's bar while the steps are there: the right side draws its own.
+/// No line under the window's bar while the steps are there: the right side draws its own. And on macOS 26 no ground of the bar's: it lies
+/// over the head of the steps, whatever the toolbar's background is told, unless the window says that its bar is clear.
 private struct FirstTitleBar: NSViewRepresentable {
+    /// Whether the window is in full screen.
+    @Binding var full: Bool
     final class Look: NSView {
+        var tell: (Bool) -> Void = { _ in }
         private weak var changed: NSWindow?
+        private var heard: [NSObjectProtocol] = []
         private var was = NSTitlebarSeparatorStyle.automatic
         override func viewWillMove(toWindow next: NSWindow?) {
             super.viewWillMove(toWindow: next)
             changed?.titlebarSeparatorStyle = was
+            if #unavailable(macOS 27) { changed?.titlebarAppearsTransparent = false }
             changed = next
             if let next { (was, next.titlebarSeparatorStyle) = (next.titlebarSeparatorStyle, .none) }
+            if #unavailable(macOS 27) { next?.titlebarAppearsTransparent = true }
+            heard.forEach(NotificationCenter.default.removeObserver)
+            heard = next.map { next in
+                [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.didExitFullScreenNotification, false)].map { name, full in
+                    NotificationCenter.default.addObserver(forName: name, object: next, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.tell(full) } }
+                }
+            } ?? []
+            let now = next?.styleMask.contains(.fullScreen) == true
+            DispatchQueue.main.async { [weak self] in self?.tell(now) }
         }
     }
-    func makeNSView(context: Context) -> Look { Look() }
+    func makeNSView(context: Context) -> Look {
+        let look = Look()
+        look.tell = { if full != $0 { full = $0 } }
+        return look
+    }
     func updateNSView(_ view: Look, context: Context) {}
 }
 
@@ -388,7 +410,7 @@ private struct FirstModelStep: View {
                 }
             }
             // Without any, the two that are named above are of them.
-            let more = found.rows.isEmpty ? found.more - 2 : found.more
+            let more = found.rows.isEmpty && state.firstStepsFound?.contains(where: \.installed) != true ? found.more - 2 : found.more
             if more > 0 {
                 FirstMore(title: "\(more) More…") { panels.open = .harness }
                     .help("Shows every harness, and how one is installed")
@@ -399,7 +421,13 @@ private struct FirstModelStep: View {
         } else { FirstLooking(words: "Looking…") }
     }
     /// None is here: two to begin with, each with the command that installs it.
-    private var missing: some View {
+    @ViewBuilder private var missing: some View {
+        // There are some, but none that this engine can serve: another harness wouldn't help.
+        if let one = state.firstStepsFound?.first(where: \.installed) {
+            FirstBox { FirstRow(name: "None that runs on \(state.engine.name)", line: "\(one.name) is here, but can’t use it. Choose another engine below.", symbol: "terminal") {} }.help(one.unavailable)
+        } else { installs }
+    }
+    private var installs: some View {
         FirstBox {
             ForEach([Harness.named(Harness.standard), Harness.named("opencode")]) { harness in
                 if harness.id != Harness.standard { Divider() }
@@ -536,7 +564,10 @@ private struct FirstModelStep: View {
                     Divider()
                     row("Ollama", "Models in its app, or by a command.") { Link("Get Ollama", destination: state.engines(.ollama, state.store).source).buttonStyle(.bordered) }
                 }
-                FirstMore(title: "I Have a Server of My Own…") { state.openSettings(pane: .engine) }.help("Opens Settings › Engine, where its address goes")
+                FirstMore(title: "I Have a Server of My Own…") {
+                    state.firstSteps.awaitsServer = true
+                    state.openSettings(pane: .engine)
+                }.help("Opens Settings › Engine, where its address goes")
             }
         } else if let server {
             FirstBox {
@@ -727,10 +758,17 @@ struct FirstBeginStep: View {
     /// What a first chat still lacks. Nil where it can begin.
     static func lacks(_ state: PickerState) -> String? {
         let needs = state.requirements, engine = state.engine.name
-        if let server = needs.first(where: { $0.kind == .server }), !server.met { return server.remedy == .download ? "There is no engine yet." : "\(engine) doesn’t run yet." }
-        if state.firstStepsFound?.contains(where: \.usable) == false { return "There is no harness yet." }
+        if let server = needs.first(where: { $0.kind == .server }), !server.met { return server.remedy == .download ? "There is no engine yet." : server.remedy == .start ? "\(engine) doesn’t run yet." : server.text + (server.text.hasSuffix(".") ? "" : ".") }
+        if let found = state.firstStepsFound, !found.contains(where: \.usable) { return found.contains(where: \.installed) ? "No harness on this Mac can run on \(engine)." : "There is no harness yet." }
+        if !state.harness.unavailable.isEmpty { return "\(state.harness.name) can’t run on \(engine)." }
         if state.catalog.state == .empty { return "There is no model yet." }
         return state.chosen.map { $0.blocked || !state.catalog.fits($0) } ?? true ? "No model suits \(state.harness.name) yet." : nil
+    }
+    /// What keeps these chats from starting, although nothing is missing.
+    static func held(_ state: PickerState) -> String? {
+        guard state.network.newChat.blocked, let outside = state.firstOutside else { return nil }
+        let what = switch outside { case .harness(let name): "of \(name)"; case .model(let name, _): "with \(name)" }
+        return "With Block Internet on no chat \(what) starts. Back leads to its switch."
     }
     /// Where what is written goes, true for what was chosen.
     static func honest(_ state: PickerState) -> (words: String, warns: Bool) {
@@ -743,7 +781,7 @@ struct FirstBeginStep: View {
     }
 
     var body: some View {
-        let lacks = Self.lacks(state), honest = Self.honest(state), begins = state.firstSteps.begins
+        let lacks = Self.lacks(state), held = Self.held(state), honest = Self.honest(state), begins = state.firstSteps.begins
         VStack(alignment: .leading, spacing: 0) {
             Text("You can do the other one at any time.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 13)
             VStack(spacing: 9) {
@@ -755,7 +793,8 @@ struct FirstBeginStep: View {
             .modifier(FirstKeys(ids: ["chat", "folder"], chosen: begins == .chat ? "chat" : "folder") { state.firstSteps.begins = $0 == "chat" ? .chat : .folder })
             VStack(alignment: .leading, spacing: 7) {
                 // The view and the folder are two things: neither of the cards is the one or the other.
-                if lacks == nil, ChatSurface.begins(state.tool) { FirstLine("Both run on the harness and model you chose, and can be seen as Chat or Terminal.") }
+                if lacks == nil, held == nil, ChatSurface.begins(state.tool) { FirstLine("Both run on the harness and model you chose, and can be seen as Chat or Terminal.") }
+                if let held { FirstLine(held, warns: true) }
                 FirstLine(honest.words, warns: honest.warns)
             }
             .padding(.horizontal, 2).padding(.top, 12)

@@ -540,8 +540,12 @@ extension Tests {
         check(listed() == ["india", "juliet", "golf", "alpha", "bravo", "charlie"], "A new folder goes to the top of the projects that are not pinned")
         state.choose(at("charlie"))
         await state.settled()
-        check(listed() == ["india", "golf", "alpha", "bravo", "charlie", "delta"] && state.path == at("charlie"),
-              "A folder that is listed already stays in its place")
+        check(listed() == ["india", "juliet", "golf", "alpha", "bravo", "charlie"] && state.path == at("charlie"),
+              "A folder that is listed already stays in its place, and one that was opened is still there without a chat")
+        try store.edit(fresh.path, operation: "remove")
+        state.reload()
+        await state.settled()
+        check(listed() == ["india", "golf", "alpha", "bravo", "charlie", "delta"], "until it is removed")
 
         // Open chats are listed under their projects, newest first. A chat in a worktree is under its repository.
         let first = OpenChat.still(folder: at("delta"), model: large, phase: .running, title: "✳ Tidy the parser")

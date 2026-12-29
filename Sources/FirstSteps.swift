@@ -126,6 +126,8 @@ extension Store {
     var gone: String?
     /// The harness whose command was copied. It is looked for until it is there.
     var awaited: String?
+    /// Settings › Engine was opened from here for the address of a server: once it is there, that is the engine.
+    @ObservationIgnored var awaitsServer = false
     /// The harnesses on this Mac while there is no engine to say it.
     var found: [Harness]?
     enum Begin { case chat, folder }
@@ -140,6 +142,7 @@ extension Store {
     /// What a repeat, or a new beginning, starts with.
     func clear() {
         (from, basis, topHarness, topModel, order, gone, awaited, begins, acts, ending) = (nil, nil, nil, [:], [:], nil, nil, .chat, .hello, false)
+        awaitsServer = false
     }
 }
 

@@ -19,6 +19,7 @@ extension Tests {
         try await firstStepsThrough(temp)
         try await firstStepsFlow(temp)
         try await firstStepsFollow(temp)
+        try await firstStepsServer(temp)
         try await firstStepsFolder(temp)
         try await firstStepsUnread(temp)
         try await firstStepsOver(temp)
@@ -57,17 +58,19 @@ extension Tests {
     @MainActor final class StepsMac {
         let store: Store, state: PickerState
         let answers: Shared<[EngineKind: @Sendable (String) -> Catalog]>, here: Shared<[String]?>, there = Shared(true), npm = Shared(0), overrides = Shared<[ClaudeOverride]>([])
+        /// The harnesses that are here and that the engine can't serve.
+        let cant = Shared<Set<String>>([])
         init(_ dir: URL, here: [String]? = ["claude", "codex", "pi"], omlx: @escaping @Sendable (String) -> Catalog = { Tests.stepCatalog(tool: $0) },
              ollama: @escaping @Sendable (String) -> Catalog = { _ in Catalog(state: .offline) }) {
             store = Store(dir)
             (answers, self.here) = (Shared([.omlx: omlx, .ollama: ollama]), Shared(here))
             var services = Tests.inert
-            let (answers, found, there, npm, overrides) = (answers, self.here, there, npm, overrides)
+            let (answers, found, there, npm, overrides, cant) = (answers, self.here, there, npm, overrides, cant)
             services.claudeSettings = { _ in overrides.get() }
             services.present = { _ in there.get() }
             services.ollama = { _ in false }
             services.activity = { _ in nil }
-            services.harnesses = { _, _ in found.get().map(Tests.stepHarnesses) }
+            services.harnesses = { _, _ in found.get().map { here in Tests.stepHarnesses(here).map { var item = $0; if cant.get().contains(item.id) { item.unavailable = "The server doesn't speak its way" }; return item } } }
             services.version = { command, _ in command.contains { $0.contains("claude") } ? "2.1.346" : "0.153.0" }
             services.newest = { _ in npm.update { $0 += 1 }; return nil }
             state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services, engines: { kind, _ in
@@ -270,10 +273,10 @@ extension Tests {
         await mac.begin()
         check(state.tool == "openclaw" && state.firstStepsFlow == [.model, .place, .begin] && state.firstPlace == .terminal && state.newChats == mac.store.newChats, "OpenClaw has no Chat view and can't be kept off the internet: neither is asked, and nothing is set for it")
         check(state.firstStepsPlace(.begin).at == 3 && state.firstStepsPlace(.begin).of == 3 && state.firstStepsPlace(.place).left == 2, "The count goes with it")
-        check(FirstBeginStep.honest(state).words.contains("OpenClaw can’t be kept off the internet"), "and the last step says so")
+        check(FirstBeginStep.honest(state).words.contains("OpenClaw can’t be kept off the internet") && FirstBeginStep.held(state) == nil, "and the last step says so")
         // Switched on before, it can be switched off there: chats of this harness would not start.
         state.setFirstBlock(true)
-        check(state.firstStepsFlow.contains(.network), "Where it is on already the step is there, to switch it off")
+        check(state.firstStepsFlow.contains(.network) && FirstBeginStep.held(state) == "With Block Internet on no chat of OpenClaw starts. Back leads to its switch.", "Where it is on already the step is there, to switch it off, and the last one says that none starts")
         state.setFirstBlock(false)
         state.setNewChats(.chat)
         mac.here.set(["claude"])
@@ -349,10 +352,25 @@ extension Tests {
         check(state.chosen?.id == "Qwen4-4B-oQ4" && FirstBeginStep.lacks(state) == nil, "and with it there is a model")
         mac.answers.update { $0[.omlx] = { _ in Catalog(state: .auth) } }
         await mac.answer()
-        check(FirstBeginStep.lacks(state) != nil && state.firstStep == .model, "An engine that wants a key lets one go on")
+        check(FirstBeginStep.lacks(state)?.contains("key") == true && state.firstStep == .model, "An engine that wants a key lets one go on, and isn't said to be stopped: \(FirstBeginStep.lacks(state) ?? "-")")
+    }
+
+    /// A server that speaks only the way of some harnesses.
+    @MainActor private static func firstStepsServer(_ temp: URL) async throws {
+        let mac = StepsMac(temp.appendingPathComponent("first-steps/server"), here: ["claude", "pi"]), state = mac.state
+        await mac.begin()
+        check(state.tool == "claude", "Claude Code is chosen where it can be")
+        mac.cant.set(["claude"])
+        await mac.answer()
+        await mac.answer()
+        check(state.tool == "pi" && state.stepHarnesses?.rows.map(\.id).first == "pi" && FirstBeginStep.lacks(state) == nil, "Where the engine can't serve it another is, that it can: \(state.tool) \(FirstBeginStep.lacks(state) ?? "-")")
+        mac.cant.set(["claude", "pi"])
+        await mac.answer()
+        check(FirstBeginStep.lacks(state) == "No harness on this Mac can run on oMLX.", "and with none that it can serve nobody is told to install one: \(FirstBeginStep.lacks(state) ?? "-")")
     }
 
     // MARK: The folder
+
 
     @MainActor private static func firstStepsFolder(_ temp: URL) async throws {
         let root = temp.appendingPathComponent("first-steps/folder"), one = root.appendingPathComponent("coffee-store"), two = root.appendingPathComponent("roastery")
@@ -377,6 +395,11 @@ extension Tests {
         state.choose(two.path)
         await mac.answer()
         check(state.saved[two.path] == nil && mac.written?.model == nil, "The second folder doesn't")
+        await mac.rest()
+        check(try mac.store.projects().map(\.path) == [one.path, two.path] && Set(state.projects.map(\.path)).isSuperset(of: [one.path, two.path]), "Both are projects from then on, before anything was said in them: \(state.projects.map(\.path))")
+        try mac.store.record(two.path, time: 5, limit: 10)
+        try mac.store.list([one.path, two.path, "relative"])
+        check(try mac.store.projects().map { "\($0.time) \($0.name)" } == ["5 roastery", "0 coffee-store"], "One with a chat keeps its time, and none is there twice")
 
         // Opened later, after they were left.
         let later = StepsMac(root.appendingPathComponent("later")), other = later.state
@@ -626,6 +649,9 @@ extension Tests {
         func press(_ title: String) -> Bool { stepsSaid(window).first { $0.words == title }?.node.accessibilityPerformPress?() ?? false }
         check(await soon { has("Your harness and model") && has("Step 1 of 5") && has("Claude Code") && has("Qwen4-35B-A3B-oQ6e-mtp") }, "The window has the first step in it: \(words())")
         check(!has("Open Folder") && !has("Search"), "and nothing else beside it")
+        // On macOS 26 the bar's ground would cover the count of the steps. Only a window on the screen shows it.
+        let clear = if #available(macOS 27, *) { false } else { true }
+        check(window.titlebarAppearsTransparent == clear && window.titlebarSeparatorStyle == .none, "The window's bar covers nothing of them")
         check(has("Qwen4-35B-A3B-oQ6e-mtp, In memory, answers at once, 29 GB, context 512K") && has("Memory for models"), "VoiceOver has a row as one element, with all it says")
         // Under the window's bar macOS blurs what stands there, the count of the steps too, unless what scrolls is clipped. Only a window
         // on the screen shows it, so the rule is kept here.
@@ -665,6 +691,7 @@ extension Tests {
             guard let content = window.contentView, let split = split(content) else { return false }
             return split.convert(split.bounds, to: nil).height <= LauncherLayout.minimum.height + 0.5
         }, "In the smallest window it asks for no more height than there is: \(window.contentView.flatMap(split).map { $0.convert($0.bounds, to: nil) } ?? .zero)")
+        check(!window.titlebarAppearsTransparent && window.titlebarSeparatorStyle != .none, "After them the window has its bar back")
         check(state.starts && has("What would you like to do?") && has("Chats") && has("Open Folder…"), "The window without a project is there, with Chats, the card and Open Folder… in its sidebar: \(words())")
         check(press("First Steps…") && state.firstStep == .model && !state.firstSteps.again, "First Steps… at its foot goes on as the card does")
         check(await soon { has("Step 1 of") } && press("Later"), "and Later leads back")

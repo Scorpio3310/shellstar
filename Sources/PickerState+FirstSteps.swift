@@ -202,6 +202,11 @@ extension PickerState {
             uses[folder] = tool
             enqueue { [self] in try? await save { try $0.assign(folder, harness: tool) } }
         }
+        // The engine can't serve the chosen one, as a server that speaks only the way of OpenCode and Pi can't Claude Code: one that it can.
+        if !firstSteps.again, step == .model, let found = firstStepsFound, !found.contains(where: { $0.id == tool && $0.usable }), let other = found.first(where: \.usable) {
+            firstSteps.topHarness = other.id
+            return pickHarness(other.id)
+        }
         guard catalog.state == .ready else { return }
         if let id = saved[folder], catalog.model(id) == nil, step == .model { firstSteps.gone = id }
         if !firstSteps.again, chosen.map({ $0.blocked || saved[folder] == nil && !catalog.fits($0) }) ?? true, let own = FirstStepsLists.own(catalog) {
@@ -222,6 +227,12 @@ extension PickerState {
         guard firstStep == .model else { return }
         keepFirstSteps()
         markFirstSteps()
+    }
+    /// The address that was asked for is there.
+    func takeFirstServer() {
+        guard firstSteps.awaitsServer, firstStep == .model, endpoint?.address != nil else { return }
+        firstSteps.awaitsServer = false
+        pickFirst(.endpoint)
     }
     func pickFirst(_ kind: EngineKind) {
         // The chats without a project may have an engine of their own.

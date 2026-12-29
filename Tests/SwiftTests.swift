@@ -1879,11 +1879,12 @@ struct Tests {
         try fm.createDirectory(at: other, withIntermediateDirectories: false)
         picker.open([project, other])
         check(picker.matches.prefix(2).map(\.path) == [project.path, other.path] && picker.path == project.path, "Two folders are listed in the order given")
-        // The digit is the project's place in the sidebar, where the folders opened went to the top in the order given.
+        // The digit is the project's place in the sidebar, where a folder that is new to it goes to the top.
         let listed = picker.ownSidebar.filter { !$0.unlisted }
         let place = (listed.firstIndex { $0.project.path == other.path } ?? 9) + 1
         await send(String(place))
-        check(listed.filter { !$0.project.pinned }.prefix(2).map(\.project.path) == [project.path, other.path] && place > 1
+        // The first of the two was opened before, and is listed since: it stays where it is.
+        check(listed.filter { !$0.project.pinned }.first?.project.path == other.path && listed.contains { $0.project.path == project.path } && place > 1
               && picker.path == other.path && commands.count == 6 && picker.screen == .projects,
               "A digit selects that project of the sidebar and starts nothing")
         picker.launch("new")

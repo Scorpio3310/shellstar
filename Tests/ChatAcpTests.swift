@@ -481,7 +481,7 @@ extension Tests {
               && AcpHarness.mode("auto", name: "Auto", description: nil, harness: "qwen").nearest == .auto,
               "acp: what a mode does is known for the harness it was recorded with, and never guessed from its name")
         let mode = AcpHarness.mode("dont_ask", name: "Don't Ask", description: nil, harness: "hermes")
-        check(mode.description?.contains("Runs commands without asking") == true, "acp: Hermes's modes say that it runs commands")
+        check(mode.description == "Edits and most commands run, sensitive files ask", "acp: Hermes's modes say that it runs commands")
         check(AcpHarness.mode("turbo", name: "turbo", description: "", harness: "copilot").description == nil, "acp: an unknown mode")
         check(ChatApprovalChoice.options(for: [.allowOnce, .allowAlways, .allowAlways, .rejectOnce]) == [.once, .session, .always, .deny],
               "acp: two kinds of always are the session and from now on")

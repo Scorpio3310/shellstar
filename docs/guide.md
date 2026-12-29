@@ -520,7 +520,7 @@ On every engine Claude Code gets a reply limit of a quarter of the context windo
 
 ## Harnesses
 
-Claude Code is what a folder starts until you choose otherwise. The panel that opens from the names in a project's field lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
+Claude Code is what a folder starts until you choose otherwise. The panel that opens from the harness's button in a project's field lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">

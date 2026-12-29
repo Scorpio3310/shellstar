@@ -16,7 +16,7 @@
 - **Lists stay together.** What goes on under a list's item, such as words, code or a table, stays in it. Numbered lists inside others keep their depth, and tasks have a box.
 - **Find goes to the match.** In a long reply ⌘F went to its middle, and the match could stay out of sight.
 - **An opened folder stays in the sidebar.** One without a chat was gone once you opened another folder or quit.
-- **A load that fails says of which model**, and where you asked for it. Why Claude Code could not edit a file is said without the marks it puts around the reason.
+- **A load that fails says of which model**, and where you asked for it. When Claude Code could not edit a file, the chat says why.
 
 ## 1.0.5
 

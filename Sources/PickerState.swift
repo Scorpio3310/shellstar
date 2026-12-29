@@ -1116,7 +1116,11 @@ final class PickerState {
                     await refresh()
                     await sync()
                 }
-                try? await Task.sleep(for: watching ? .seconds(1.5) : .seconds(6))
+                // A turn that begins meanwhile, on a model that has to be loaded for it, is noticed soon.
+                for _ in 0 ..< 4 {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if watching || Task.isCancelled { break }
+                }
             }
         }
         // The line under a chat follows the conversation more closely than the list follows oMLX.
@@ -1249,9 +1253,13 @@ final class PickerState {
             : " Unloading \(Phrase.list(others)) frees memory."
         return text
     }
-    /// While oMLX starts or a model loads or unloads, the window follows closely.
-    private var watching: Bool {
-        catalog.state == .loading || starting || !transitions.isEmpty || catalog.models.contains(where: \.loading)
+    /// While oMLX starts or a model loads or unloads, the window follows closely. A message to a model that isn't in memory has the engine
+    /// load it without a word to anybody: then too, or its button says for a while that it isn't loaded while it answers already.
+    var watching: Bool {
+        catalog.state == .loading || starting || !transitions.isEmpty || catalog.models.contains(where: \.loading) || terminals.chats.contains { chat in
+            chat.activity == .working && (chat.engine?.identity ?? engine.identity) == engine.identity
+                && catalog.model(chat.model).map { !$0.loaded && !$0.cloud && !$0.served } == true
+        }
     }
     /// The Terminal menu writes the same files. Read them again when one has changed.
     func sync() async {

@@ -7,6 +7,7 @@ import SwiftUI
 /// buttons and the panels in their states, into build.
 extension Tests {
     @MainActor static func modelPanel(_ root: URL) async throws {
+        try await modelFollowed(root)
         effortKnown()
         effortNotes()
         try await effortPanel(root)
@@ -704,6 +705,22 @@ extension Tests {
             lifted("In a chat", ModelPanel(state: both, chat: chat, conversation: words, panels: panels))
         })
         both.terminals.close(chat)
+    }
+}
+
+extension Tests {
+    /// A turn on a model that isn't in memory: the list is asked for closely until it is.
+    @MainActor private static func modelFollowed(_ temp: URL) async throws {
+        let mac = StepsMac(temp.appendingPathComponent("model-followed")), state = mac.state
+        state.reload()
+        await mac.answer()
+        func add(_ model: String, _ activity: ChatActivity?) { state.terminals.add(OpenChat.still(folder: "/tmp/shop", model: model, phase: .running, title: model, activity: activity)) }
+        check(state.catalog.models.contains { $0.loaded } && !state.watching, "With nothing going on the engine is asked now and then")
+        add("Gemma-4-12B-oQ8e", nil)
+        add("Qwen4-35B-A3B-oQ6e-mtp", .working)
+        check(!state.watching, "also while a chat works on a model in memory, or one on another waits")
+        add("Gemma-4-12B-oQ8e", .working)
+        check(state.watching, "A turn on a model that isn't has it loaded, and that is followed closely")
     }
 }
 

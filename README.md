@@ -97,11 +97,11 @@ It needs:
 
 ## Quickstart
 
-1. Open Shellstar. The window says what a chat needs, an engine, a harness and a model, and how to get what is missing.
-2. Choose a folder with **Open Folder…**, or drop one on the window. Its page opens, with a field for your first task.
-3. Choose the harness and the model in the field, write what you want done, and press **Return**. The folder remembers both.
+1. Open Shellstar. The first time, the **First Steps** go through the harness and the model with you, say how to get what is missing, and let you choose how it looks and what may go online.
+2. Choose a folder with **Open Folder…**, or drop one on the window, and its page opens. Or begin without one.
+3. Write what you want done and press **Return**. The folder remembers the harness and the model.
 
-[First start](docs/guide.md#first-start) in the guide says what each row means.
+[First start](docs/guide.md#first-start) in the guide goes through each step.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">

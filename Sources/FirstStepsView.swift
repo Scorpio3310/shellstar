@@ -410,7 +410,7 @@ private struct FirstModelStep: View {
                 }
             }
             // Without any, the two that are named above are of them.
-            let more = found.rows.isEmpty && state.firstStepsFound?.contains(where: \.installed) != true ? found.more - 2 : found.more
+            let more = found.rows.isEmpty && unserved == nil ? found.more - 2 : found.more
             if more > 0 {
                 FirstMore(title: "\(more) More…") { panels.open = .harness }
                     .help("Shows every harness, and how one is installed")
@@ -421,9 +421,10 @@ private struct FirstModelStep: View {
         } else { FirstLooking(words: "Looking…") }
     }
     /// None is here: two to begin with, each with the command that installs it.
+    /// One that is here, where the person's own server speaks the way of none: another harness wouldn't help. On oMLX and Ollama one would.
+    private var unserved: Harness? { state.engine.kind == .endpoint ? state.firstStepsFound?.first(where: \.installed) : nil }
     @ViewBuilder private var missing: some View {
-        // There are some, but none that this engine can serve: another harness wouldn't help.
-        if let one = state.firstStepsFound?.first(where: \.installed) {
+        if let one = unserved {
             FirstBox { FirstRow(name: "None that runs on \(state.engine.name)", line: "\(one.name) is here, but can’t use it. Choose another engine below.", symbol: "terminal") {} }.help(one.unavailable)
         } else { installs }
     }
@@ -502,7 +503,7 @@ private struct FirstModelStep: View {
         FirstBox {
             ForEach(found.rows) { model in
                 if model.id != found.rows.first?.id { Divider() }
-                FirstRow(name: model.id, line: FirstStepsLists.meaning(model), warns: model.cloud, end: model.cloud ? "" : model.size.map(Catalog.bytes) ?? "", under: model.limit.map(Catalog.size) ?? "",
+                FirstRow(name: model.id, line: FirstStepsLists.meaning(model), warns: model.cloud, end: model.cloud ? "" : model.memory.map(Catalog.bytes) ?? "", under: model.limit.map(Catalog.size) ?? "",
                          chosen: one ? nil : model.id == chosen?.id, refusal: FirstStepsLists.reason(model, in: catalog, for: state.harness), symbol: "cube") { pick(model.id) }
             }
         }

@@ -263,7 +263,7 @@ extension Tests {
         let mac = ["CPU 12%", "GPU 87%", "31 of 64 GB"]
         check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "1040 tok/s", "24 of 48 GB"] + mac
               && state.status(of: waiting).map(\.text) == [medium, "61 tok/s", "17 of 48 GB"] + mac && state.status(of: failed).isEmpty,
-              "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix)
+              "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix + " \([running, waiting, failed].map { state.status(of: $0).map(\.text) })")
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
         state.show(running)
         check(terminals.chats.map(\.status) == ["Running", "Needs attention", "Stopped", "Stopped", "Ended", "Not running"] && terminals.chats.map(\.subtitle)

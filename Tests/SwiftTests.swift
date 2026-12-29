@@ -657,8 +657,9 @@ struct Tests {
                 check(state.repository?.summary == "main · 3 changes", "The branch and its changes are in the header · " + name)
             }
             if name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
-                // A row for each project and one for each open chat, under its project.
-                check(list.numberOfRows == state.projects.count + state.terminals.chats.count && window.title == state.terminals.shown.map(SidebarWords.title)
+                // A row for each project and one for each open chat, under its project. Chats has its own always.
+                let row = state.projects.contains { LooseChats.is($0.path) } ? 0 : 1
+                check(list.numberOfRows == state.projects.count + row + state.terminals.chats.count && window.title == state.terminals.shown.map(SidebarWords.title)
                       && window.subtitle == state.terminals.shown.map { state.headerLine($0).words },
                       "Open chats are listed under their projects, and the window is named after the shown chat and where it works · " + name)
             }
@@ -900,6 +901,10 @@ struct Tests {
                 check(state.unmade && !state.starts && !fm.fileExists(atPath: LooseChats.folder), "The page of the chats that nobody has begun yet, beside projects · " + suffix)
                 state.path = kept.1
                 state.notificationLeave = keptLeave
+                // The engine was another one meanwhile, and what was read of this one went with that. The window reads it again.
+                state.reload()
+                settle(0.2) { !state.speeds.isEmpty }
+                check(!state.speeds.isEmpty, "Back on its engine the window knows how fast its models are · " + suffix)
                 check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
             }
             if only == "welcome" { try firstStart(); continue }

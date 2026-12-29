@@ -12,6 +12,7 @@
 ### Mended
 
 - **Links have a line under them**, so that they stand out from the words around them in every style.
+- **Find in a chat** shows the chosen match in a link in black on yellow too. In a dark window it could hardly be read.
 - **The First Steps stay open** when you open a chat or a folder meanwhile.
 - **A chat back from its terminal** no longer has **Done** on the button to the latest for a reply that you have seen.
 

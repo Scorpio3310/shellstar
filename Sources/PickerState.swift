@@ -542,7 +542,7 @@ final class PickerState {
     private(set) var notifications = true
     /// Settings › Chats › Notice Stuck Chats.
     private(set) var noticesStuck = true
-    /// The section Aster of Settings › Chats: whether it stands in the Chat view, whether small ones stand there for the agents, and whether it moves.
+    /// The section Aster of Settings › Appearance: whether it stands in the Chat view, whether small ones stand there for the agents, and whether it moves.
     private(set) var aster = true
     private(set) var asterAgents = true
     private(set) var asterMoves = true
@@ -550,7 +550,7 @@ final class PickerState {
     /// is in a window of the app's own size.
     var asterSize = AsterSize.large
     private var asterSaves = 0
-    /// Settings › Chats › Reading: how the model's words are set in the Chat view.
+    /// Settings › Appearance › Reading: how the model's words are set in the Chat view.
     private(set) var reading = ChatReading.plain
     private var readingSaves = 0
     /// The colours of Your Own among them.
@@ -1984,7 +1984,7 @@ final class PickerState {
             catch { newChats = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
-    /// The switches of the section Aster in Settings › Chats, and Hide Aster in its own menu. At once, for every chat.
+    /// The switches of the section Aster in Settings › Appearance, and Hide Aster in its own menu. At once, for every chat.
     func setAster(_ on: Bool) { setAster(\.aster, AsterSettings.shows, on) }
     func setAsterAgents(_ on: Bool) { setAster(\.asterAgents, AsterSettings.agents, on) }
     func setAsterMoves(_ on: Bool) { setAster(\.asterMoves, AsterSettings.moves, on) }
@@ -1999,7 +1999,7 @@ final class PickerState {
             catch { self[keyPath: choice] = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
-    /// The cards of Settings › Chats › Reading. At once, for every chat.
+    /// The tiles of Settings › Appearance › Reading. At once, for every chat.
     func setReading(_ next: ChatReading) {
         let previous = reading
         guard next != previous else { return }

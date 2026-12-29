@@ -1177,7 +1177,7 @@ struct ChatCompactionView: View {
 
 // MARK: The model's words
 
-/// The model's words, or others in its Markdown, in the style of Settings › Chats › Reading.
+/// The model's words, or others in its Markdown, in the style of Settings › Appearance › Reading.
 struct ChatMarkdownView: View {
     let text: String
     var streaming = false

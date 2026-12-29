@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// The row Reading of Settings › Chats: the file it is kept in, its two cards, and an open chat that follows. Part of
+// The row Reading of Settings › Appearance: the files it is kept in, its preview and tiles, the colours of Your Own, and an open chat that follows. Part of
 // SHELLSTAR_TEST_ONLY=reading. The windows are never shown, and what is said in them is made up.
 
 extension Tests {
@@ -36,34 +36,127 @@ extension Tests {
         check(state.reading == .plain && store.reading == .plain, "Reset to Defaults puts Plain back")
 
         let missing = ["font", "text", "spacing", "line height", "density", "compact", "colour", "color", "readability", "reading", "style"].filter { word in !SettingsCatalog.search(word).flatMap(\.rows).contains { $0.id == ReadingSettings.file } }
-        check(missing.isEmpty && SettingsCatalog.sections(in: .chats).prefix(2).map(\.title) == ["Chats", "Reading"], "The search finds it by each word: \(missing)")
+        check(missing.isEmpty && SettingsCatalog.row(ReadingSettings.file).pane == .appearance, "The search finds it by each word: \(missing)")
 
-        // The row in the window: two cards, a click, the arrows, and what VoiceOver has.
+        // The row in the window: a preview and a tile for each, a click, the arrows, and what VoiceOver has.
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
         let remembered = UserDefaults.standard.string(forKey: SettingsNavigation.key)
         defer { UserDefaults.standard.set(remembered, forKey: SettingsNavigation.key) }
-        state.settingsNavigation.show(.chats)
+        state.settingsNavigation.show(.appearance)
         let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settingsNow, minimum: LauncherLayout.settingsMinimum)
         defer { window.contentViewController = nil; window.close() }
         try await settle(window)
-        func cards() -> [Element] { ChatReading.allCases.compactMap { reading in elements(window).first { $0.role == "AXButton" && $0.text == reading.name + ". " + reading.line } } }
-        func chosen() -> [Bool] { cards().map { unsafeBitCast($0.object, to: ChosenNode.self).isAccessibilitySelected?() ?? false } }
         let all = ChatReading.allCases
-        check(cards().count == all.count && chosen() == all.map { $0 == .plain }, "A card for each by its name and line, and which is chosen: \(cards().map(\.text)), \(chosen())")
-        check(!elements(window).contains { $0.text.contains("What was wrong") || $0.text.contains("ROAST3") }, "The words in them are a picture")
-        let texts = (window.contentView?.descendants ?? []).compactMap { $0 as? ChatProseTextView }
-        check(texts.count >= 4 && texts.allSatisfy { !$0.isSelectable && !$0.acceptsFirstResponder && $0.string == texts[0].string && $0.frame.size.height == texts[0].frame.size.height },
-              "Each draws the reply by the chat's own view, as tall in all: \(texts.map(\.frame.size))")
-        check(cards().last?.press() == true, "A click chooses")
+        func tiles() -> [Element] { all.compactMap { reading in elements(window).first { $0.role == "AXButton" && $0.text == reading.name + ". " + reading.line } } }
+        func chosen() -> [Bool] { tiles().map { unsafeBitCast($0.object, to: ChosenNode.self).isAccessibilitySelected?() ?? false } }
+        /// The preview's own text: the last of the views that lie over each other there, the others being as tall as it may be.
+        func preview() -> ChatProseTextView? { (window.contentView?.descendants ?? []).compactMap { $0 as? ChatProseTextView }.first { $0.content?.style.reading == state.reading && !$0.isHiddenOrHasHiddenAncestor } }
+        check(tiles().count == all.count && chosen() == all.map { $0 == .plain }, "A tile for each by its name and line, and which is chosen: \(tiles().map(\.text)), \(chosen())")
+        check(!elements(window).contains { $0.text.contains("What was wrong") || $0.text.contains("ROAST3") || $0.text == "Aa" }, "The preview and what is in the tiles are pictures")
+        check(preview().map { !$0.isSelectable && !$0.acceptsFirstResponder && $0.string.contains("ROAST3") } == true, "The preview is drawn by the chat's own view")
+        for reading in [ChatReading.marker, .ink, .own, .colour] {
+            check(tiles()[all.firstIndex(of: reading)!].press() == true, "A click chooses")
+            await state.settled()
+            try await settle(window)
+            check(state.reading == reading && store.reading == reading && chosen() == all.map { $0 == reading } && preview()?.content?.style.reading == reading, "\(reading.name) is kept, and the preview has it at once: \(chosen())")
+        }
+
+        // One height, whatever the style, and nothing cut off: at the narrowest, the usual and a wide window.
+        for width in [LauncherLayout.settingsMinimum.width, LauncherLayout.settings.width, 1_200] {
+            let room = width - LauncherLayout.settingsSidebar - 70
+            let heights = all.map { reading -> CGFloat in
+                let host = NSHostingView(rootView: ReadingPreview(reading: reading, own: .standard).frame(width: room))
+                host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                let page = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                page.isReleasedWhenClosed = false
+                page.contentView = host
+                defer { page.contentView = nil; page.close() }
+                host.layoutSubtreeIfNeeded()
+                let texts = host.descendants.compactMap { $0 as? ChatProseTextView }
+                let inside = texts.allSatisfy { text in
+                    guard let layout = text.layoutManager, let container = text.textContainer else { return false }
+                    layout.ensureLayout(for: container)
+                    return host.bounds.contains(text.convert(NSRect(x: 0, y: 0, width: text.bounds.width, height: layout.usedRect(for: container).height), to: host))
+                }
+                check(inside && !texts.isEmpty, "\(reading.name) in a window \(Int(width)) wide: nothing is cut off")
+                return host.fittingSize.height
+            }
+            check(Set(heights).count == 1 && heights[0] >= ReadingPreview.tall && (width < LauncherLayout.settings.width || heights[0] == ReadingPreview.tall), "The preview is as tall in every style, in a window \(Int(width)) wide: \(heights)")
+        }
+
+        // Tab comes to the tiles in a window that has the keys, which no check has.
+        func next(_ key: KeyEquivalent, _ now: ChatReading) -> ChatReading? { ReadingTiles.chosen(by: key, from: now, of: all) }
+        check([.leftArrow, .upArrow].allSatisfy { next($0, .marker) == .colour && next($0, .plain) == .plain } && [.rightArrow, .downArrow].allSatisfy { next($0, .marker) == .ink && next($0, all[all.count - 1]) == all.last }
+              && next(.space, .plain) == nil, "The arrows go from one to the next, and stay at an end")
+
+        // Side by side where there is room, else in two rows as even as they can be.
+        func rows(_ styles: [ChatReading], _ width: CGFloat) -> [Int] {
+            let host = NSHostingView(rootView: ReadingTiles(styles: styles, chosen: .plain) { _ in }.frame(width: width))
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            let page = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            page.isReleasedWhenClosed = false
+            page.contentView = host
+            defer { page.contentView = nil; page.close() }
+            host.layoutSubtreeIfNeeded()
+            return Dictionary(grouping: elements(page).filter { $0.role == "AXButton" }.map { ($0.frame.maxY / 20).rounded() }) { $0 }.sorted { $0.key > $1.key }.map(\.value.count)
+        }
+        let many = all.count, five = Array(all.prefix(5))
+        check(rows(all, 480) == [many] && rows(five, 320) == [3, 2] && rows(all, 200) == [(many + 1) / 2, many / 2], "In one row at the window's size, in two in the First Steps' column and wherever there is less room: \(rows(all, 480)), \(rows(five, 320)), \(rows(all, 200))")
+
+        // The colours of Your Own: only while it is the style, by name, and which is chosen.
+        func names() -> [String] { elements(window).filter { $0.role == "AXButton" }.map(\.text) }
+        check(!names().contains("Violet") && !names().contains { $0.hasPrefix("Other colour") }, "No colours to choose while another is the style")
+        state.setReading(.own)
         await state.settled()
         try await settle(window)
-        check(state.reading == all.last && store.reading == all.last && chosen() == all.map { $0 == all.last }, "And is kept: \(chosen())")
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        check(names().filter { $0 == "Violet, chosen" }.count == 2 && names().contains("Green, chosen") && names().contains("Blue, chosen") && names().filter { $0.hasPrefix("Rust") }.count == 4
+              && ChatInks.Part.allCases.allSatisfy { names().contains("Other colour for " + $0.name) }, "Four rows of eight colours and the picker, which begin with Colour's: \(names())")
+        func button(_ name: String, _ at: Int = 0) -> Element? { let found = elements(window).filter { $0.role == "AXButton" && $0.text == name }; return at < found.count ? found[at] : nil }
+        check(button("Reset")?.enabled == false, "Nothing to reset")
+        check(button("Teal")?.press() == true, "A colour can be chosen")
+        await state.settled()
+        try await settle(window)
+        var due = ChatInks.standard
+        due.heading[dark: dark] = ChatInks.row[3].pair[dark: dark]
+        check(state.readingInks == due && store.readingInks == due && names().contains("Teal, chosen") && preview()?.content?.style.own == due, "It is for headings, in the look that is chosen alone, kept, and in the preview")
+        check(!names().contains("Make It Readable") && elements(window).filter { $0.text == "Easy to read" }.count == 4, "All are easy to read")
+        // What the picker sends.
+        due.code[dark: dark] = 0x7A7A7A
+        state.setReadingInks(due)
+        await state.settled()
+        try await settle(window)
+        check(names().contains("Other colour for Code, chosen") && ChatInks.reads(0x7A7A7A, dark: dark) == !elements(window).contains { $0.text.contains("Hard to read") }, "A colour of the picker's is chosen there")
+        due.code[dark: dark] = dark ? 0x3A2A1C : 0xF0E0A0
+        state.setReadingInks(due)
+        await state.settled()
+        try await settle(window)
+        check(elements(window).contains { $0.text.contains("Hard to read") } && elements(window).filter { $0.text == "Easy to read" }.count == 3 && button("Make It Readable") != nil, "One that is hard to read says so, and stays")
+        check(button("Make It Readable")?.press() == true, "It can be mended")
+        await state.settled()
+        try await settle(window)
+        check(ChatInks.reads(state.readingInks.code[dark: dark], dark: dark) && store.readingInks == state.readingInks && button("Make It Readable") == nil, "Then it is easy to read")
+        check(button("Reset")?.enabled == true && button("Reset")?.press() == true, "Reset can be used now")
+        await state.settled()
+        try await settle(window)
+        check(state.readingInks == .standard && store.readingInks == .standard && state.reading == .own, "Both looks are as at first, and the style stays")
 
-        // Tab comes to the row in a window that has the keys, which no check has. The arrows choose what stands on their side.
-        check([.leftArrow, .upArrow].allSatisfy { ReadingSettingLine.chosen(by: $0, from: .marker) == .colour && ReadingSettingLine.chosen(by: $0, from: .plain) == .plain }
-              && [.rightArrow, .downArrow].allSatisfy { ReadingSettingLine.chosen(by: $0, from: .marker) == .ink && ReadingSettingLine.chosen(by: $0, from: all[all.count - 1]) == all.last }
-              && ReadingSettingLine.chosen(by: .space, from: .plain) == nil, "The arrows go from one to the next, and stay at an end")
+        // The Mac's picker, without showing it: what it sends goes where it was opened for, and nowhere once it was left.
+        var sent: [UInt32] = []
+        let front = InkPanel.shared.front
+        defer { InkPanel.shared.front = front }
+        var fronted = 0
+        InkPanel.shared.front = { _ in fronted += 1 }
+        InkPanel.shared.open(0x112233, title: "Code") { sent.append($0) }
+        NSColorPanel.shared.color = ChatInks.shade(0x445566)
+        InkPanel.shared.take(NSColorPanel.shared)
+        InkPanel.shared.take(NSColorPanel.shared)
+        check(sent == [0x445566] && fronted == 1, "A colour comes once: \(sent)")
+        InkPanel.shared.leave()
+        NSColorPanel.shared.color = ChatInks.shade(0x778899)
+        InkPanel.shared.take(NSColorPanel.shared)
+        check(sent == [0x445566] && !NSColorPanel.shared.isVisible, "And none after it was left")
     }
 
     // MARK: One's own colours

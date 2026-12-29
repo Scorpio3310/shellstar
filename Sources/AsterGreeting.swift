@@ -27,7 +27,7 @@ final class AsterGreeting: NSView {
     var wishes: @MainActor () -> AsterView.Wishes = { .now }
     /// Whether anything of its window can be seen.
     var seen: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
-    /// Settings › Chats › Let Aster Move. Off, it is as with Reduce Motion.
+    /// Settings › Appearance › Let Aster Move. Off, it is as with Reduce Motion.
     var moves = true { didSet { if moves != oldValue { play() } } }
     var scene: AsterScene {
         didSet {

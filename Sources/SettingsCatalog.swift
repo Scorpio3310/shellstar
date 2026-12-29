@@ -2,7 +2,7 @@ import Foundation
 
 /// The panes of the Settings window, in the sidebar's order.
 enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
-    case general, engine, chats, terminal, harnesses
+    case general, engine, chats, appearance, harnesses
     case statusBar = "status-bar"
     case browser, about
 
@@ -14,7 +14,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
         case .general: "General"
         case .engine: "Engine"
         case .chats: "Chats"
-        case .terminal: "Terminal"
+        case .appearance: "Appearance"
         case .harnesses: "Harnesses"
         case .statusBar: "Status Bar"
         case .browser: "Browser for Agents"
@@ -27,7 +27,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Sendable {
         case .general: "gearshape.fill"
         case .engine: "server.rack"
         case .chats: "bubble.left.fill"
-        case .terminal: "terminal.fill"
+        case .appearance: "paintpalette.fill"
         case .harnesses: "hammer.fill"
         case .statusBar: "rectangle.bottomthird.inset.filled"
         case .browser: "globe"
@@ -67,6 +67,8 @@ struct SettingsSection: Identifiable, Equatable, Sendable {
     let pane: SettingsPane
     let title: String
     var footer = ""
+    /// False where its rows speak for themselves between two others.
+    var headed = true
     /// What stands over the rows, by the engine that new projects run on.
     var notes: [EngineKind: String] = [:]
     func note(on engine: EngineKind) -> String { notes[engine] ?? "" }
@@ -76,7 +78,7 @@ struct SettingsSection: Identifiable, Equatable, Sendable {
     /// under it, is left out, as System Settings leaves it out.
     var showsHeading: Bool {
         let rows = rows
-        return title != pane.title && !(rows.count == 1 && rows[0].title == title)
+        return headed && title != pane.title && !(rows.count == 1 && rows[0].title == title)
     }
 }
 
@@ -89,7 +91,6 @@ enum SettingsCatalog {
     static let sections: [SettingsSection] = [
         SettingsSection(pane: .general, title: "General"),
         SettingsSection(pane: .general, title: "Startup", footer: "In the Terminal menu, press comma to come back to the window."),
-        SettingsSection(pane: .general, title: "Appearance"),
         SettingsSection(pane: .general, title: "Menu Bar", footer: "Without it, closing the window ends the chats and quits \(appName)."),
         SettingsSection(pane: .general, title: ShortcutRow.text.section),
         SettingsSection(pane: .engine, title: "Engine", footer: "Each engine keeps its own model for each project."),
@@ -98,13 +99,14 @@ enum SettingsCatalog {
         // No heading over the first rows, and no footer under Waiting Chats, which would say of Notice Stuck Chats what is
         // true of notifications only (the notifications row's help says it).
         SettingsSection(pane: .chats, title: "Chats"),
-        SettingsSection(pane: .chats, title: ReadingSettings.section),
-        SettingsSection(pane: .chats, title: AsterSettings.section),
         SettingsSection(pane: .chats, title: "Waiting Chats"),
         SettingsSection(pane: .chats, title: "Undo"),
         SettingsSection(pane: .chats, title: "Search"),
         SettingsSection(pane: .chats, title: "Network", footer: "For chats in \(appName)'s window, not those in the Terminal app."),
-        SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
+        SettingsSection(pane: .appearance, title: "Appearance"),
+        SettingsSection(pane: .appearance, title: ReadingSettings.section),
+        SettingsSection(pane: .appearance, title: "Text", headed: false),
+        SettingsSection(pane: .appearance, title: AsterSettings.section),
         SettingsSection(pane: .harnesses, title: "New Projects", footer: "The Terminal menu uses the same choice."),
         SettingsSection(pane: .harnesses, title: "Updates",
                         footer: "Nothing is installed until you choose Update."),
@@ -131,7 +133,7 @@ enum SettingsCatalog {
     ]
 
     /// Every row, in the order of its pane.
-    static let rows: [SettingText] = before + [ReadingSettings.row] + AsterSettings.rows + between + StatusItem.Kind.allCases.map(itemRow) + after
+    static let rows: [SettingText] = before + between + looks + StatusItem.Kind.allCases.map(itemRow) + after
 
     private static let before: [SettingText] = [
         SettingText(id: "first-steps", pane: .general, section: "General", title: "First Steps",
@@ -142,10 +144,6 @@ enum SettingsCatalog {
                     detail: "What opens when \(appName) starts. Both share your projects.",
                     help: "What opens when the app starts: this window, or the same list as a menu in the Terminal app. The two share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.",
                     keywords: ["launcher", "Terminal menu", "project window", "launch", "login"]),
-        SettingText(id: "appearance", pane: .general, section: "Appearance", title: "Appearance",
-                    detail: "Light or dark for the window and its chats.",
-                    help: "System follows macOS. Light and Dark keep the window and every chat, in the Chat view or its terminal, in that appearance.",
-                    keywords: ["dark mode", "light mode", "theme", "colour", "color"]),
         SettingText(id: "menu-bar", pane: .general, section: "Menu Bar", title: "Show in Menu Bar",
                     detail: "Shows chats at work. Closing the window then keeps them running.",
                     help: "Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.",
@@ -214,15 +212,6 @@ enum SettingsCatalog {
                     help: "New chats start with Block Internet: the harness and the programs it starts reach only this Mac and the chat's local model, and every other connection of theirs is refused at once. Each chat's Network page switches it, from the next message on. Hermes Agent runs its tools in a gateway outside the chat. That is blocked too, and its chats don't start while one runs that isn't. OpenClaw can't be blocked, so none of its chats starts while this is on. Nor can a chat in the Terminal app: with Open Chats In set to Terminal App, no new chat starts either.",
                     keywords: ["offline", "block", "internet", "sandbox", "air gap", "privacy", "firewall"]),
 
-        SettingText(id: "font-family", pane: .terminal, section: "Text", title: "Font",
-                    detail: "Used by every chat's terminal. Fixed-width fonts only.",
-                    help: "The font of the built-in terminal, for every chat. Only fonts whose letters are all one width are listed.",
-                    keywords: ["typeface", "monospaced", "fixed-width", "Menlo"]),
-        SettingText(id: "font-size", pane: .terminal, section: "Text", title: "Text Size",
-                    detail: "Every chat's text size. ⌘+ and ⌘− change it too.",
-                    help: "The size of the text in every chat, in its terminal and in the Chat view. The terminal's goes from \(TerminalFont.sizes.lowerBound) to \(TerminalFont.sizes.upperBound) points. View › Bigger, Smaller and Default Text Size change it too.",
-                    keywords: ["bigger", "smaller", "zoom", "points", "font size"]),
-
         SettingText(id: "harness", pane: .harnesses, section: "New Projects", title: "Default Harness",
                     detail: "What a new project starts with. A project can choose its own.",
                     help: "What a project starts with until you choose a harness for it. A project's own choice is on its page.",
@@ -242,6 +231,23 @@ enum SettingsCatalog {
                     help: "One line under a running chat: what the chat runs on, how fast its engine works and how busy the Mac is. Right-click it to choose what it shows.",
                     keywords: ["facts", "line", "hide"]),
     ]
+
+    /// How it looks: the pane Appearance.
+    private static let looks: [SettingText] = [
+        SettingText(id: "appearance", pane: .appearance, section: "Appearance", title: "Appearance",
+                    detail: "Light or dark for the window and its chats.",
+                    help: "System follows macOS. Light and Dark keep the window and every chat, in the Chat view or its terminal, in that appearance.",
+                    keywords: ["dark mode", "light mode", "theme", "colour", "color", "terminal", "general"]),
+        ReadingSettings.row,
+        SettingText(id: "font-size", pane: .appearance, section: "Text", title: "Text Size",
+                    detail: "Every chat's text. ⌘+ and ⌘− change it too.",
+                    help: "The size of the text in every chat, in its terminal and in the Chat view. The terminal's goes from \(TerminalFont.sizes.lowerBound) to \(TerminalFont.sizes.upperBound) points. View › Bigger, Smaller and Default Text Size change it too.",
+                    keywords: ["bigger", "smaller", "zoom", "points", "font size", "style", "terminal", "chats"]),
+        SettingText(id: "font-family", pane: .appearance, section: "Text", title: "Terminal Font",
+                    detail: "Fixed-width fonts only.",
+                    help: "The font of the built-in terminal, for every chat. Only fonts whose letters are all one width are listed. The Chat view has the system's own.",
+                    keywords: ["typeface", "monospaced", "fixed-width", "Menlo", "style"]),
+    ] + AsterSettings.rows
 
     private static let after: [SettingText] = [
         SettingText(id: "browser", pane: .browser, section: "Browser", title: "Let Agents Use a Browser",

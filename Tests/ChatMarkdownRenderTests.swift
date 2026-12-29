@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// The pictures of the model's words in both styles of Settings › Chats › Reading: SHELLSTAR_RENDER_ONLY=styles Tests/render.sh puts
+/// The pictures of the model's words in both styles of Settings › Appearance › Reading: SHELLSTAR_RENDER_ONLY=styles Tests/render.sh puts
 /// them in build/styles. A report, lists with code, a table and a quote in them, words that stand back in a smaller size, both styles
 /// over each other to see that nothing moves, and the pane in Settings. All of it is made up.
 extension Tests {
@@ -29,8 +29,8 @@ extension Tests {
             for reading in ChatReading.allCases {
                 let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
                 state.setReading(reading)
-                state.settingsNavigation.show(.chats)
-                try stylesPicture(SettingsPaneView(state: state, pane: .chats).frame(width: LauncherLayout.settings.width - LauncherLayout.settingsSidebar, height: LauncherLayout.settings.height), "settings-\(reading.rawValue)-\(end)", dark, ground: Color(nsColor: .windowBackgroundColor))
+                state.settingsNavigation.show(.appearance)
+                try stylesPicture(SettingsPaneView(state: state, pane: .appearance).frame(width: LauncherLayout.settings.width - LauncherLayout.settingsSidebar, height: LauncherLayout.settings.height), "settings-\(reading.rawValue)-\(end)", dark, ground: Color(nsColor: .windowBackgroundColor))
             }
         }
     }

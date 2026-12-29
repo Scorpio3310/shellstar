@@ -165,7 +165,7 @@ struct UpdateView: View {
     /// The most room for the rows: with it the window is about as high as it is wide. More of them scroll.
     static let rowsHeight: CGFloat = 308
     let updates: SoftwareUpdate
-    /// Whether Aster is shown, and whether it may move, as Settings › Chats says.
+    /// Whether Aster is shown, and whether it may move, as Settings › Appearance says.
     var aster: @MainActor () -> (shown: Bool, moves: Bool) = { (true, true) }
     /// The rows that are open at first: none, but in a picture of the window.
     var open: Set<Int> = []

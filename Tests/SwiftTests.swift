@@ -468,8 +468,10 @@ struct Tests {
         if only == "crew" { try renderCrew(Store(store.dir.appendingPathComponent("crew-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=tables draws Markdown tables in the column, into build/tables.
         if only == "tables" { try renderTables(); return }
-        // SHELLSTAR_RENDER_ONLY=styles draws the model's words in both styles of Settings › Chats › Reading, into build/styles.
+        // SHELLSTAR_RENDER_ONLY=styles draws the model's words in every style of Settings › Appearance › Reading, into build/styles.
         if only == "styles" { try renderStyles(Store(store.dir.appendingPathComponent("styles-pictures"))); return }
+        // SHELLSTAR_RENDER_ONLY=appearance draws the page Appearance of Settings, into build/appearance.
+        if only == "appearance" { try renderAppearance(Store(store.dir.appendingPathComponent("appearance-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=agents draws the page of a chat's agents beside it, into build/agents.
         if only == "agents" { try renderAgents(Store(store.dir.appendingPathComponent("agents-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=whyslow draws the row under a reply with what its time went to, into build/whyslow.

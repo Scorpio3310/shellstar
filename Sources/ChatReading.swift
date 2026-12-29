@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import Synchronization
 
-// The styles of the model's words, chosen in Settings › Chats › Reading, and all that they are made of: the room and the
+// The styles of the model's words, chosen in Settings › Appearance › Reading, and all that they are made of: the room and the
 // indents, which are the same in all, and the inks and letters, which are not. ChatProse.swift sets the words by them.
 
 /// How the model's words are set in the Chat view.

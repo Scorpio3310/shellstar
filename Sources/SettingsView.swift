@@ -16,7 +16,9 @@ final class SettingsNavigation {
     var searching = false
 
     init() {
-        pane = SettingsPane(rawValue: UserDefaults.standard.string(forKey: Self.key) ?? "") ?? .general
+        // What was the pane Terminal is in Appearance now.
+        let kept = UserDefaults.standard.string(forKey: Self.key) ?? ""
+        pane = kept == "terminal" ? .appearance : SettingsPane(rawValue: kept) ?? .general
     }
     /// The search as it is looked up. Blanks alone are no search.
     var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -54,7 +56,7 @@ struct SettingsView: View {
     let state: PickerState
     /// The sidebar always shows. There is no button to hide it.
     @State private var columns = NavigationSplitViewVisibility.all
-    /// The list of panes has the keyboard. The window opens so: else the arrow keys went to the cards of Reading, where they choose.
+    /// The list of panes has the keyboard. The window opens so: else the arrow keys went to the tiles of Reading, where they choose.
     @FocusState private var listed: Bool
 
     var body: some View {
@@ -132,7 +134,7 @@ struct PaneTile: View {
         case .general: Color(white: 0.55)
         case .engine: .indigo
         case .chats: .blue
-        case .terminal: Color(white: 0.3)
+        case .appearance: .pink
         case .harnesses: .orange
         case .statusBar: .green
         case .browser: .teal
@@ -317,7 +319,7 @@ struct SettingsRow: View {
         case .general: general
         case .engine: engine
         case .chats: chats
-        case .terminal: terminal
+        case .appearance: looks
         case .harnesses: harnesses
         case .statusBar: statusBar
         case .browser: browser
@@ -355,13 +357,6 @@ struct SettingsRow: View {
                     Text("Terminal Menu").tag(true)
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
-            }
-        case "appearance":
-            SettingLine(text: text) {
-                Picker(text.title, selection: Binding(get: { state.appearance }, set: state.setAppearance)) {
-                    ForEach(Appearance.allCases, id: \.self) { Text($0.name).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize()
             }
         case "restore-chats":
             toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
@@ -410,9 +405,6 @@ struct SettingsRow: View {
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
         case ClaudeKeeping.row.id: KeepChatsRow(state: state, text: text)
-        case ReadingSettings.file: ReadingSettingLine(state: state, text: text)
-        case AsterSettings.shows, AsterSettings.agents, AsterSettings.moves:
-            AsterSettingLine(state: state, text: text)
         case "stuck-chats":
             toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
         case "undo-copies":
@@ -444,8 +436,18 @@ struct SettingsRow: View {
         }
     }
 
-    @ViewBuilder private var terminal: some View {
+    @ViewBuilder private var looks: some View {
         switch text.id {
+        case "appearance":
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.appearance }, set: state.setAppearance)) {
+                    ForEach(Appearance.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+        case ReadingSettings.file: ReadingSettingLine(state: state, text: text)
+        case AsterSettings.shows, AsterSettings.agents, AsterSettings.moves:
+            AsterSettingLine(state: state, text: text)
         case "font-family":
             SettingLine(text: text) {
                 Picker(text.title, selection: Binding(get: { state.terminals.fontFamily }, set: state.setFontFamily)) {

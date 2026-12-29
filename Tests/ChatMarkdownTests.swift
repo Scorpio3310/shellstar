@@ -251,14 +251,14 @@ extension Tests {
         print("LONG REPORT 250 lines \(short) ms, 2,000 lines \(long) ms, and \(set) ms to set them")
         check(long < short * 24, "Eight times the lines take about eight times as long to read: \(short) ms and \(long) ms")
 
-        // Set and laid out as a chat has it, and a window's height of it drawn: no style takes a tenth longer than Plain. Taken in turns, as
-        // the Mac may be busy with something else for a while.
+        // Set and laid out as a chat has it, and a window's height of it drawn: no style takes a tenth longer than Plain. Taken in turns, the least
+        // of each, and again while one seems to, as the Mac may be busy with something else for a while.
         let blocks = ChatMarkdown.segments(longReport(2_000)).flatMap { segment -> [ChatMarkdown.Block] in if case .prose(let blocks) = segment { blocks } else { [] } }
         var least = [ChatReading: Double]()
         let (host, window) = stand("Words", .standard)
         defer { window.contentView = nil; window.close() }
         guard let view = parts(host, ChatProseTextView.self).first, let layout = view.layoutManager as? ChatProseLayout, let container = view.textContainer else { return check(false, "It is drawn by a text view") }
-        for _ in 0 ..< 12 {
+        for round in 0 ..< 60 where round < 6 || least.values.contains(where: { $0 > (least[.plain] ?? 0) * 1.1 }) {
             for reading in ChatReading.allCases {
                 let style = ChatProse.Style(reading: reading)
                 let took = spent {

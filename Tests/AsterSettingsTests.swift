@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// The section Aster of Settings › Chats: its three switches with a chat at work, after a restart and a reset, and how the section shows them.
+// The section Aster of Settings › Appearance: its three switches with a chat at work, after a restart and a reset, and how the section shows them.
 // Part of SHELLSTAR_TEST_ONLY=aster. The windows are never shown.
 
 extension Tests {
@@ -13,8 +13,8 @@ extension Tests {
     }
 
     private static func asterFound() {
-        let sections = SettingsCatalog.sections(in: .chats).map(\.title), ids = [AsterSettings.shows, AsterSettings.agents, AsterSettings.moves]
-        check(sections.prefix(3) == ["Chats", "Reading", "Aster"] && SettingsCatalog.sections(in: .chats)[2].rows.map(\.id) == ids && SettingsCatalog.sections(in: .chats)[2].showsHeading,
+        let sections = SettingsCatalog.sections(in: .appearance), ids = [AsterSettings.shows, AsterSettings.agents, AsterSettings.moves]
+        check(sections.map(\.title) == ["Appearance", "Reading", "Text", "Aster"] && sections.last?.rows.map(\.id) == ids && sections.last?.showsHeading == true,
               "Aster has a section of its own in Chats, after Reading, with three rows: \(sections)")
         let missing = ["aster", "mascot", "star", "agents", "motion", "animation"].filter { word in
             !Set(ids).isSubset(of: SettingsCatalog.search(word).flatMap(\.rows).map(\.id))
@@ -131,7 +131,7 @@ extension Tests {
         picker.reload()
         let remembered = UserDefaults.standard.string(forKey: SettingsNavigation.key)
         defer { UserDefaults.standard.set(remembered, forKey: SettingsNavigation.key) }
-        picker.settingsNavigation.show(.chats)
+        picker.settingsNavigation.show(.appearance)
         let window = LauncherWindow.make(root: SettingsView(state: picker), size: LauncherLayout.settingsNow, minimum: LauncherLayout.settingsMinimum)
         defer { window.contentViewController = nil; window.close() }
         try await settle(window)
@@ -162,7 +162,7 @@ extension Tests {
             row.close()
         }
 
-        // Aster Settings… goes to the section, also in a window that shows the pane's end.
+        // Aster Settings… goes to the section, also in a window that shows the pane's start.
         func scroll() -> NSScrollView? { (window.contentView.map { [$0] } ?? []).flatMap(\.descendants).compactMap { $0 as? NSScrollView }.first { !($0.documentView is NSOutlineView) && ($0.documentView?.frame.height ?? 0) > 700 } }
         window.setContentSize(LauncherLayout.settingsMinimum)
         try await settle(window)
@@ -176,18 +176,18 @@ extension Tests {
             return (seen, titles.map { title in found.first { $0.role == "AXCheckBox" && $0.text == title }?.frame ?? .null })
         }
         func shows() -> Bool { let now = stand(); return now.switches.count == 3 && now.switches.allSatisfy { !$0.isNull && now.seen.contains($0) } }
-        pane.contentView.scroll(to: NSPoint(x: 0, y: document.frame.height - pane.contentView.bounds.height))
+        pane.contentView.scroll(to: NSPoint(x: 0, y: -pane.contentView.contentInsets.top))
         pane.reflectScrolledClipView(pane.contentView)
         try await settle(window)
-        check(!shows(), "The pane shows its end")
+        check(!shows() && document.frame.height > pane.contentView.bounds.height, "The pane shows its start")
         picker.openSettings = {}
-        picker.openSettings(pane: .chats, section: AsterSettings.section)
+        picker.openSettings(pane: .appearance, section: AsterSettings.section)
         try await settle(window)
         try await settle(window)
         check(shows() && picker.settingsNavigation.section == nil, "Aster Settings… goes to the section in it: all three switches are in view: \(stand())")
         picker.settingsNavigation.show(.general)
         try await settle(window)
-        picker.openSettings(pane: .chats, section: AsterSettings.section)
+        picker.openSettings(pane: .appearance, section: AsterSettings.section)
         try await settle(window)
         try await settle(window)
         check(shows(), "And from another pane: \(stand())")
@@ -201,7 +201,7 @@ extension Tests {
             for dark in [true, false] {
                 let bench = AsterChat(root, [])
                 if off { bench.state.setAster(false) }
-                let rows = SettingsCatalog.sections(in: .chats)[2].rows
+                let rows = SettingsCatalog.rows(in: .appearance).filter { $0.section == AsterSettings.section }
                 let view = Form {
                     Section {
                         ForEach(rows) { AsterSettingLine(state: bench.state, text: $0, reduced: reduced) }

@@ -1,7 +1,8 @@
 import SwiftUI
+import AppKit
 
-// The section Reading of Settings › Chats: the two styles of the model's words side by side, each with the same short reply as
-// a chat would show it.
+// The section Reading of Settings › Appearance: one short reply as a chat would show it, a tile for each style of the model's words under it,
+// and under those the colours of Your Own while that is the style.
 
 enum ReadingSettings {
     static let section = "Reading"
@@ -10,12 +11,13 @@ enum ReadingSettings {
     /// And the colours of Your Own (`ChatInks.text`).
     static let inks = "reading-colours"
 
-    static let row = SettingText(id: file, pane: .chats, section: section, title: section,
+    static let row = SettingText(id: file, pane: .appearance, section: section, title: section,
                                  detail: "How the model's words look in the Chat view.",
-                                 help: "Both have the same room between the parts, so a change moves nothing. Open chats follow at once. Their size is Settings › Terminal › Text Size, or ⌘+ and ⌘−.",
-                                 keywords: ["font", "text", "style", "spacing", "line height", "density", "compact", "colour", "color", "readability", "plain", "headings", "Markdown", "code"])
+                                 help: "All have the same room between the parts, so a change moves little. Open chats follow at once. Their size is Settings › Appearance › Text Size, or ⌘+ and ⌘−.",
+                                 keywords: ["font", "text", "style", "spacing", "line height", "density", "compact", "colour", "color", "readability", "headings", "Markdown", "code",
+                                            "theme", "highlighter", "bold", "links", "contrast", "chats"] + ChatReading.allCases.map(\.name))
 
-    /// The reply in both cards. Made up.
+    /// The reply in the preview. Made up.
     static let sample = """
         ### What was wrong
 
@@ -49,93 +51,344 @@ extension ChatReading {
     }
 }
 
-/// The row: a card for each style. A click chooses it, and so do the arrow keys once Tab has come to the row.
+/// The row: the preview, the tiles, a line on the chosen one, and the colours of Your Own.
 struct ReadingSettingLine: View {
     let state: PickerState
     let text: SettingText
-    @FocusState private var keyed: Bool
+    @Environment(\.colorScheme) private var scheme
+    /// The look whose colours are shown and changed: the window's, until the other one is chosen.
+    @State private var look: ColorScheme?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let own = state.reading == .own, shown = own ? look ?? scheme : scheme
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(text.title)
                 Text(text.detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .help(text.help)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 14) {
-                ForEach(ChatReading.allCases, id: \.self) { reading in
-                    ReadingCard(reading: reading, own: state.readingInks, chosen: state.reading == reading, keyed: keyed && state.reading == reading) { state.setReading(reading) }
-                }
+            ReadingPreview(reading: state.reading, own: state.readingInks).environment(\.colorScheme, shown).padding(.top, 11)
+            ReadingTiles(chosen: state.reading, own: state.readingInks, look: shown, choose: state.setReading).padding(.top, 12)
+            Text(state.reading.line).font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity).multilineTextAlignment(.center).padding(.top, 11)
+                .accessibilityHidden(true)
+            if own {
+                Divider().padding(.top, 10)
+                ReadingInkRows(inks: state.readingInks, look: Binding(get: { look ?? scheme }, set: { look = $0 }), change: { part, dark, ink in
+                    var next = state.readingInks
+                    next[part][dark: dark] = ink
+                    state.setReadingInks(next)
+                }, reset: { state.setReadingInks(.standard) }).padding(.top, 9)
             }
-            .focusable(interactions: .edit)
-            .focused($keyed)
-            .focusEffectDisabled()
-            .onKeyPress(phases: [.down, .repeat]) { press in
-                guard let next = Self.chosen(by: press.key, from: state.reading) else { return .ignored }
-                state.setReading(next)
-                return .handled
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(text.title)
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(text.title)
+    }
+}
+
+/// The reply as a chat has it, a little smaller, over the row's whole width.
+struct ReadingPreview: View {
+    let reading: ChatReading
+    let own: ChatInks
+    /// The size of its words, and how tall it is where they have room.
+    static let words: CGFloat = 12, tall: CGFloat = 178
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        // As tall as the tallest of the styles, so that nothing under it moves as another is chosen. In Plain the lines break as in all whose code
+        // has a ground, and in Colour as in the others.
+        ZStack(alignment: .topLeading) {
+            reply(.plain).hidden()
+            reply(.colour).hidden()
+            reply(reading)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: Self.tall, alignment: .topLeading)
+        .background(ChatColumn.page, in: shape)
+        .overlay { shape.strokeBorder(ChatColumn.line) }
+        .accessibilityHidden(true)
+    }
+    private func reply(_ reading: ChatReading) -> some View {
+        ChatMarkdownView(text: ReadingSettings.sample)
+            .environment(\.chatType, ChatType(words: Self.words, reading: reading, own: own))
+            .environment(\.chatPictured, true)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The styles to choose from, each a small picture of itself with its name under it. A click chooses one, and so do the arrow keys once Tab has
+/// come to them, which stops here once. Where they don't fit side by side they stand in two rows.
+struct ReadingTiles: View {
+    var styles = ChatReading.allCases
+    let chosen: ChatReading
+    var own = ChatInks.standard
+    /// The look they are shown in, where it isn't the window's.
+    var look: ColorScheme?
+    let choose: (ChatReading) -> Void
+    @FocusState private var keyed: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ReadingTileRows {
+            ForEach(styles, id: \.self) { style in
+                Button { choose(style) } label: {
+                    VStack(spacing: 6) {
+                        ReadingTile(look: style.look(own), chosen: style == chosen, keyed: keyed && style == chosen)
+                            // Only Your Own shows the look whose colours are being chosen.
+                            .environment(\.colorScheme, style == .own ? look ?? scheme : scheme)
+                        Text(style.name).font(.system(size: 11.5, weight: style == chosen ? .semibold : .regular)).foregroundStyle(style == chosen ? .primary : .secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help(style.line)
+                .accessibilityLabel(style.name + ". " + style.line)
+                .accessibilityAddTraits(style == chosen ? .isSelected : [])
+            }
+        }
+        .focusable(interactions: .edit)
+        .focused($keyed)
+        .focusEffectDisabled()
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            guard let next = Self.chosen(by: press.key, from: chosen, of: styles) else { return .ignored }
+            if next != chosen { choose(next) }
+            return .handled
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Style")
     }
 
     /// What an arrow key chooses: the one before or after, in their order. At an end it stays.
-    static func chosen(by key: KeyEquivalent, from now: ChatReading, of all: [ChatReading] = ChatReading.allCases) -> ChatReading? {
+    static func chosen<One: Equatable>(by key: KeyEquivalent, from now: One, of all: [One]) -> One? {
         let step: Int
         switch key {
         case .leftArrow, .upArrow: step = -1
         case .rightArrow, .downArrow: step = 1
         default: return nil
         }
-        guard let at = all.firstIndex(of: now) else { return all.first }
+        guard let at = all.firstIndex(of: now) else { return step > 0 ? all.first : all.last }
         return all[min(max(0, at + step), all.count - 1)]
     }
 }
 
-/// A style as a chat has it, small, with its name and what it is.
-struct ReadingCard: View {
-    let reading: ChatReading
-    var own = ChatInks.standard
-    let chosen: Bool
-    /// The arrow keys go to the row, and this one is chosen.
-    var keyed = false
-    let choose: () -> Void
+/// The tiles side by side, all as wide, or in two rows where one would be too narrow for its words.
+private struct ReadingTileRows: Layout {
+    static let gap: CGFloat = 9, between: CGFloat = 10, least: CGFloat = 67
 
-    /// How tall the picture is, and the size of its words.
-    static let tall: CGFloat = 176, words: CGFloat = 10
+    private func places(_ width: CGFloat, _ tiles: Subviews) -> (frames: [CGRect], height: CGFloat) {
+        guard !tiles.isEmpty else { return ([], 0) }
+        func wide(_ columns: Int) -> CGFloat { ((width - Self.gap * CGFloat(columns - 1)) / CGFloat(columns) * 2).rounded(.down) / 2 }
+        let columns = wide(tiles.count) >= Self.least ? tiles.count : (tiles.count + 1) / 2, one = max(1, wide(columns))
+        var frames: [CGRect] = [], top: CGFloat = 0
+        for first in stride(from: 0, to: tiles.count, by: columns) {
+            let row = tiles[first ..< min(first + columns, tiles.count)], tall = row.map { $0.sizeThatFits(ProposedViewSize(width: one, height: nil)).height }.max() ?? 0
+            for at in 0 ..< row.count { frames.append(CGRect(x: CGFloat(at) * (one + Self.gap), y: top, width: one, height: tall)) }
+            top += tall + Self.between
+        }
+        return (frames, top - Self.between)
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? CGFloat(subviews.count) * (Self.least + Self.gap) - Self.gap
+        return CGSize(width: width, height: places(width, subviews).height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (tile, frame) in zip(subviews, places(bounds.width, subviews).frames) {
+            tile.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
+/// A style in a few letters: a heading, a bold word and code, as it has them, on its page.
+private struct ReadingTile: View {
+    let look: ChatLook
+    let chosen: Bool
+    let keyed: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
-        Button(action: choose) {
-            VStack(alignment: .leading, spacing: 8) {
-                ChatMarkdownView(text: ReadingSettings.sample)
-                    .environment(\.chatType, ChatType(words: Self.words, reading: reading, own: own))
-                    .environment(\.chatPictured, true)
-                    .padding(.horizontal, 14).padding(.vertical, 12)
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: Self.tall, maxHeight: Self.tall, alignment: .topLeading)
-                    .background(ChatColumn.page)
-                    .clipShape(shape)
-                    .overlay { shape.strokeBorder(chosen ? Color.accentColor : ChatColumn.line, lineWidth: chosen ? 2 : 1) }
-                    .background { if keyed { shape.inset(by: -3).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
-                    .accessibilityHidden(true)
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(reading.name).fontWeight(.medium)
-                        Text(reading.line).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous), line = look.line
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Aa").font(Font(NSFont.systemFont(ofSize: 14, weight: look.headed))).foregroundStyle(Color(nsColor: look.heading)).frame(height: 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .topLeading) { if case .bar(let bar) = look.sign { Capsule().fill(Color(nsColor: bar)).frame(width: 2.5, height: 12).offset(x: -5, y: 2) } }
+                .overlay(alignment: .bottom) { if case .rule(let rule) = look.sign { Rectangle().fill(Color(nsColor: rule)).frame(height: 1).offset(y: 1.5) } }
+            HStack(spacing: 4) {
+                Text("Bold").font(.system(size: 9.5, weight: line.strong == .bold ? .bold : .semibold)).foregroundStyle(Color(nsColor: line.title ?? look.words))
+                    .modifier(ReadingTileGround(ground: line.marker, edge: 3)).padding(.leading, line.marker == nil ? 0 : -3)
+                Text("code").font(.system(size: 9, weight: .medium, design: .monospaced)).foregroundStyle(Color(nsColor: line.code.ink ?? look.words))
+                    .modifier(ReadingTileGround(ground: line.code.ground, edge: 3))
+            }
+            .frame(height: 13)
+        }
+        .lineLimit(1).fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 9).padding(.trailing, 9).padding(.top, 7)
+        .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .topLeading)
+        .background(ChatColumn.page, in: shape)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(chosen ? Color.accentColor : ChatColumn.line, lineWidth: chosen ? 2.5 : 1) }
+        .background { if keyed { shape.inset(by: -3).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
+        .accessibilityHidden(true)
+    }
+}
+private struct ReadingTileGround: ViewModifier {
+    let ground: ChatLook.Ground?
+    let edge: CGFloat
+
+    func body(content: Content) -> some View {
+        if let ground {
+            let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+            content.fixedSize().padding(.horizontal, edge).frame(height: 13)
+                .background { if let colour = ground.colour { shape.fill(Color(nsColor: colour)) } }
+                .overlay { if let frame = ground.frame { shape.strokeBorder(Color(nsColor: frame)) } }
+        } else { content.fixedSize() }
+    }
+}
+
+// MARK: Your Own
+
+/// Four rows of colours under the tiles: which look they are for, and Reset for both.
+struct ReadingInkRows: View {
+    let inks: ChatInks
+    @Binding var look: ColorScheme
+    /// Another colour for a part, on a dark page or a light one.
+    let change: (ChatInks.Part, Bool, UInt32) -> Void
+    let reset: () -> Void
+
+    var body: some View {
+        let dark = look == .dark
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Colours in").accessibilityHidden(true)
+                Picker("Colours in", selection: $look) {
+                    Text("Light").tag(ColorScheme.light)
+                    Text("Dark").tag(ColorScheme.dark)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.small)
+                Spacer(minLength: 8)
+                Button("Reset") { InkPanel.shared.leave(); reset() }
+                    .controlSize(.small).disabled(inks == .standard).help("Both looks have the colours of Colour again")
+            }
+            .padding(.bottom, 5)
+            ForEach(ChatInks.Part.allCases) { part in
+                ReadingInkRow(part: part, ink: inks[part][dark: dark], dark: dark) { change(part, dark, $0) }
+            }
+        }
+        // The Mac's picker goes with what it is for.
+        .onChange(of: look) { InkPanel.shared.leave() }
+        .onDisappear { InkPanel.shared.leave() }
+    }
+}
+
+/// The colours of one part: the row to choose from, the Mac's picker for any other, and whether the chosen one is easy to read. One stop for
+/// Tab, the arrow keys go through the colours, and Space opens the picker.
+struct ReadingInkRow: View {
+    let part: ChatInks.Part
+    let ink: UInt32
+    let dark: Bool
+    let change: (UInt32) -> Void
+    @FocusState private var keyed: Bool
+
+    var body: some View {
+        let row = ChatInks.row.map { ($0.name, $0.pair[dark: dark]) }, other = !row.contains { $0.1 == ink }
+        let reads = ChatInks.reads(ink, dark: dark)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 7) {
+                Text(part.name).lineLimit(1).frame(width: 64, alignment: .leading)
+                HStack(spacing: 7) {
+                    ForEach(row, id: \.0) { name, colour in
+                        Button { InkPanel.shared.leave(); change(colour) } label: {
+                            Circle().fill(Color(nsColor: ChatInks.shade(colour))).overlay { Circle().strokeBorder(Color.primary.opacity(0.3), lineWidth: 0.5) }
+                                .frame(width: 19, height: 19).modifier(ReadingInkChosen(chosen: colour == ink, radius: 9.5)).contentShape(Circle().inset(by: -3))
+                        }
+                        .buttonStyle(.plain).focusable(false).help(name)
+                        .accessibilityLabel(colour == ink ? name + ", chosen" : name)
+                    }
+                    Button(action: open) {
+                        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        shape.fill(other ? AnyShapeStyle(Color(nsColor: ChatInks.shade(ink))) : AnyShapeStyle(Self.rainbow)).overlay { shape.strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.5) }
+                            .frame(width: 34, height: 19).modifier(ReadingInkChosen(chosen: other, radius: 6)).contentShape(shape.inset(by: -3))
+                    }
+                    .buttonStyle(.plain).focusable(false).help("Another colour, from the Mac's own picker")
+                    .accessibilityLabel("Other colour for " + part.name + (other ? ", chosen" : ""))
+                }
+                .padding(.horizontal, 4).padding(.vertical, 4)
+                .background { if keyed { RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
+                .focusable(interactions: .edit)
+                .focused($keyed)
+                .focusEffectDisabled()
+                .onKeyPress(phases: [.down, .repeat]) { press in
+                    if press.key == .space { open(); return .handled }
+                    guard let next = ReadingTiles.chosen(by: press.key, from: ink, of: row.map(\.1)) else { return .ignored }
+                    InkPanel.shared.leave()
+                    if next != ink { change(next) }
+                    return .handled
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(part.name)
+                Spacer(minLength: 4)
+                Group {
+                    if reads { Text("Easy to read").foregroundStyle(.secondary) } else {
+                        Label("Hard to read", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(ChatInk.warning)
                     }
                 }
-                .padding(.leading, 2)
+                .font(.system(size: 11.5)).lineLimit(1).fixedSize()
+                .help(String(format: "%.1f to 1 on the page. Text needs 4.5 to 1.", ChatInks.ratio(ink, dark: dark)))
             }
-            .contentShape(Rectangle())
+            if !reads {
+                Button("Make It Readable") { InkPanel.shared.leave(); change(ChatInks.mended(ink, dark: dark)) }
+                    .controlSize(.small).help("Takes the nearest colour of the same hue that is easy to read").padding(.leading, 75).padding(.bottom, 5)
+            }
         }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .accessibilityLabel(reading.name + ". " + reading.line)
-        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .frame(minHeight: 27)
+    }
+
+    private func open() {
+        InkPanel.shared.open(ink, title: part.name) { change($0) }
+    }
+    private static let rainbow = AngularGradient(colors: [0xE5484D, 0xF5A623, 0x5FD37A, 0x3AA0FF, 0xA78BFA, 0xE5484D].map { Color(nsColor: ChatInks.shade($0)) }, center: .center, angle: .degrees(-90))
+}
+private struct ReadingInkChosen: ViewModifier {
+    let chosen: Bool
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        content.overlay { if chosen { RoundedRectangle(cornerRadius: radius, style: radius > 9 ? .circular : .continuous).inset(by: -2.75).stroke(Color.accentColor, lineWidth: 1.5) } }
+    }
+}
+
+/// The Mac's colour picker, for one part at a time. What it sends goes to whoever opened it last.
+@MainActor final class InkPanel: NSObject {
+    static let shared = InkPanel()
+    private var change: ((UInt32) -> Void)?
+    private var last: UInt32?
+    /// Brings it to the front. The checks keep it off the screen.
+    var front: (NSColorPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }
+
+    func open(_ ink: UInt32, title: String, change: @escaping (UInt32) -> Void) {
+        let panel = NSColorPanel.shared
+        leave()
+        (panel.showsAlpha, panel.isContinuous, panel.title) = (false, true, title)
+        panel.color = ChatInks.shade(ink)
+        panel.setTarget(self)
+        panel.setAction(#selector(take(_:)))
+        (self.change, last) = (change, ink)
+        front(panel)
+    }
+    /// It closes, if it is there for a colour of these.
+    func leave() {
+        guard change != nil else { return }
+        (change, last) = (nil, nil)
+        let panel = NSColorPanel.shared
+        panel.setTarget(nil)
+        panel.setAction(nil)
+        panel.close()
+    }
+    @objc func take(_ sender: NSColorPanel) {
+        guard let ink = ChatInks.hex(sender.color), ink != last else { return }
+        last = ink
+        change?(ink)
     }
 }
 

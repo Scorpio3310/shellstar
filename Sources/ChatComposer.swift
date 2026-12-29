@@ -1035,6 +1035,7 @@ enum ChatComposerKeys {
 
     /// A queued message in a line: its words, or the files it carries. Notes are words of the message's too.
     static func line(_ message: ChatQueuedMessage) -> String {
+        if let slip = AloneSlip.of(message.text) { return slip.caption(waits: true) }
         let notes = message.attachments.count { $0.kind == .note }
         if !message.text.isEmpty { return (notes == 0 ? "" : notes == 1 ? "1 note · " : "\(notes) notes · ") + message.text.split(whereSeparator: \.isNewline).joined(separator: " ") }
         return message.attachments.map(\.title).joined(separator: ", ")

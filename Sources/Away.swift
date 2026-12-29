@@ -14,6 +14,7 @@ import Foundation
 //    stricter of that mode and the one it is in: a looser one comes back only at an end, or by the person's hand.
 //  - What was limited stays until the person takes it off. The app opens no fence and no internet by itself.
 //  - A question is never answered in the person's place, not with yes and not with no.
+//  - What went wrong it is told once, in the app's own line, before it ends for it (OneMoreTry.swift).
 //  - No message goes under these limits before macOS has said of that very process that they hold (`LaterProof`).
 
 /// The rules that a check has to fall without, one by one. Only the checks' program reads which are off.
@@ -60,6 +61,10 @@ enum AwayRule: String, CaseIterable {
     case press
     /// While it is on its own, the stricter of that one and the one from before is kept.
     case stricter
+    /// It is told once what went wrong before it ends for it, in a task of Run Later too.
+    case oneMore
+    /// A turn whose last tool call stands in the reply as text isn't done.
+    case unrun
 
     #if TESTING
     nonisolated(unsafe) static var off = Set((ProcessInfo.processInfo.environment["SHELLSTAR_AWAY_WITHOUT"] ?? "").split(separator: ",").compactMap { AwayRule(rawValue: String($0)) })
@@ -144,6 +149,8 @@ struct AwayRecord: Identifiable, Equatable, Sendable, Codable {
     var slept: [LaterResult.Sleep] = []
     /// What it asked, while that waits.
     var question: String?
+    /// What it was told once, and went on.
+    var told: [AloneTold]?
 
     var project: String { Project(path: folder).name }
     /// How long it was on, by a clock that nobody can put forward or back. The Mac's sleep counts.
@@ -249,6 +256,8 @@ enum AwayEnd: Equatable, Sendable, Codable {
     case engineAgain(String, times: Int)
     /// The turn ended in another error: its card's own title.
     case error(String)
+    /// The last tool call stands in the reply as text, once more: nothing of it ran.
+    case unrun
     /// The harness's program went by itself.
     case ended(String)
     case mac(LaterStop)
@@ -274,6 +283,7 @@ enum AwayEnd: Equatable, Sendable, Codable {
         case .engine(let name, let minutes): "Stopped: \(name) did not answer for \(minutes) min."
         case .engineAgain(let name, let times): "Stopped: \(name) went away \(times) times."
         case .error(let title): "Stopped: \(title.hasSuffix(".") ? String(title.dropLast()) : title)."
+        case .unrun: "Stopped: \(AloneSlip.unrunEnd)."
         case .ended(let name): "\(name) ended by itself."
         case .mac(let stop): "Stopped: \(stop.words(clock))."
         case .unkept(let folder): "It did not go on: it could not be kept to \(folder)."
@@ -292,7 +302,7 @@ enum AwayEnd: Equatable, Sendable, Codable {
     /// What waits in the queue stays there until the person sends it.
     var keeps: Bool {
         switch self {
-        case .hour, .time, .slept, .circles, .mac, .unkept, .online, .engine, .engineAgain, .error, .unsent: true
+        case .hour, .time, .slept, .circles, .mac, .unkept, .online, .engine, .engineAgain, .error, .unrun, .unsent: true
         case .done, .asks, .ended, .closed, .person: false
         }
     }
@@ -305,12 +315,12 @@ enum AwayEnd: Equatable, Sendable, Codable {
                                      .asks(because: "vite runs outside its folder"), .hour, .slept(Date(timeIntervalSince1970: 1_798_005_720)), .circles("the same failing command 5 times"), .engine("oMLX", minutes: 30),
                                      .engineAgain("oMLX", times: 4), .error("The prompt is too long for this Mac's memory"), .ended("Claude Code"), .mac(.unplugged(Date(timeIntervalSince1970: 1_797_980_000))),
                                      .unkept("coffee-store"), .online, .unsent("its turn did not begin"), .closed, .person,
-                                     .time(minutes: 480)]
+                                     .time(minutes: 480), .unrun]
     var sample: Int {
         switch self {
         case .done(.passed): 0; case .done(.testsChanged): 1; case .done(.doubtful): 2; case .done(.failing): 3; case .done(.none): 4
         case .asks(nil): 5; case .asks: 6; case .hour: 7; case .slept: 8; case .circles: 9; case .engine: 10; case .engineAgain: 11; case .error: 12
-        case .ended: 13; case .mac: 14; case .unkept: 15; case .online: 16; case .unsent: 17; case .closed: 18; case .person: 19; case .time: 20
+        case .ended: 13; case .mac: 14; case .unkept: 15; case .online: 16; case .unsent: 17; case .closed: 18; case .person: 19; case .time: 20; case .unrun: 21
         }
     }
     #endif
@@ -331,6 +341,7 @@ enum AwayWords {
         if case .slept = end, let last = naps.popLast() { to = last.from }
         var words = "On its own from \(clock.time(record.since)) to \(clock.time(to))."
         if !naps.isEmpty { words += " The Mac slept from " + naps.map { clock.time($0.from) + " to " + clock.time($0.to) }.joined(separator: " and from ") + "." }
+        for one in record.told ?? [] { words += " " + one.words(clock) + "." }
         if !why.isEmpty { words += " " + why }
         if end == .closed, let asked = record.question { words += " It had asked: “\(asked)”" }
         return words
@@ -367,12 +378,13 @@ enum AwayWords {
     /// The app's own message after a start in the middle of a turn, and after an engine that came back.
     static let again = "You were stopped only so that you could be started again. Nothing was refused. Go on from where you stopped."
     static var goOn: String { again + "\n\n" + LaterTask.alone }
-    /// Whether a message is that one: nobody wrote it. Other lines of the app's may stand after it, as of servers that ended.
-    static func isOne(_ text: String) -> Bool { text.hasPrefix(again) && ChatUndo.parted(text).text.isEmpty }
+    /// Whether a message is that one, or tells what went wrong (`AloneSlip`): nobody wrote it. Other lines of the app's may stand after it, as
+    /// of servers that ended.
+    static func isOne(_ text: String) -> Bool { (text.hasPrefix(again) || AloneSlip.of(text) != nil) && ChatUndo.parted(text).text.isEmpty }
     /// Whether a line is one of these, for the bubble (`ChatUndo.parted`), and what the bubble says of it.
-    static func tells(_ line: Substring) -> Bool { line == again || line == LaterTask.alone }
+    static func tells(_ line: Substring) -> Bool { line == again || line == LaterTask.alone || AloneSlip.lines[String(line)] != nil }
     static func caption(_ lines: Substring) -> String? {
-        lines.hasPrefix(again) ? "\(appName) told it to go on" : lines == LaterTask.alone ? "Told that nobody can answer" : nil
+        lines.hasPrefix(again) ? "\(appName) told it to go on" : lines == LaterTask.alone ? "Told that nobody can answer" : AloneSlip.of(String(lines))?.caption()
     }
     /// The person's message with the line that nobody can answer.
     static func told(_ text: String) -> String { text.isEmpty ? LaterTask.alone : text + "\n\n" + LaterTask.alone }
@@ -395,6 +407,8 @@ struct AwaySight: Equatable, Sendable {
     var over = false, failed = false
     /// The last turn's error, as its card's title says it.
     var problem: String?
+    /// A message of the person's waits, and would be read before a word of the app's.
+    var waits = false
 
     init(_ sight: LaterSight, allowed: Bool = false, agents: Bool = false, agentAsks: Bool = false, lost: Bool = false, retries: Bool = false, over: Bool = false, problem: String? = nil) {
         self.sight = sight
@@ -419,6 +433,8 @@ struct AwayWatch: Equatable, Sendable {
         case restart
         /// The engine is back: the work goes on.
         case resend
+        /// It is told what went wrong, this once, with this line (`AloneSlip`).
+        case tell(String)
         case end(AwayEnd)
     }
     /// How long a question waits for a person who may still be there.
@@ -436,6 +452,7 @@ struct AwayWatch: Equatable, Sendable {
     /// The limits hold for the program that is there: their proofs are asked with every look.
     var counts: Bool
     private(set) var slept: [LaterResult.Sleep] = []
+    private(set) var tries = AloneTries()
     private(set) var back = 0
     private let began: LaterMoment
     private var last: LaterMoment
@@ -474,6 +491,7 @@ struct AwayWatch: Equatable, Sendable {
         absent = before != nil && counts && sight.proof == .nothing && Self.busy(sight.doing) ? absent + passed : 0
         last = moment
         doing = sight.doing
+        tries.look(sight, at: moment.date)
 
         if sight.doing == .gone { return .end(.person) }
         // Twice, as a program that has just ended may still be listed.
@@ -483,7 +501,11 @@ struct AwayWatch: Equatable, Sendable {
         if let end = due(moment, slept: napped) { return .end(end) }
         mac.look(now, at: moment.date)
         if let stop = mac.stop { return .end(.mac(stop)) }
-        if let stuck = sight.stuck, stuck.ends { return .end(.circles(LaterWatch.words(stuck))) }
+        // One that asks is told nothing: its question waits, as any other.
+        if let stuck = sight.stuck, stuck.ends, sight.doing != .asking || !tries.open(.circles) {
+            guard let line = AloneSlip.line(stuck), tries.takes(.circles, yours: seen.waits, at: moment.date) else { return .end(.circles(LaterWatch.words(stuck))) }
+            return .tell(line)
+        }
         if sight.doing == .asking {
             let starts = limits.unasked && !counts && seen.allowed
             if starts, !seen.agents || !AwayRule.agents.holds { return .restart }
@@ -520,11 +542,15 @@ struct AwayWatch: Equatable, Sendable {
             }
             return moment.awake - since >= Self.enginePatience ? .end(.engine(engine, minutes: Self.engineMinutes)) : .nothing
         case .error, .maxTokens, .refusal:
-            return twice ? .end(.error(seen.problem ?? "the turn ended in an error")) : .nothing
+            guard twice else { return .nothing }
+            if rest.stop == .maxTokens, tries.takes(.cut, yours: seen.waits, at: moment.date) { return .tell(AloneSlip.cutLine) }
+            return .end(.error(seen.problem ?? "the turn ended in an error"))
         // Nobody of the app's stopped it: whoever did is there.
         case .cancelled: return twice ? .end(.person) : .nothing
         case .endTurn:
-            return twice && waiting == 0 && !seen.agents ? .end(.done(.of(rest, since: began.date))) : .nothing
+            guard twice, waiting == 0, !seen.agents else { return .nothing }
+            guard AloneSlip.of(rest) == .unrun else { return .end(.done(.of(rest, since: began.date))) }
+            return tries.takes(.unrun, at: moment.date) ? .tell(AloneSlip.unrunLine) : .end(.unrun)
         }
     }
     /// Whether the engine has to be asked: the last turn was lost with it, or this one stands at trying it again.

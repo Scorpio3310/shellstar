@@ -49,6 +49,8 @@ enum AwayWord: Equatable, Sendable {
     case again
     /// The person came back while it was being started again: it goes on, and somebody is there.
     case seen
+    /// What went wrong, this once, in one of the app's lines (`AloneSlip`).
+    case tell(String)
 }
 
 /// One chat's time away, from Go On to its line. It writes down what it is about to do before it does it, and everything it
@@ -300,9 +302,13 @@ final class AwayRunner: Identifiable {
             switch next {
             case .nothing: break
             case .end(let end): return await finish(end, seen: sight)
-            case .resend:
+            case .tell(let line) where Self.runs(sight.sight.doing):
+                // It goes into the turn, after its step. One that doesn't is seen as that, once it goes in circles again.
+                _ = await chat.say(.tell(line))
+            case .resend, .tell:
                 before = chat.turns
-                guard let went = await goes(.again) else { return }
+                let word: AwayWord = if case .tell(let line) = next { .tell(line) } else { .again }
+                guard let went = await goes(word) else { return }
                 guard went else { if late, fault == nil { continue }; return await finish(fault ?? unsent) }
             case .restart:
                 // Interrupted first, so that the harness writes down where it was; then the start, the proofs, and only then the app's word.
@@ -329,6 +335,7 @@ final class AwayRunner: Identifiable {
         var next = record
         next.session = chat.session ?? next.session
         next.question = sight.sight.doing == .asking ? sight.sight.asks.map { TerminalText.plain($0, limit: 300) } : nil
+        next.told = told
         let beat = now.awake - beaten >= Self.beat
         guard next != record || beat else { return }
         beaten = now.awake
@@ -353,10 +360,12 @@ final class AwayRunner: Identifiable {
         _ = port.hold(false)
     }
 
+    private var told: [AloneTold]? { watch.tries.told.isEmpty ? nil : watch.tries.told }
     private func stamp(_ end: AwayEnd) {
         let now = port.moment()
         (record.end, record.ended, record.seen, record.lasted, record.slept) = (end, now.date, now.date, now.clock - start.clock, watch.slept)
         record.session = chat.session ?? record.session
+        record.told = told
     }
     /// `quietly`: it never began, and the sheet says why. `quits`: its program is ended too, whatever the end.
     private func finish(_ end: AwayEnd, seen: AwaySight? = nil, quietly: Bool = false, quits: Bool = false) async {

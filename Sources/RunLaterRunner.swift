@@ -12,6 +12,9 @@ import Foundation
     /// Hands the task's message over. True: the harness has it, or it waits for its turn on the engine. The project's
     /// check follows its turn, with `RunLater.tries` tries where the project has none of its own.
     func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool
+    /// Has one of the app's lines about what went wrong go to the model (`AloneSlip`): after the step under way while its turn runs, else as
+    /// the next message. False: it did not go.
+    func tell(_ line: String) async -> Bool
     /// Ends the turn, the harness's program, and what the task left running. The chat stays in the sidebar, at rest. False:
     /// something of it still runs.
     func end() async -> Bool
@@ -412,6 +415,10 @@ final class RunLater {
             guard !closed else { return nil }
             let sight = chat.sight(), now = port.moment()
             end = watch.look(sight, at: now)
+            if let line = watch.tells, night?.stop == nil, await bounded(Self.opening, { await chat.tell(line) }) != true {
+                guard !closed else { return nil }
+                end = watch.unsent(sight, at: now)
+            }
             if sight.doing == .asking { (asked, because) = (sight.asks, sight.because) }
             live = Live(id: id, doing: sight.doing, worked: watch.worked)
             if let session = chat.session, list[id]?.work?.session != session {
@@ -447,7 +454,8 @@ final class RunLater {
         case (.rest(let rest), .failing): rest.check.flatMap { LaterResult.tail($0.output) }
         default: nil
         }
-        return LaterResult(kind: kind, files: changed?.count, seconds: watch.worked, slept: watch.slept, note: note, because: kind == .asks ? because : nil)
+        return LaterResult(kind: kind, files: changed?.count, seconds: watch.worked, slept: watch.slept, note: note, because: kind == .asks ? because : nil,
+                           told: watch.tries.told.isEmpty ? nil : watch.tries.told)
     }
     private func outcome(_ rest: LaterSight.Rest, _ task: LaterTask, _ work: LaterTask.Work, _ changed: [String]?) async -> LaterResult.Kind {
         // A turn that ended in an error, as its engine went away: the engine is what the person has to look at.

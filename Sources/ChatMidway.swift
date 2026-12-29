@@ -220,6 +220,8 @@ extension ChatSessionController {
     private func ends(_ id: UUID) {
         guard let place = queued.firstIndex(where: { $0.id == id }) else { return }
         var one = queued.remove(at: place)
+        // The app's line about a turn that is over helps nobody.
+        if one.tells, transcript.openTurn == nil { return }
         (one.given, one.when) = (nil, .end)
         queued.insert(one, at: queued.firstIndex { $0.when == .end && $0.at > one.at } ?? queued.count)
     }
@@ -258,12 +260,15 @@ extension ChatSessionController {
         guard let place = queued.firstIndex(where: { $0.id == id }) else { return }
         let message = queued.remove(at: place)
         if let given = message.given, !given.isEmpty { readNow[given] = message }
+        if message.afresh { heard(.afresh) }
         wrote(message.text)
     }
     /// It didn't get to the model after all: it waits again, for its next try, or, `kept`, for the person's Send.
     func unsaid(_ id: String, kept: Bool, why: String? = nil) {
         let place = queued.firstIndex { $0.given == id }
         guard var message = place.map({ queued.remove(at: $0) }) ?? readNow.removeValue(forKey: id) else { return }
+        // The app's line isn't the person's to send.
+        if message.tells, kept { return }
         (message.given, message.when, message.kept, message.why) = (kept ? nil : id, kept ? .end : .step, kept, kept ? why : nil)
         queued.insert(message, at: place ?? 0)
     }
@@ -274,6 +279,8 @@ extension ChatSessionController {
         for place in queued.indices where queued[place].given != nil && queued[place].given != "" && (stop == .cancelled || !queued[place].stays) {
             (queued[place].given, queued[place].stays, queued[place].when) = (nil, false, .end)
         }
+        // The app's line is about the turn that is over.
+        queued.removeAll { $0.tells && $0.given == nil }
         // One that was never given is as any other for the turn's end now.
         for id in queued.filter({ $0.when == .step && $0.given == nil }).map(\.id) { ends(id) }
         guard queued.contains(where: \.stays) else { return }

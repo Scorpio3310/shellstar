@@ -19,10 +19,12 @@ private actor AwayEngine: ChatEngine {
     /// Its start comes to no end, as at a question of macOS's behind the lock screen.
     private let stuck: Bool
     private var begun: ChatPermission?, over = false, slow = false
+    /// It takes messages while it works, and has these that the model hasn't read.
+    private var takes = false, waits: [(id: String, message: ChatUserMessage)] = []
     /// The mode that the harness was told last.
     private(set) var mode = ChatPermission.ask
-    init(_ log: AwayLog, mute: Bool = false, deaf: Bool = false, stuck: Bool = false) {
-        (self.log, self.mute, self.deaf, self.stuck) = (log, mute, deaf, stuck)
+    init(_ log: AwayLog, mute: Bool = false, deaf: Bool = false, stuck: Bool = false, takes: Bool = false) {
+        (self.log, self.mute, self.deaf, self.stuck, self.takes) = (log, mute, deaf, stuck, takes)
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
     }
     private func note(_ words: String) async { await MainActor.run { [log] in log.all.append(words) } }
@@ -43,8 +45,25 @@ private actor AwayEngine: ChatEngine {
         continuation.yield(.turnStarted(id: UUID().uuidString))
         continuation.yield(.user(id: UUID().uuidString, message))
     }
+    func takes(_ on: Bool) { takes = on }
+    func add(_ message: ChatUserMessage, stopping: Bool) async throws -> ChatAdded {
+        await note("add " + message.text)
+        guard takes else { return .refused }
+        waits.append((UUID().uuidString, message))
+        return .waits(id: waits.last!.id)
+    }
+    func takeBack(_ id: String) async -> Bool {
+        defer { waits.removeAll { $0.id == id } }
+        return waits.contains { $0.id == id }
+    }
+    /// The model reads what waits.
+    func reads() {
+        for one in waits { continuation.yield(.user(id: one.id, one.message)) }
+        waits = []
+    }
     func interrupt() async {
         await note("interrupt")
+        waits = []
         await lag()
         if let card { continuation.yield(.approvalResolved(id: card, .cancelled)) }
         continuation.yield(.turnEnded(.cancelled, usage: nil))
@@ -76,7 +95,7 @@ extension Tests {
         var picker: PickerState { bench.picker }
         var terminals: OpenChats { bench.terminals }
         var engine: AwayEngine
-        var holds = true, shut = true, answers = true, mute = false, deaf = false, stuck = false
+        var holds = true, shut = true, answers = true, mute = false, deaf = false, stuck = false, takes = false
         var notices: [ChatNotice] = [], awake: [Bool] = [], ahead: TimeInterval = 0
 
         init(_ root: URL, _ name: String = "coffee-store") throws {
@@ -106,7 +125,7 @@ extension Tests {
                 chat.fence = ChatFence(run, leader: { 2 }, keeps: { _, _ in self.holds })
                 _ = run?.ask()
                 self.log.all.append("start \(start.permission.rawValue)\(on ? " kept" : "")\(self.picker.network.next(chat.id).blocked ? " blocked" : "")")
-                self.engine = AwayEngine(self.log, mute: self.mute, deaf: self.deaf, stuck: self.stuck)
+                self.engine = AwayEngine(self.log, mute: self.mute, deaf: self.deaf, stuck: self.stuck, takes: self.takes)
                 self.mute = false
                 return self.engine
             }
@@ -129,6 +148,15 @@ extension Tests {
             await engine.say(.toolStarted(id: "c-" + id, name: "Bash", kind: kind, title: words))
             await engine.say(.approval(id: id, ChatApproval(tool: "c-" + id, kind: kind, summary: words, options: [.once, .deny])))
         }
+        /// The same command fails so many times.
+        func fails(_ times: Int) async {
+            for _ in 0 ..< times {
+                let id = UUID().uuidString
+                await engine.say(.toolStarted(id: id, name: "Bash", kind: .execute, title: "npm test"))
+                await engine.say(.toolInput(id: id, #"{"command":"npm test"}"#))
+                await engine.say(.toolFinished(id: id, output: "1 failing", failed: true))
+            }
+        }
         func go(_ chat: OpenChat, unasked: Bool = true, blocked: Bool = true, hours: Double = 8) async -> AwayRunner? {
             guard let runner = picker.away(chat, AwayLimits(unasked: unasked, blocked: blocked), until: picker.laterMoment().date + hours * 3_600) else { return nil }
             _ = await runner.begin()
@@ -142,6 +170,8 @@ extension Tests {
 
     static func awayWindow(_ root: URL) async throws {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try await awayUnrun(root.appendingPathComponent("unrun"))
+        try await awayCircles(root.appendingPathComponent("circles"))
         try await awayRests(root.appendingPathComponent("rests"))
         try await awayReturn(root.appendingPathComponent("return"))
         try await awayMidway(root.appendingPathComponent("midway"))
@@ -157,6 +187,129 @@ extension Tests {
         try await awayStays(root.appendingPathComponent("stays"))
         for mode in [ChatPermission.ask, .acceptEdits, .auto, .bypass, .inFolder] { try await awayKilled(root.appendingPathComponent("killed-" + mode.rawValue), mode) }
         await awayFactsInTheBar()
+    }
+
+    /// What a model writes that means to run the tests, where its engine doesn't take the call out of its words.
+    private static let written = "I will run the tests.\n<tool_call>{\"name\": \"Bash\", \"arguments\": {\"command\": \"npm test\"}}</tool_call>"
+
+    /// A turn that ends well, and whose last tool call stands in the reply as text: nothing of it ran, and it isn't done. It is told so once.
+    private static func awayUnrun(_ root: URL) async throws {
+        let told = AloneSlip.told(AloneSlip.unrunLine)
+        for again in [true, false] {
+            let bench = try Bench(root.appendingPathComponent(again ? "again" : "once")), chat = await bench.open()
+            guard let conversation = chat.conversation else { return }
+            conversation.draft = "Add the export"
+            guard let runner = await bench.go(chat), await until(.seconds(20), { conversation.busy }) else { return check(false, "It begins") }
+            bench.log.all = []
+            await bench.engine.say(.text(id: "w1", written))
+            await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+            check(await until(.seconds(20)) { !bench.log.all.isEmpty || chat.away == nil }, "Something comes of it")
+            check(chat.away != nil && bench.log.all == ["send " + told], "A call that stands in the reply as text is no work done: the model is told: \(bench.log.all), \(String(describing: runner.record.end))")
+            _ = await until { conversation.busy }
+            bench.ahead += 90
+            check(conversation.turns.last?.items.contains { if case .user(let message) = $0.content { AwayWords.isOne(message.text) } else { false } } == true, "by the app and not by the person")
+            if again { await bench.engine.say(.text(id: "w2", written)) } else { await bench.engine.say(.text(id: "w2", "The export is there.")) }
+            await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+            check(await until(.seconds(20)) { chat.away == nil }, "It ends")
+            check(runner.record.end == (again ? .unrun : .done(.none)) && runner.record.told?.map(\.slip) == [.unrun] && bench.log.all.count == 1, "\(again ? "Once more, and it is over, and not done" : "One that went on is done"): \(String(describing: runner.record.end)), \(bench.log.all)")
+            check(bench.line(chat)?.text.contains(", was told once, went on.") == true && bench.notices.count == 1 && bench.notices[0].call.stopped == again, "Its line says so, and the one call how it ended: \(bench.line(chat)?.text ?? "-"), \(bench.notices.map(\.call.headline))")
+            await bench.terminals.closeAll()
+        }
+
+        // The queue goes by itself after such a turn, and that is the try. After a reply that was cut off it waits, and goes in place of the app's line.
+        for (stop, slip) in [(ChatTurn.Stop.endTurn, AloneSlip.unrun), (.maxTokens, .cut)] {
+            let bench = try Bench(root.appendingPathComponent("queue-" + slip.rawValue)), chat = await bench.open()
+            guard let conversation = chat.conversation else { return }
+            conversation.draft = "Add the export"
+            guard let runner = await bench.go(chat), await until(.seconds(20), { conversation.busy }) else { return check(false, "It begins") }
+            conversation.draft = "Then the docs"
+            conversation.queue(.end)
+            bench.log.all = []
+            bench.ahead += 90
+            for id in ["w1", "w2"] {
+                _ = await until { conversation.busy }
+                await bench.engine.say(.text(id: id, written))
+                await bench.engine.say(.turnEnded(stop, usage: nil))
+                if id == "w1" { check(await until(.seconds(20)) { !bench.log.all.isEmpty && conversation.busy }, "\(slip): what waited goes: \(bench.log.all)") }
+            }
+            check(await until(.seconds(20)) { chat.away == nil }, "\(slip): it ends")
+            check(bench.log.all == ["send Then the docs"] && runner.record.told?.map(\.slip) == [slip] && runner.record.told?.first?.yours == true, "\(slip): the person's message was the try, and nothing else was said: \(bench.log.all), \(String(describing: runner.record.told))")
+            check(bench.line(chat)?.text.contains(", read your message, went on.") == true, "\(slip): which the line says: \(bench.line(chat)?.text ?? "-")")
+            await bench.terminals.closeAll()
+        }
+    }
+
+    /// A chat that goes in circles is told so after the step under way, and nothing of its turn is cut off.
+    private static func awayCircles(_ root: URL) async throws {
+        func begins(_ name: String) async throws -> (Bench, OpenChat, ChatSessionController, AwayRunner)? {
+            let bench = try Bench(root.appendingPathComponent(name)), chat = await bench.open()
+            guard let conversation = chat.conversation else { return nil }
+            conversation.draft = "Add the export"
+            bench.takes = true
+            guard let runner = await bench.go(chat), await until(.seconds(20), { conversation.busy }) else { check(false, "\(name): it begins"); return nil }
+            bench.log.all = []
+            bench.ahead += 90
+            return (bench, chat, conversation, runner)
+        }
+        /// What went to the harness, and nothing of its modes.
+        func words(_ bench: Bench) -> [String] { bench.log.all.filter { $0.hasPrefix("add") || $0.hasPrefix("send") } }
+        let line = "add The same command failed three times or more with the same error. Try another way. If there is none, stop and say what is missing.\n\n" + LaterTask.alone
+
+        guard let (bench, chat, conversation, runner) = try await begins("told") else { return }
+        await bench.fails(5)
+        check(await until(.seconds(20)) { !bench.log.all.isEmpty }, "It is told")
+        check(bench.log.all == [line] && conversation.busy && chat.away != nil && chat.circles == nil, "Its line goes into the turn, which goes on, and what it repeats counts afresh: \(bench.log.all)")
+        check(conversation.queued.first.map(ChatComposerKeys.line) == "Shellstar tells it that it goes in circles", "The composer says whose it is: \(conversation.queued.map(ChatComposerKeys.line))")
+        // The step under way may fail once more before the model reads it.
+        await bench.fails(2)
+        await bench.engine.reads()
+        _ = await until { conversation.queued.isEmpty }
+        await bench.fails(2)
+        let looks = bench.ahead
+        _ = await until(.seconds(20)) { bench.ahead > looks + 6 }
+        check(chat.away != nil && runner.record.told?.map(\.slip) == [.circles], "What came before it read that doesn't count: \(String(describing: runner.record.end)), \(String(describing: runner.record.told))")
+        await bench.fails(1)
+        check(await until(.seconds(20)) { chat.away == nil }, "The same again ends it")
+        check({ if case .circles? = runner.record.end { true } else { false } }() && words(bench) == [line] && bench.log.all.contains("interrupt") && bench.line(chat)?.text.contains("Went in circles at ") == true, "in the words of before, with the try: \(bench.line(chat)?.text ?? "-"), \(bench.log.all)")
+        await bench.terminals.closeAll()
+
+        // What the person wrote to be read after this step goes in its place. What waits for the end stays for the end.
+        guard let (theirs, other, talk, mine) = try await begins("theirs") else { return }
+        theirs.takes = false
+        await theirs.engine.takes(false)
+        talk.draft = "Then the docs"; talk.queue(.end)
+        await theirs.fails(3)
+        check(await until(.seconds(20)) { theirs.log.all == [line] }, "A message for the turn's end leaves the app's line to go: \(theirs.log.all)")
+        await theirs.engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until(.seconds(20)) { theirs.log.all.count == 2 && talk.queued.isEmpty }, "The turn is over")
+        check(theirs.log.all.last == "send Then the docs", "A line that wasn't read goes with its turn, and never into the person's message: \(theirs.log.all)")
+        await theirs.engine.takes(true)
+        _ = await until { talk.busy }
+        let over = theirs.ahead
+        _ = await until(.seconds(20)) { theirs.ahead > over + 6 }
+        talk.draft = "Use the old names"; talk.queue(.step)
+        _ = await until { theirs.log.all.count == 3 }
+        await theirs.fails(3)
+        let from = theirs.ahead
+        _ = await until(.seconds(20)) { theirs.ahead > from + 6 }
+        check(theirs.log.all.last == "add Use the old names" && theirs.log.all.count == 3 && other.away != nil, "The person's own is the try: \(theirs.log.all)")
+        await theirs.engine.reads()
+        _ = await until { talk.queued.isEmpty }
+        let since = theirs.ahead
+        _ = await until(.seconds(20)) { theirs.ahead > since + 6 }
+        check(mine.record.told?.map(\.yours) == [true], "and said as that: \(String(describing: mine.record.told))")
+        // The person is back before it is read: nothing of the app's is left behind.
+        other.away?.back()
+        _ = await until { other.away == nil }
+        await theirs.terminals.closeAll()
+
+        guard let (back, third, last, _) = try await begins("back") else { return }
+        await back.fails(3)
+        _ = await until(.seconds(20)) { last.queued.first?.given?.isEmpty == false }
+        third.away?.back()
+        check(await until(.seconds(5)) { third.away == nil && last.queued.isEmpty } && words(back) == [line], "Somebody is there: the line is taken back: \(last.queued.map(\.text)), \(back.log.all)")
+        check(last.draft.isEmpty && last.busy, "and the turn goes on")
+        await back.terminals.closeAll()
     }
 
     /// A chat at rest, from what stands in its composer to a question nobody answers.
@@ -558,11 +711,10 @@ extension Tests {
             switch end {
             case "hour": bench.ahead += 9 * 3_600
             case "circles":
-                for index in 0 ..< 5 {
-                    await bench.engine.say(.toolStarted(id: "s\(index)", name: "Bash", kind: .execute, title: "npm test"))
-                    await bench.engine.say(.toolInput(id: "s\(index)", #"{"command":"npm test"}"#))
-                    await bench.engine.say(.toolFinished(id: "s\(index)", output: "1 failing", failed: true))
-                }
+                // Once it is told, and here it never reads that.
+                await bench.fails(5)
+                _ = await until(.seconds(20)) { !bench.log.all.isEmpty }
+                await bench.fails(5)
             case "battery": picker.laterMac = { _ in LaterMac(onBattery: true, charge: 40, free: 100_000_000_000) }
             case "engine":
                 bench.answers = false

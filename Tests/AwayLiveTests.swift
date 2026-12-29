@@ -157,9 +157,11 @@ extension Tests {
             let chat = await open()
             chat.conversation?.draft = "[loop ls /no-such-folder-here] Try it"
             let runner = await go(chat), how = await over(chat, runner)
-            let circles = if case .circles? = runner?.record.end { true } else { false }
+            // It is told once, after its step, and what it does then is its own: it goes on to its end, or in circles again.
+            let ended = switch runner?.record.end { case .circles?, .done?: true; default: false }
+            let own = chat.conversation?.items.contains { if case .user(let message) = $0.content { AloneSlip.of(message.text) == .circles } else { false } } == true
             _ = await until(20) { chat.conversation?.busy == false }
-            say("circles", circles && notices.count == 1, how)
+            say("circles", ended && own && runner?.record.told?.map(\.slip) == [.circles] && notices.count == 1, how + " | the app's words \(own)")
             await close(chat)
         }
         if nights.contains("engine"), let serves = given["SHELLSTAR_LIVE_SERVES"].flatMap({ try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }), let serving = given["SHELLSTAR_LIVE_SERVING"].flatMap({ pid_t($0) }), !unfenceable {

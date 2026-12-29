@@ -266,8 +266,8 @@ extension PickerState {
 @MainActor final class LaterWindowChat: LaterChat {
     private weak var state: PickerState?
     private weak var chat: OpenChat?
-    /// How many turns there were as the message went.
-    private var before = 0
+    /// How many turns there were as the last message went, and as the task's own did.
+    private var before = 0, first = 0
 
     init(_ state: PickerState, _ chat: OpenChat) {
         self.state = state
@@ -276,7 +276,11 @@ extension PickerState {
 
     var session: String? { chat?.conversationID }
 
-    func sight() -> LaterSight { Self.sight(state, chat, after: before) }
+    func sight() -> LaterSight {
+        var sight = Self.sight(state, chat, after: before)
+        if let conversation = chat?.conversation { sight.look(conversation, from: first) }
+        return sight
+    }
     /// A chat as Run Later and Go On Without Me see one. `after`: how many turns there were as its message went.
     static func sight(_ state: PickerState?, _ chat: OpenChat?, after before: Int) -> LaterSight {
         guard let state, let chat, state.terminals.chats.contains(where: { $0 === chat }) else { return LaterSight(doing: .gone, proof: .nothing) }
@@ -339,20 +343,29 @@ extension PickerState {
         }
         var stop = turn.stop ?? .cancelled
         if case .ended(let error) = conversation.phase, stop == .cancelled { stop = .error(error ?? "\(chat.harness.name) ended by itself") }
-        guard let checker = conversation.checker else { return LaterSight.Rest(turn: turn.id, stop: stop) }
+        let unrun = stop == .endTurn && ChatCheck.unrun(turn)
+        guard let checker = conversation.checker else { return LaterSight.Rest(turn: turn.id, stop: stop, unrun: unrun) }
         // Only a run that saw the last change says anything of it.
         let run = checker.seen, loop = checker.loop
         return LaterSight.Rest(turn: turn.id, stop: stop, check: run, unchecked: run == nil && checker.last != nil ? "its check did not see the last change" : nil,
-                               tries: loop.sent - (loop.end == .unsent ? 1 : 0), same: loop.end == .same)
+                               tries: loop.sent - (loop.end == .unsent ? 1 : 0), same: loop.end == .same, unrun: unrun)
     }
 
     func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool {
         guard let conversation = chat?.conversation else { return false }
         before = conversation.turns.count
+        first = before
         do {
             try await conversation.send(message, attachments: KeptComposer.Message(text: message, files: files).attachments)
             return true
         } catch { return false }
+    }
+    func tell(_ line: String) async -> Bool {
+        // A message starts a program that has gone, and that one has proved nothing.
+        guard let chat, let conversation = chat.conversation, conversation.running else { return false }
+        if !conversation.busy { before = conversation.turns.count }
+        chat.startsAfresh()
+        return await conversation.tellAlone(line)
     }
     func end() async -> Bool {
         guard let chat else { return true }
@@ -379,5 +392,8 @@ extension PickerState {
         let left = await ProcessKin.end(own, patience: .seconds(3))
         return left.isEmpty ? true : await ProcessTree.end(ProcessTree.Targets(leftovers: left.map(\.entry)), grace: .zero).isEmpty
     }
-    func handOver() { chat?.unattended = false }
+    func handOver() {
+        chat?.unattended = false
+        chat?.conversation?.untell()
+    }
 }

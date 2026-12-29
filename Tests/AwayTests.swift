@@ -155,6 +155,11 @@ extension Tests {
         check(line(.done(.none)) { $0.slept = [nap] } == start + " The Mac slept from 23:10 to 00:20. Done, not checked.", "Sleep in the middle is said")
         check(line(.slept(laterDate(22, 7, 2))) { $0.slept = [LaterResult.Sleep(from: laterDate(21, 23, 10), to: laterDate(22, 7, 2))]; $0.ended = laterDate(22, 7, 2) }
               == "On its own from 22:41 to 23:10. Then the Mac slept until 07:02, past the hour you set.", "and sleep over the hour in place of it")
+        // What it was told once.
+        let circled = AloneTold(slip: .circles, at: laterDate(22, 1, 12)), unrun = AloneTold(slip: .unrun, at: laterDate(22, 1, 30)), cut = AloneTold(slip: .cut, at: laterDate(22, 1, 40), yours: true)
+        check(line(.done(.passed("npm test"))) { $0.told = [circled] } == start + " Went in circles at 01:12, was told once, went on. Done, and npm test passed.", "One more try is said before the end: \(line(.done(.none)) { $0.told = [circled] })")
+        check(line(.unrun) { $0.told = [unrun] } == start + " Wrote a tool call as text at 01:30, was told once, went on. Stopped: its last tool call was written as text, so it didn’t run."
+              && line(.hour) { $0.told = [circled, cut] } == start + " Went in circles at 01:12, was told once, went on. Had its reply cut off at 01:40, read your message, went on. Stopped at the hour you set.", "each of them, and the person's message that went in its place")
         check(AwayWords.line(awayRecord(.person) { $0.lasted = 40 }, laterClock) == nil && AwayWords.line(awayRecord(.done(.none)) { $0.lasted = 40 }, laterClock) == nil, "Less than a minute is not told")
         check(AwayWords.line(awayRecord(.unkept("coffee-store")) { $0.lasted = 5 }, laterClock) == "It did not go on: it could not be kept to coffee-store.", "but what went wrong is")
         check(AwayWords.still(kept: "coffee-store", blocked: true) == "Still kept to coffee-store, internet blocked." && AwayWords.still(kept: nil, blocked: false) == nil, "What is still on is said")
@@ -170,6 +175,17 @@ extension Tests {
         let parted = ChatUndo.parted(AwayWords.goOn), told = ChatUndo.parted(AwayWords.told("Add the export"))
         check(parted.text.isEmpty && parted.midway == AwayWords.goOn && ChatMidway.caption(parted.midway?[...] ?? "") == "Shellstar told it to go on", "It stands as the app's own line, and nobody takes it for the person's")
         check(told.text == "Add the export" && told.midway == LaterTask.alone && ChatMidway.caption(LaterTask.alone[...]) == "Told that nobody can answer", "and the line under the person's message apart from it")
+        // What went wrong, in lines that are the app's own and never change.
+        check(AloneSlip.lines.count == 8 && Set(AloneSlip.lines.values) == Set(AloneSlip.allCases), "Every cause has its line: \(AloneSlip.lines.count)")
+        check(AloneSlip.line(StuckFinding(kind: .failing, count: 7, name: "Bash", command: "npm test", subject: "s")) == "The same command failed three times or more with the same error. Try another way. If there is none, stop and say what is missing."
+              && AloneSlip.line(StuckFinding(kind: .writing, count: 9, name: "m", subject: "s")) == nil && AloneSlip.line(StuckFinding(kind: .looking, count: 10, name: "m", subject: "s")) == nil, "which says what was seen, and what to do; waiting has none")
+        for (line, slip) in AloneSlip.lines {
+            let whole = AloneSlip.told(line), midway = ChatMidway.told(whole), said = ChatUndo.parted(midway)
+            check(AwayWords.isOne(whole) && AwayWords.isOne(midway) && AloneSlip.of(midway) == slip && ChatMidway.isOne(midway) && said.text.isEmpty && ChatMidway.caption(said.midway?[...] ?? "") == slip.caption(),
+                  "It stands as the app's own line in the chat, also within a turn: \(line)")
+            check(!AwayWords.isOne("Hello\n\n" + whole) && AloneSlip.of("Hello\n\n" + whole) == nil && !AwayWords.isOne(line + "\nAnd the docs"), "and nobody's words are taken for it")
+        }
+        check(AloneSlip.circles.caption() == "Shellstar told it that it goes in circles" && ChatComposerKeys.line(ChatQueuedMessage(text: AloneSlip.told(AloneSlip.cutLine))) == "Shellstar tells it that its reply was cut off", "in these words")
         let bar = AwayWords.bar(awayRecord(nil), counts: true, folder: "coffee-store", laterClock), early = AwayWords.bar(awayRecord(nil) { $0.fenced = true; $0.blocked = true }, counts: false, folder: "coffee-store", laterClock)
         check(bar == "Works without you until 06:41. Click when you’re back: it asks again, and the Mac may sleep.", "The bar's help: \(bar)")
         check(early == "Works without you until 06:41. This turn still asks; after it the chat starts again, kept to coffee-store and without the internet. Click to call it off.", "and before the limits count: \(early)")
@@ -247,7 +263,41 @@ extension Tests {
         check(first(watch(), 100, mac: { _ in LaterMac(onBattery: true, free: good.free) }) { _ in awaySight() }.step == .end(.mac(.unplugged(nil))), "A charge that macOS does not say is no reason to go on")
 
         let stuck = StuckFinding(kind: .failing, count: 5, name: "Bash", command: "npm test", subject: "s")
-        check(first(watch(), 100) { _ in awaySight { $0.sight.stuck = stuck } }.step == .end(.circles(LaterWatch.words(stuck))), "Circles stop it")
+        // One more try: each cause once, and two in all.
+        let circled = AloneSlip.line(stuck)!
+        /// Every step until the end, with what it has been told by then.
+        func steps(_ seconds: TimeInterval = 100, waiting: Int = 0, reads: Bool = true, _ sight: (TimeInterval, Set<AloneSlip>) -> AwaySight) -> (steps: [AwayWatch.Step], told: [AloneTold]) {
+            var watch = watch(), all: [AwayWatch.Step] = [], told: Set<AloneSlip> = [], now: TimeInterval = 0
+            while now < seconds {
+                now += 2
+                var seen = sight(now, told)
+                seen.sight.told = told
+                let step = watch.look(seen, waiting: waiting, answers: nil, mac: good, at: LaterMoment(date: zero.date + now, awake: now, clock: now))
+                if step != .nothing { all.append(step) }
+                if case .tell(let line) = step, reads, let slip = AloneSlip.of(line) { told.insert(slip) }
+                if case .end = step { break }
+            }
+            return (all, watch.tries.told)
+        }
+        let goes = steps { _, _ in awaySight { $0.sight.stuck = stuck } }
+        check(goes.steps == [.tell(circled), .end(.circles(LaterWatch.words(stuck)))] && goes.told == [AloneTold(slip: .circles, at: zero.date + 2)], "Circles are told of once, and end it when they come again: \(goes)")
+        let once = steps { at, told in at < 10 || !told.isEmpty ? awaySight(at < 60 ? .working : rest) : awaySight { $0.sight.stuck = stuck } }
+        check(once.steps == [.tell(circled), .end(.done(.none))] && once.told.map(\.slip) == [.circles], "One that goes on after it comes to its own end: \(once)")
+        let deaf = steps(reads: false) { _, _ in awaySight { $0.sight.stuck = stuck } }
+        check(deaf.steps == [.tell(circled), .end(.circles(LaterWatch.words(stuck)))] && deaf.told.isEmpty, "One that never read it isn't said to have been told: \(deaf)")
+        let early = steps(reads: false) { at, _ in at < 10 ? awaySight { $0.sight.stuck = at == 4 ? stuck : nil } : at < 20 ? awaySight(rest) { $0.agents = true } : awaySight { $0.sight.stuck = stuck } }
+        check(early.steps.prefix(2) == [.tell(circled), .tell(circled)], "and is told in a later turn, where its own ended before it could read it: \(early)")
+        let asks = steps(400) { _, _ in awaySight(.asking) { $0.sight.stuck = stuck } }
+        check(asks.steps == [.end(.asks(because: nil))], "Nothing is said to one that asks: its question waits, and ends it: \(asks)")
+        let text = LaterSight.Doing.resting(.init(turn: "t", unrun: true)), cut = LaterSight.Doing.resting(.init(turn: "t", stop: .maxTokens))
+        check(steps { _, _ in awaySight(text) }.steps == [.tell(AloneSlip.unrunLine), .end(.unrun)], "A call that stands in the reply as text is no work done: it is told, and not done the second time either")
+        check(steps { _, _ in awaySight(cut) { $0.problem = "p" } }.steps == [.tell(AloneSlip.cutLine), .end(.error("p"))], "So is a reply that was cut off")
+        let mixed = steps { _, told in told.contains(.unrun) ? awaySight(cut) { $0.problem = "p" } : told.contains(.circles) ? awaySight(text) : awaySight { $0.sight.stuck = stuck } }
+        check(mixed.steps == [.tell(circled), .tell(AloneSlip.unrunLine), .end(.error("p"))] && mixed.told.map(\.slip) == [.circles, .unrun], "Two tries in all, whatever the third cause is: \(mixed)")
+        let theirs = steps(reads: false) { at, _ in awaySight(cut) { $0.problem = "p"; $0.waits = at < 6 } }
+        check(theirs.steps == [.tell(AloneSlip.cutLine), .end(.error("p"))] && theirs.told == [AloneTold(slip: .cut, at: zero.date + 4, yours: true)], "A message of the person's that waited is the try: \(theirs)")
+        check(steps { _, _ in awaySight(text) { $0.sight.followed = true } }.steps == [.end(.unrun)], "also where the queue had gone by itself after such a turn")
+        check(steps { at, _ in at < 96 ? awaySight() : awaySight(text) { $0.agents = true } }.steps.isEmpty && steps(waiting: 1) { _, _ in awaySight(text) }.steps.isEmpty, "While an agent works or something waits it isn't over, and nothing is said")
         check(first(watch(), 100) { _ in awaySight { $0.sight.stuck = StuckFinding(kind: .writing, count: 40, name: "Qwen4-35B", subject: "s") } }.step == .nothing, "One long reply does not")
 
         // Check 12: the engine.
@@ -269,7 +319,7 @@ extension Tests {
         }
         check(steps == [.resend, .resend, .resend, .end(.engineAgain("oMLX", times: 4))], "It comes back three times, and the fourth is the end: \(steps)")
         check(first(watch(), 7_200, answers: { _ in true }) { _ in ended(false, "The prompt is too long for this Mac's memory") } == (.end(.error("The prompt is too long for this Mac's memory")), 4), "No other error is tried again")
-        for stop in [ChatTurn.Stop.maxTokens, .refusal] { check(first(watch(), 100, answers: { _ in true }) { _ in awaySight(.resting(.init(turn: "t", stop: stop))) { $0.problem = "p" } }.step == .end(.error("p")), "nor \(stop)") }
+        check(first(watch(), 100, answers: { _ in true }) { _ in awaySight(.resting(.init(turn: "t", stop: .refusal))) { $0.problem = "p" } }.step == .end(.error("p")), "nor a refusal")
         check(first(watch(), 100) { _ in awaySight(.resting(.init(turn: "none", stop: .error("gone")))) { $0.over = true } }.step == .end(.ended("Claude Code")), "A harness that went is not started again")
         check(first(watch(), 1_000) { _ in awaySight(.resting(.init())) } == (.end(.unsent("its turn did not begin")), 300), "A message that begins no turn ends it")
         check(first(watch(), 1_000) { _ in awaySight { $0.sight.proof = .nothing } }.step == .end(.ended("Claude Code")), "So does a program that is not there for five minutes")
@@ -322,6 +372,24 @@ extension Tests {
         await queue.night()
         check(queue.runner.record.end == .done(.none) && !queue.log.contains("limit"), "With nothing left to do there is no start at all: \(queue.log)")
 
+        // One more try: into the turn that goes in circles, and as a message after one whose last call was text.
+        let stuck = StuckFinding(kind: .failing, count: 5, name: "Bash", command: "npm test", subject: "s")
+        let parts: [(AwayStage.Part, String)] = [((.working, 1e9, { $0.sight.stuck = stuck }), AloneSlip.line(stuck)!), ((.resting(.init(turn: "t", unrun: true)), 1e9, { _ in }), AloneSlip.unrunLine),
+                                                 ((.resting(.init(turn: "t", stop: .maxTokens)), 1e9, { $0.problem = "p" }), AloneSlip.cutLine)]
+        for (part, line) in parts {
+            let told = AwayStage(); told.runs = true
+            told.script = [(.working, 60, { _ in }), part]
+            await told.night()
+            let slip = AloneSlip.of(line)!, record = told.runner.record
+            check(told.log.filter { $0.hasPrefix("say") } == ["say \(AwayWord.tell(line))"] && record.end == .done(.none), "\(slip): one line goes, and the work goes on to its end: \(told.log)")
+            check(record.told?.map(\.slip) == [slip] && told.saved.last?.told == record.told && told.saved.contains { $0.end == nil && $0.told != nil }, "\(slip): it is written down, for a crash too: \(String(describing: record.told))")
+        }
+        // Its message doesn't go: the night ends there.
+        let mute = AwayStage(); mute.runs = true; mute.refusesWords = true
+        mute.script = [(.resting(.init(turn: "t", unrun: true)), 1e9, { _ in })]
+        await mute.night()
+        check(mute.runner.record.end == .unsent("its message did not go") && mute.runner.record.told == nil, "One whose line can't go ends, and wasn't told: \(String(describing: mute.runner.record.end))")
+
         // The engine.
         let away = AwayStage(); away.runs = true
         away.script = [(.working, 60, { _ in }), (.resting(.init(turn: "t", stop: .error("x"))), 1e9, { $0.lost = true })]
@@ -346,6 +414,7 @@ extension Tests {
             (.engine("oMLX", minutes: 30), [(.resting(.init(turn: "t", stop: .error("x"))), 1e9, { $0.lost = true })], { $0.answers = { _ in false } }),
             (.engineAgain("oMLX", times: 4), [(.resting(.init(turn: "t", stop: .error("x"))), 1e9, { $0.lost = true })], { _ in }),
             (.error("p"), [(.resting(.init(turn: "t", stop: .error("x"))), 1e9, { $0.problem = "p" })], { _ in }),
+            (.unrun, [(.resting(.init(turn: "t", unrun: true)), 1e9, { _ in })], { _ in }),
             (.ended("Claude Code"), [(.resting(.init(turn: "t", stop: .error("x"))), 1e9, { $0.over = true })], { _ in }),
             (.mac(.hot(Date())), [(.working, 1e9, { _ in })], { stage in stage.at(60) { stage.mac.hot = true } }),
             (.unkept("coffee-store"), [(.working, 10, { _ in }), (.working, 1e9, { $0.sight.proof = .fails })], { _ in }),
@@ -488,7 +557,9 @@ extension Tests {
     var after: [Part] = [(.working, 600, { _ in }), (.resting(.init(turn: "u")), 1e9, { _ in })]
     /// Until when it first said that it waits for the engine.
     private(set) var waited: Date?
-    var owed = false, runs = false, unwritable = false, refuses = false
+    var owed = false, runs = false, unwritable = false, refuses = false, refusesWords = false
+    /// What the model has been told went wrong.
+    private var told: Set<AloneSlip> = []
     var proof: (TimeInterval) -> LaterProof = { _ in .holds }
     var answers: (TimeInterval) -> Bool = { _ in true }
     var fault: AwayEnd?
@@ -558,6 +629,7 @@ extension Tests {
         var left = time - began, now: Part?
         for part in spoke ? after : script { now = part; if left < part.seconds { break }; left -= part.seconds }
         var sight = AwaySight(LaterSight(doing: now?.doing ?? .working, proof: proof(time)))
+        sight.sight.told = told
         now?.change(&sight)
         return sight
     }
@@ -571,6 +643,8 @@ extension Tests {
             while starting { await Task.yield() }
             return false
         }
+        if refusesWords { return false }
+        if case .tell(let line) = word, let slip = AloneSlip.of(line) { told.insert(slip) }
         (began, spoke) = (time, true)
         return true
     }

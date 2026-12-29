@@ -108,6 +108,7 @@ extension Tests {
             (.unanswered, "Stopped with a question nobody answered", .warning, [.open, .runAgain]),
             (.late(minutes: 60), "Stopped after 1 h", .warning, [.open, .runAgain]),
             (.circles("the same step 5 times"), "Stopped: the same step 5 times", .warning, [.open]),
+            (.unrun, "Stopped: its last tool call was written as text, so it didn’t run", .warning, [.open, .runAgain]),
             (.nothing, "Changed nothing", .quiet, [.open]),
             (.unstarted(.halted(.unplugged(laterDate(22, 2, 10)))), "Not started: the Mac was unplugged at 02:10", .quiet, [.runAgain]),
             (.interrupted, "Interrupted", .warning, [.open, .runAgain]),
@@ -126,6 +127,10 @@ extension Tests {
         check(kind(rest(.passed), ["package.json"]) == .testsChanged, "nor when the check's own command was changed")
         check(kind(rest(.passed, "Tests: 3 failed, 10 passed")) == .doubtful("it printed “3 failed”"), "nor when its output says that tests failed")
         check(kind(rest(.passed), nil) == .doubtful("what it changed is not known"), "nor when nobody can tell what was changed")
+        for changed in [["src/a.ts"], [], nil] as [[String]?] {
+            check(kind(LaterSight.Rest(turn: "t", unrun: true), changed) == .unrun, "nor is one done whose last tool call stands in its reply as text")
+            check(kind(LaterSight.Rest(turn: "t", check: rest(.passed).check, unrun: true), changed) == .unrun, "whatever its check says of what it did before")
+        }
         let not: [LaterSight.Rest] = [rest(nil), rest(.late), rest(.missing("npm")), rest(.unstarted(.unfenced("x"))), rest(.unstarted(.untrusted)), rest(.stopped(.person)), rest(.running), rest(.failed(1)),
                                       rest(.passed, stop: .cancelled), rest(.passed, stop: .error("x")), rest(.passed, stop: .maxTokens), rest(.passed, stop: .refusal)]
         check(not.allSatisfy { kind($0) != .passed && !words(kind($0)).hasPrefix("Passed") }, "and never for a check that did not run, did not end or failed, or a turn that did not come to its end")
@@ -148,6 +153,10 @@ extension Tests {
         check(LaterList.count(tasks) == "1 of 1 passed its check", "and one is one")
         let slept = LaterResult(kind: .passed, slept: [.init(from: laterDate(22, 2, 10), to: laterDate(22, 7, 30))])
         check(slept.sleeping(laterClock) == "The Mac slept from 02:10 to 07:30" && LaterResult(kind: .passed).sleeping() == nil, "A night's sleep is said")
+        check(AloneTold(slip: .circles, at: laterDate(22, 1, 12)).words(laterClock) == "Went in circles at 01:12, was told once, went on", "and so is what it was told")
+        let kept = try? JSONDecoder().decode(LaterResult.self, from: JSONEncoder().encode(LaterResult(kind: .unrun, told: [AloneTold(slip: .cut, at: laterDate(22, 1, 12))])))
+        let old = try? JSONDecoder().decode(LaterResult.self, from: Data(#"{"kind":{"passed":{}},"seconds":60,"ended":0,"slept":[]}"#.utf8))
+        check(kept?.kind == .unrun && kept?.told?.first?.slip == .cut && old?.kind == .passed && old?.told == nil, "It is read again as it was written, and a list from before has none")
     }
 
     // MARK: One task
@@ -155,12 +164,16 @@ extension Tests {
     private static func laterWatch() {
         let start = LaterMoment(date: laterDate(21, 23), awake: 1_000, clock: 5_000)
         /// Shows a watch one look after the other: how many seconds later, asleep for how many of them, and what it sees.
+        var lines: [String] = []
         func ended(_ looks: [(TimeInterval, LaterSight)], minutes: Int = 60, blocked: Bool = true, asleep: [Int: TimeInterval] = [:]) -> (end: LaterWatch.End?, at: Int, watch: LaterWatch) {
             var watch = LaterWatch(minutes: minutes, blocked: blocked, harness: "Claude Code", at: start), now = start
+            lines = []
             for (index, look) in looks.enumerated() {
                 let slept = asleep[index] ?? 0
                 now = LaterMoment(date: now.date + look.0 + slept, awake: now.awake + look.0, clock: now.clock + look.0 + slept)
-                if let end = watch.look(look.1, at: now) { return (end, index, watch) }
+                let end = watch.look(look.1, at: now)
+                if let line = watch.tells { lines.append(line) }
+                if let end { return (end, index, watch) }
             }
             return (nil, looks.count, watch)
         }
@@ -202,7 +215,27 @@ extension Tests {
         // In circles, and the person.
         var circles = works
         circles.stuck = StuckFinding(kind: .repeating, count: 5, name: "Bash", subject: "x")
-        check(ended([(2, works), (2, circles)]).end == .circles("the same step 5 times"), "The same step again and again ends it")
+        let circled = AloneSlip.line(circles.stuck!)!
+        check(ended([(2, works), (2, circles)]).end == nil && lines == [circled], "The same step again and again is told of once")
+        check(ended([(2, works), (2, circles), (2, circles)]).end == .circles("the same step 5 times") && lines == [circled], "and ends it when it comes again")
+        var told = works
+        told.told = [.circles]
+        let went = ended([(2, circles), (2, told), (2, rests), (2, rests)])
+        check(went.end == .rest(over) && went.watch.tries.told.map(\.slip) == [.circles], "One that went on after it comes to its own end: \(went.watch.tries.told)")
+        var asking = asks
+        asking.stuck = circles.stuck
+        check(ended([(2, works), (2, asking), (60, asking)]).end == nil && lines.isEmpty && ended([(2, works), (2, asking), (119, asking), (2, asking)]).end == .asks && lines.isEmpty, "One that asks is told nothing, and its question waits for the morning")
+        check(ended([(2, works), (3_600, circles)]).end == .circles("the same step 5 times") && lines.isEmpty, "Once its time is up nothing more is said to it")
+        // A call that stands in the reply as text, and a reply that was cut off.
+        for (slip, rest, line) in [(AloneSlip.unrun, LaterSight.Rest(turn: "t", unrun: true), AloneSlip.unrunLine), (.cut, .init(turn: "t", stop: .maxTokens), AloneSlip.cutLine)] {
+            let stands = LaterSight(doing: .resting(rest)), next = LaterSight(doing: .resting(.init()), told: [slip])
+            check(ended([(2, works), (2, stands), (2, stands)]).end == nil && lines == [line], "\(slip): it is told once: \(lines)")
+            check(ended([(2, works), (2, stands), (2, stands), (2, next), (2, works), (2, stands), (2, stands)]).end == .rest(rest) && lines == [line], "\(slip): the second time it is over as it is")
+            check(ended([(2, works), (2, LaterSight(doing: .resting(rest), proof: .nothing)), (2, LaterSight(doing: .resting(rest), proof: .nothing))]).end == .rest(rest) && lines.isEmpty, "\(slip): nothing goes to a program that is gone")
+            check(ended([(2, works), (3_600, stands), (2, stands)]).end == .rest(rest) && lines.isEmpty, "\(slip): nor after its time")
+        }
+        let both = LaterSight(doing: .resting(.init(turn: "t", unrun: true)), told: [.circles]), last = LaterSight(doing: .resting(.init(turn: "t", stop: .maxTokens)), told: [.circles, .unrun])
+        check(ended([(2, circles), (2, both), (2, both), (2, works), (2, last), (2, last)]).end == .rest(.init(turn: "t", stop: .maxTokens)) && lines == [circled, AloneSlip.unrunLine], "Two tries are all a task has: \(lines)")
         circles.stuck = StuckFinding(kind: .writing, count: 25, name: "m", tokens: 9_000, subject: "writing")
         check(ended(Array(repeating: (60, circles), count: 40)).end == nil && ended(Array(repeating: (60, circles), count: 70)).end == .late(minutes: 60), "One long reply does not: a slow model writes for long, and its time ends it")
         var mine = works
@@ -671,6 +704,30 @@ extension Tests {
         await night.until { !list.running && (list.armed == nil || night.awakeFor > 8_000) }
         check(night.opened.map(\.task.name) == ["Two", "One"] && (night.opened.last?.at ?? 0) >= 3_600 && list.armed == nil, "and does: \(night.opened.map(\.task.name))")
 
+        // One more try, and then the end.
+        let text = LaterSight.Rest(turn: "t", unrun: true), stuck = StuckFinding(kind: .repeating, count: 5, name: "Bash", subject: "x")
+        for silent in [false, true] {
+            night = LaterStage()
+            night.silent = silent
+            list = await night.list([laterTask("Text"), laterTask("Twice"), laterTask("Circles"), laterTask("Round")])
+            night.scripts["Text"] = .init([(.working, 60)], text, changed: 1)
+            night.scripts["Text"]?.told = ([(.working, 60)], .init(turn: "u"))
+            night.scripts["Twice"] = .init([(.working, 60)], text, changed: 1)
+            night.scripts["Circles"] = .init([(.working, 60), (.working, 1e9)], .init(turn: "t"), changed: 1)
+            night.scripts["Circles"]?.stuck = stuck
+            night.scripts["Circles"]?.told = ([(.working, 60)], .init(turn: "u"))
+            night.scripts["Round"] = .init([(.working, 60), (.working, 1e9)], .init(turn: "t"), changed: 1)
+            night.scripts["Round"]?.stuck = stuck
+            await night.night(list)
+            let kinds = list.list.tasks.compactMap(\.result?.kind), told = list.list.tasks.map { $0.result?.told?.map(\.slip) ?? [] }
+            if silent {
+                check(kinds == [.unrun, .unrun, .circles("the same step 5 times"), .circles("the same step 5 times")] && told.allSatisfy(\.isEmpty), "A line that can't go ends the task as it is, and isn't said to have gone: \(kinds), \(told)")
+            } else {
+                check(kinds == [.unchecked(nil), .unrun, .unchecked(nil), .circles("the same step 5 times")], "A task that is told once may still come to its end: \(kinds)")
+                check(told == [[.unrun], [.unrun], [.circles], [.circles]] && night.opened.map(\.lines.count) == [1, 1, 1, 1] && night.opened.allSatisfy(\.ended), "Each is told once, and its program is ended as ever: \(told), \(night.opened.map(\.lines.count))")
+            }
+        }
+
         // The Mac sleeps in the middle of a task, over midnight.
         night = LaterStage()
         list = await night.list([laterTask("One")])
@@ -868,6 +925,9 @@ extension Tests {
         var rest: LaterSight.Rest
         var changed: [String]?
         var done: @MainActor () -> Void
+        /// How it goes in circles in its last step, and what it does once it was told what went wrong.
+        var stuck: StuckFinding?
+        var told: (steps: [(doing: LaterSight.Doing, seconds: TimeInterval)], rest: LaterSight.Rest)?
         init(_ steps: [(LaterSight.Doing, TimeInterval)], _ rest: LaterSight.Rest, changed: Int?, done: @escaping @MainActor () -> Void = {}) {
             self.steps = steps.map { ($0.0, $0.1) }
             self.rest = rest
@@ -880,7 +940,7 @@ extension Tests {
         /// When it was opened, in seconds since the stage began.
         let at: TimeInterval
         unowned let stage: LaterStage
-        var sent: [String] = [], ended = false, handed = false, instead: LaterSight?
+        var sent: [String] = [], lines: [String] = [], ended = false, handed = false, instead: LaterSight?
         private var began: TimeInterval?, told = false
 
         init(_ stage: LaterStage, _ task: LaterTask, _ work: LaterTask.Work, _ blocked: Bool) {
@@ -897,13 +957,20 @@ extension Tests {
             if let instead = instead ?? stage.instead { return instead }
             guard let began else { return LaterSight(doing: .resting(.init()), proof: stage.proof(stage.awakeFor - at), blocked: !stage.online) }
             var left = stage.awakeFor - began
-            let proof = stage.proofLater(left)
-            for step in script.steps {
-                if left < step.seconds { return LaterSight(doing: step.doing, proof: proof, blocked: !stage.online) }
+            let proof = stage.proofLater(left), after = lines.isEmpty ? nil : script.told, steps = after?.steps ?? script.steps, slips = Set(lines.compactMap { AloneSlip.of($0) })
+            for (place, step) in steps.enumerated() {
+                if left < step.seconds { return LaterSight(doing: step.doing, proof: proof, blocked: !stage.online, stuck: after == nil && place == steps.count - 1 ? script.stuck : nil, told: slips) }
                 left -= step.seconds
             }
             if !told { told = true; script.done() }
-            return LaterSight(doing: .resting(script.rest), proof: proof, blocked: !stage.online)
+            return LaterSight(doing: .resting(after?.rest ?? script.rest), proof: proof, blocked: !stage.online, told: slips)
+        }
+        func tell(_ line: String) async -> Bool {
+            await stage.hang("tell")
+            guard !stage.silent else { return false }
+            lines.append(line)
+            began = stage.awakeFor
+            return true
         }
         func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool {
             await stage.hang("send")
@@ -928,7 +995,7 @@ extension Tests {
     var facts: [String: LaterFacts] = [:], scripts: [String: Script] = [:]
     /// What macOS says of a harness, by how long ago it was opened, and by how long ago it got its message.
     var proof: (TimeInterval) -> LaterProof = { _ in .holds }, proofLater: (TimeInterval) -> LaterProof = { _ in .holds }
-    var online = false, stubborn = false, unwritable = false
+    var online = false, stubborn = false, unwritable = false, silent = false
     /// What every chat is seen to do, whatever its script says.
     var instead: LaterSight?
     var openFault: LaterFault?

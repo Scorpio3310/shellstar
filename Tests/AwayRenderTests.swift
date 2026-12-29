@@ -53,6 +53,13 @@ extension Tests {
                 })
             }
         }))
+        try draw("lines-told", width: 620, page(VStack(alignment: .leading, spacing: 2) {
+            line(awayRecord(.done(.passed("npm test"))) { $0.told = [AloneTold(slip: .circles, at: laterDate(22, 1, 12))] })
+            line(awayRecord(.unrun) { $0.told = [AloneTold(slip: .cut, at: laterDate(22, 0, 40), yours: true), AloneTold(slip: .unrun, at: laterDate(22, 1, 30))] })
+            ForEach(AloneSlip.allCases, id: \.self) { slip in
+                ChatUserBubble(message: ChatUserMessage(text: AloneSlip.told(AloneSlip.lines.filter { $0.value == slip }.keys.min()!)), folder: folder)
+            }
+        }))
         chat.fenceChoice = Fence.Setting(on: true)
         state.network.set(chat.id, NetSwitches(blocked: true))
         try draw("line-put-back", width: 620, page(line(awayRecord(.asks(because: nil)) { $0.fenced = true; $0.blocked = true })))

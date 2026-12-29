@@ -1358,12 +1358,18 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     var unsure: Bool { kept && (doubted || why != nil) }
     /// The turn is stopped for it, and it says so to the model.
     var stopped = false
+    /// The chat is on its own and went in circles: once the model has read this, what it repeats counts afresh (`ChatSessionController.tellAlone`).
+    var afresh = false
     /// The app's own: a failure of the project's check that goes back (`CheckMessage`).
     var returned: Bool { CheckMessage.isOne(text) }
     /// What the person wrote, on lines in Review too: by that it is found in the records.
     var asked: String { ChatLineNote.asked(text, attachments) }
     /// No words of the person's: that, or what has the harness go on while nobody is there (`AwayWords.goOn`).
     var own: Bool { returned || AwayWords.isOne(text) }
+    /// The app's line for a chat on its own that went wrong (`AloneSlip`).
+    var tells: Bool { AloneSlip.of(text) != nil }
+    /// A message of the person's that goes by itself after the step under way.
+    var next: Bool { when == .step && !kept && !own }
 }
 
 /// The key that answers a card's button, if any (see `ChatApprovalWords.key`).

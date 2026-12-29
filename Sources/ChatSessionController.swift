@@ -48,6 +48,8 @@ final class ChatSessionController {
         case prompted(String)
         /// The conversation was compacted, and what it took before is no more: the count waits for the harness's next.
         case compacted
+        /// The model has read what it was told of its circles: what it did before counts no more.
+        case afresh
     }
 
     /// The harness, by the app's id for it.

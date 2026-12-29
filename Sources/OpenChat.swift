@@ -773,6 +773,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if usage?.context ?? 0 > 0 { usage?.context = 0 }
             if crowded { crowded = false }
             counted(self)
+        case .afresh:
+            startsAfresh()
         case .ended(let error):
             endPipeRun()
             guard !over else { return }
@@ -912,6 +914,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func stands(_ still: BrowserHub.Still?) {
         guard running else { return }
         watch.stand(still.map { ($0.step.key == nil ? $0.step.name : $0.step.key ?? "", $0.times, $0.step.key != nil) })
+        refreshStuck()
+    }
+    /// The chat is on its own and is told that it goes in circles: only what it does from here on counts, in the browser too.
+    func startsAfresh() {
+        watch.begin(at: Date())
+        turnsOver += 1
         refreshStuck()
     }
     /// The person put the bar away.

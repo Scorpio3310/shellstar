@@ -32,9 +32,10 @@ final class AsterView: NSView {
         var turn: AsterTurn
         var crew = AsterCrew()
 
-        @MainActor static func of(_ chat: OpenChat, _ conversation: ChatSessionController) -> Look {
+        /// `begun`: not before the first message, on a page, where the chat only seems to be starting.
+        @MainActor static func of(_ chat: OpenChat, _ conversation: ChatSessionController, begun: Bool = true) -> Look {
             let open = conversation.transcript.openTurn, agents = ChatAgents.of(open, told: conversation.agents, folder: conversation.folder)
-            return Look(mood: .of(chat), turn: .of(conversation, activity: chat.activity), crew: AsterCrew(agents, asking: agents.isEmpty ? [] : AsterCrew.asking(in: open)))
+            return Look(mood: begun ? .of(chat) : .running, turn: .of(conversation, activity: chat.activity), crew: AsterCrew(agents, asking: agents.isEmpty ? [] : AsterCrew.asking(in: open)))
         }
     }
     /// How the Mac wants things to move and to look. The checks set it.
@@ -648,6 +649,7 @@ struct AsterPlace: View {
     let chat: OpenChat
     let conversation: ChatSessionController
     let scroll: ChatScroll
+    var begun = true
     /// A list or a panel hangs over the composer. It lies over Aster, whose feet would show in the gap between the two.
     var covered = false
     func covered(_ now: Bool) -> AsterPlace {
@@ -675,10 +677,10 @@ struct AsterPlace: View {
 
     private func figure(limit: CGFloat) -> some View {
         let ground = scroll.ground
-        return AsterFigure(chat: chat.id, source: { [weak state, weak chat, weak conversation] in
+        return AsterFigure(chat: chat.id, source: { [weak state, weak chat, weak conversation, begun] in
             // Behind other windows only that is asked.
             guard let state, let chat, let conversation, state.onScreen else { return nil }
-            return .of(chat, conversation)
+            return .of(chat, conversation, begun: begun)
         }, shown: scroll.roomy && !covered, agents: state.asterAgents, moves: state.asterMoves, size: state.asterSize, limit: limit, stands: { [weak ground] in ground?.stand($0, limit: $1) }, reads: { [weak ground] in (ground?.away ?? 0) > 0 }, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
                     hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats, section: AsterSettings.section) })
             .accessibilityHidden(true)

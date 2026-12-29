@@ -30,8 +30,8 @@ extension Tests {
         check(fence(.off, .pending("Not yet for Goose.")).tip == "Not yet for Goose.", "So is a harness that isn't known well enough")
         let first = fence(.keep, .firstStart("Start Goose once with this off first."), name: "Goose")
         check(first.warns && first.tip.hasPrefix("Start Goose once with this off first. Chats change files only") && !fence(.off, .firstStart("Start Goose once.")).warns, "One that has to be started without it first says so, and only where it is on: \(first.tip)")
-        check(fence(.keep, terminal: true).warns && fence(.keep, terminal: true).note == "Chats that open in Terminal can’t be kept to a folder" && !fence(.off, terminal: true).warns, "In Terminal it doesn't hold, which is orange as well")
-        check(fence(.keep, gateway, terminal: true).note == "Chats that open in Terminal can’t be kept to a folder", "There such a harness does start, and what is said is that")
+        check(fence(.keep, terminal: true).warns && fence(.keep, terminal: true).note == "Chats that open in the Terminal app can’t be kept to a folder" && !fence(.off, terminal: true).warns, "In Terminal it doesn't hold, which is orange as well")
+        check(fence(.keep, gateway, terminal: true).note == "Chats that open in the Terminal app can’t be kept to a folder", "There such a harness does start, and what is said is that")
         let block = ProjectSetting.fence(name: "Codex", availability: .available, setting: Fence.Setting(.off), byBlock: true)
         check(block.text == "This folder only" && block.set && !block.warns && block.symbol == "lock" && block.tip.hasPrefix(ProjectSetting.keptByBlock + ". Chats change files only"), "Codex is kept to the folder by Block Internet, and the tray says so and why: \(block.tip)")
         check(ProjectSetting.fence(name: "Codex", availability: .available, setting: Fence.Setting(.keep), byBlock: true).note == nil, "Where it was chosen there is nothing to explain")
@@ -68,7 +68,7 @@ extension Tests {
         let vibe = said(mine, tool: "vibe"), claw = said(agents("One\n"), tool: "openclaw"), outside = said(mine, terminal: true)
         check(vibe.warns && vibe.note == "Mistral Vibe can’t be given your own" && vibe.tip.hasSuffix("Mistral Vibe can’t be given your own") && !said(agents("One\n"), tool: "vibe").warns, "The person's own lines, for a harness that takes none: \(vibe.tip)")
         check(claw.warns && claw.note == "OpenClaw reads its own workspace only" && !said({ _ in }, tool: "openclaw").warns, "OpenClaw reads neither: \(claw.tip)")
-        check(outside.warns && outside.note == "Chats that open in Terminal aren’t given your own" && !said(agents("One\n"), terminal: true).warns, "In Terminal nobody gives them the person's own: \(outside.tip)")
+        check(outside.warns && outside.note == "Chats that open in the Terminal app aren’t given your own" && !said(agents("One\n"), terminal: true).warns, "In Terminal nobody gives them the person's own: \(outside.tip)")
         let above = said { $0.files.anyAgents = true }
         check(above.text == "Instructions from above" && above.set, "Those of a folder above are not none: \(above.text)")
     }

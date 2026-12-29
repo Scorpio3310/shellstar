@@ -24,28 +24,6 @@ struct Feedback: View {
     }
 }
 
-/// One of Claude Code's settings files sends its chats elsewhere than oMLX: which file, what it sets, and a way to it.
-/// Values are never shown, only the names of the variables.
-struct ClaudeOverrideRow: View {
-    let state: PickerState
-    let item: ClaudeOverride
-    var body: some View {
-        LabeledContent {
-            ClaudeOverrideActions(state: state, item: item)
-        } label: {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.line).fixedSize(horizontal: false, vertical: true)
-                    Text(item.effect(state.engine.name)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            } icon: {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
-        }
-        .help(ClaudeOverride.why(state.engine.name))
-    }
-}
-
 /// Show in Finder and Open, for one of Claude Code's settings files.
 struct ClaudeOverrideActions: View {
     let state: PickerState

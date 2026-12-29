@@ -101,7 +101,7 @@ if !firstStart {
     // The coffee shop runs on Ollama, with a model of Ollama's.
     try! json([paths[2]: "ollama"]).write(to: config.appendingPathComponent("project-engines.json"))
     try! json([paths[2]: OllamaStub.models[0].name]).write(to: config.appendingPathComponent("project-models-ollama.json"))
-    // The update check asks only when asked: Shellstar › Check for Updates… On a first start the welcome screen shows the switch.
+    // The update check asks only when asked: Shellstar › Check for Updates… On a first start First Steps show the switch.
     write("off\n", config.appendingPathComponent("app-updates"))
     let results = config.appendingPathComponent("benchmark/results")
     try! fm.createDirectory(at: results, withIntermediateDirectories: true)

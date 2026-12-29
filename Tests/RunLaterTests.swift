@@ -71,7 +71,7 @@ extension Tests {
         check(look() == LaterReadiness(.ready), "A project that is kept, does not ask and has a check is ready")
         for (setting, what) in [(Fence.Setting(.off), "is not kept"), (Fence.Setting(.keep), "is kept and asks"), (.fallback, "has settings that can't be read")] {
             let needs = look { $0.keeping = setting }
-            check(!needs.starts && needs.level == .needs && needs.fix == .fence && needs.words == "Needs Keep to This Folder without questions: nobody is there to answer.",
+            check(!needs.starts && needs.level == .needs && needs.fix == .fence && needs.words == "Needs “This folder only, and don’t ask”: nobody is there to answer.",
                   "A project that \(what) starts nothing")
         }
         let nobody = look({ $0.fence = .gateway("x") }, harness: "hermes")
@@ -396,7 +396,7 @@ extension Tests {
         let night = LaterStage(), later = await night.list([laterTask("One"), laterTask("Two", "/work/shop")])
         night.scripts["One"] = .init([(.working, 60)], .init(turn: "t"), changed: 1) { night.facts["/work/shop"] = LaterFacts(keeping: Fence.Setting(.keep)) }
         await night.night(later)
-        check(night.opened.count == 1 && later.list.tasks[1].result?.words() == "Not started: needs Keep to This Folder without questions: nobody is there to answer", "What a task needs is asked again when its turn comes: \(later.list.tasks[1].result?.words() ?? "-")")
+        check(night.opened.count == 1 && later.list.tasks[1].result?.words() == "Not started: needs “This folder only, and don’t ask”: nobody is there to answer", "What a task needs is asked again when its turn comes: \(later.list.tasks[1].result?.words() ?? "-")")
     }
 
     // MARK: Every task ends
@@ -586,7 +586,7 @@ extension Tests {
         both.runNow(both.list.tasks[3].id)
         await pair.night(both, start: false)
         let four = both.list.tasks.first { $0.name == "Four" }
-        check(pair.opened.map(\.task.name) == ["Two", "Three"] && both.list.waiting.map(\.name) == ["One"] && four?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true,
+        check(pair.opened.map(\.task.name) == ["Two", "Three"] && both.list.waiting.map(\.name) == ["One"] && four?.result?.words().hasPrefix("Not started: needs “This folder only, and don’t ask”") == true,
               "Run Now for a second one runs it next, and one that can't start says why: \(pair.opened.map(\.task.name)), \(four?.result?.words() ?? "-")")
         let before = later.list[once.id]?.work
         later.runAgain(once.id)

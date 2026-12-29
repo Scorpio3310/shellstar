@@ -431,8 +431,8 @@ final class SoftwareUpdate {
     var channel = UpdateChannel.stable {
         didSet { if channel != oldValue { withdrawOffer() } }
     }
-    /// On a first start, until the first project is opened: the daily look waits, so that the welcome screen, which
-    /// shows the choice, comes before any question to GitHub. `PickerState` sets it.
+    /// On a first start, until a folder is open or the first chat has begun: the daily look waits, so that the choice, which
+    /// First Steps show, comes before any question to GitHub. `PickerState` sets it.
     var held = false {
         didSet { if oldValue, !held, loop != nil { Task { await tick() } } }
     }

@@ -557,7 +557,7 @@ extension Tests {
         state.setChatPlace(.terminal)
         await state.settled()
         block(away)
-        check(await stays(away, program) && state.notice.contains("New chats open in Terminal"), "New chats that open in Terminal: \(state.notice)")
+        check(await stays(away, program) && state.notice.contains("New chats open in the Terminal app"), "New chats that open in Terminal: \(state.notice)")
         state.setChatPlace(.window)
         await state.settled()
         guard let idle = await second() else { return check(false, "A second chat opens") }

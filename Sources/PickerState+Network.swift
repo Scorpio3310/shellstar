@@ -181,7 +181,7 @@ extension PickerState {
     private func goOn(_ chat: OpenChat, _ what: String, _ servers: [Int]) async {
         let name = harness(chat.tool).name, stopped = "\(what) is on, so \(name) was stopped here. " + EndedServers.ended(servers)
         guard chatPlace == .window else {
-            notice = stopped + "New chats open in Terminal: choose This Window for chats in Settings › Chats to go on with it."
+            notice = stopped + "New chats open in the Terminal app: choose This Window for chats in Settings › Chats to go on with it."
             return
         }
         let known = switch await whose(chat) {
@@ -323,7 +323,7 @@ extension PickerState {
     @discardableResult func startAgain(_ chat: OpenChat, with switches: NetSwitches) -> Bool {
         let id = chat.id
         guard chatPlace == .window else {
-            notice = "New chats open in Terminal, so this chat can't start again here with the new setting. Choose This Window for chats first."
+            notice = "New chats open in the Terminal app, so this chat can't start again here with the new setting. Choose This Window for chats first."
             return false
         }
         guard !launchPending else { notice = "A chat is starting. Switch it off again once it runs."; return false }

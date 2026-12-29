@@ -336,7 +336,7 @@ extension Tests {
         holds = false
         try bench.store.setFence(shop.path, Fence.Setting(.keep))
         picker.later.start()
-        check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true && started.count == 3,
+        check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs “This folder only, and don’t ask”") == true && started.count == 3,
               "Without the project's word no harness starts: \(picker.later.list[next.id]?.result?.words() ?? "-")")
         // A program outside the fence, as the person's shell files start one: Don't Ask in This Folder answers nothing by
         // itself then, and nobody is there. The next task begins all the same. What a task leaves running ends with it.

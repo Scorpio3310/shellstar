@@ -379,7 +379,7 @@ private struct FirstModelStep: View {
                     VStack(alignment: .leading, spacing: 4) {
                         FirstLine(item.line, warns: true)
                         FirstLine(item.effect(state.engine.name))
-                        Button("Show in Finder") { state.revealClaudeSettings(item) }.controlSize(.small).help("Shows \(shortened(item.file)) in Finder")
+                        ClaudeOverrideActions(state: state, item: item).controlSize(.small)
                     }
                     .padding(.top, 9).help(ClaudeOverride.why(state.engine.name))
                 }

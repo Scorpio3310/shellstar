@@ -23,7 +23,8 @@ struct ModelBrowser: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Choose Model").font(.title2.bold())
+                // It is there to look after the models as well. Only a launch waits for the choice.
+                Text(state.pendingLaunch ? "Choose Model" : "Models").font(.title2.bold())
                 Spacer()
                 Text(state.selected?.name ?? "").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
             }.padding([.top, .horizontal], 18)

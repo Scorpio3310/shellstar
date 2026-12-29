@@ -47,7 +47,9 @@ struct EffortChoices: Equatable {
         if rows.isEmpty, ultracode == nil {
             none = !has ? "\(name) has no effort levels"
                 : conversation.model.isEmpty ? "Choose a model first"
-                : conversation.lacksEfforts ? "This model has no effort levels" : "Known once \(name) has run with this model"
+                : conversation.lacksEfforts ? "This model has no effort levels"
+                : ChatEffort.Owns.anyTells(conversation.harness, conversation.model, thinks: conversation.thinks(conversation.model)) ? "Known after a first chat with \(name)"
+                : "Known once \(name) has run with this model"
         }
         if conversation.effortWaits { waits = "\(name) is starting" }
     }

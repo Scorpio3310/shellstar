@@ -21,7 +21,7 @@ struct ChatSearchRows: View {
         case .nothing: EmptyView()
         case .offer: ChatSearchOffer(search: search).selectionDisabled()
         case .chats:
-            Section("In Chats") {
+            Section("Inside Chats") {
                 ForEach(search.hits) { hit in
                     let chosen = hit.id == search.chosen
                     ChatHitRow(hit: hit, project: project(hit.folder), available: available(hit.folder)).tag(hit.tag)
@@ -246,7 +246,7 @@ struct ChatSearchAll: View {
         let hits = search.all?.hits ?? []
         VStack(spacing: 0) {
             HStack {
-                Text("In Chats").font(.title2.bold())
+                Text("Inside Chats").font(.title2.bold())
                 Spacer()
                 Text(verbatim: "“\(search.typed)”").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
             }

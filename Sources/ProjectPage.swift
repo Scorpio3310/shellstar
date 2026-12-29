@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The detail area while no chat is shown: the selected project's page, or what a first start needs, or that a search
+/// The detail area while no chat is shown: the selected project's page, or the page without one (StartPage.swift), or that a search
 /// found nothing.
 struct ProjectDetail: View {
     let state: PickerState
@@ -9,7 +9,8 @@ struct ProjectDetail: View {
         if let project = state.selected {
             ProjectPage(state: state, project: project)
         } else if state.filter.isEmpty {
-            GetStarted(state: state)
+            // No project is chosen: the page for that comes at once.
+            ChatColumn.page.onAppear { state.standAtStart() }
         } else if let found = state.inside.found {
             ChatSearchBeside(found: found) { state.search = ""; state.searching = false }
         } else {
@@ -84,7 +85,7 @@ struct ProjectPage: View {
                     if state.available(project.path) { opening(Self.across(room.size.width)) } else {
                         ProjectGone(state: state, project: project).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 30)
                     }
-                    chats
+                    if state.starts { StartFolder(state: state) } else { chats }
                     if state.screen == .projects, !state.available(project.path) { Feedback(state: state).padding(.top, 18) }
                 }
                 .frame(maxWidth: Self.width)
@@ -93,6 +94,7 @@ struct ProjectPage: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollEdgeEffectStyle(.hard, for: .top)
+            .safeAreaInset(edge: .bottom, spacing: 0) { if state.starts { StartFoot(state: state) } }
         }
         .background(ChatColumn.page)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
@@ -150,13 +152,14 @@ struct ProjectPage: View {
     @ViewBuilder private func opening(_ width: CGFloat) -> some View {
         let field = ProjectField(loose: loose, terminal: state.opensInTerminal, choosing: Binding { state.drafts.choosing } set: { state.drafts.choosing = $0 }) { if let draft = state.draft { state.begin(draft) } }
         VStack(spacing: 18) {
-            ChatOpening.Title(folder: project.path)
+            if state.starts { StartTitle() } else { ChatOpening.Title(folder: project.path) }
             VStack(alignment: .leading, spacing: 12) {
                 ProjectTray(state: state, width: width, open: setting, show: open) {
                     if !state.takesWords || state.draft == nil {
                         ProjectTerminalField(state: state, field: field)
                     } else if let draft = state.draft, let conversation = draft.conversation {
-                        ChatComposer(state: state, chat: draft, conversation: conversation, page: field, high: true)
+                        ChatComposer(state: state, chat: draft, conversation: conversation, page: field, high: true, aster: state.starts ? AsterPlace(state: state, chat: draft, conversation: conversation, scroll: .page, begun: false) : nil)
+                            .coordinateSpace(.named(ChatDock.space))
                             // The person asks for it, also before the field is there: then the field hears of it once it is.
                             .onChange(of: state.drafts.focus, initial: true) { _, wanted in
                                 guard wanted == project.path else { return }
@@ -192,8 +195,9 @@ struct ProjectPage: View {
     /// what is written leaves this Mac; what became of its worktree, what the app says of the last step, a chat that Claude Code is about to delete, an update of the harness, and a merge that git was stopped in.
     @ViewBuilder private var notes: some View {
         let word = ProjectWord.of(state)
-        VStack(spacing: 7) {
+        VStack(alignment: state.starts ? .leading : .center, spacing: 7) {
             if !word.isEmpty { ProjectWordView(state: state, word: word) { choose() } }
+            if state.starts { StartOverrides(state: state) }
             // Also where something is in the way: it is to be known before anything is written.
             if word.tone == .warning || word.sign == .busy, let leaves = ProjectWord.leaves(state) { ProjectWordView(state: state, word: leaves) {} }
             if state.worktreeBusy {
@@ -216,6 +220,8 @@ struct ProjectPage: View {
             if let merge = state.git.pending(in: project.path) { GitPendingCard(merge: merge) { state.git.lookAgain(project.path) }.padding(.top, 5) }
         }
         .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary).padding(.horizontal, Self.inset)
+        // Under the question, which begins at the left.
+        .frame(maxWidth: .infinity, alignment: state.starts ? .leading : .center)
     }
 
     /// Opens a setting's own window over this one, once the popover is on its way out: a sheet can't hang on a popover that closes.

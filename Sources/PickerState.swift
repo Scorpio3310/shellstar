@@ -410,7 +410,7 @@ final class PickerState {
         terminals.turns.ask = { [activity = services.activity] in await ChatTurns.Said(active: activity($0), places: $0.places()) }
     }
     var projects: [Project] = [] {
-        // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
+        // A first start asks GitHub nothing, and npm neither (`checkVersion`), before the first chat has begun or a folder is open.
         didSet { if projects.isEmpty != updates.held { updates.held = projects.isEmpty } }
     }
     /// The sidebar's order of the projects, by path, newest first: where a chat was started last. It starts as the history
@@ -901,8 +901,8 @@ final class PickerState {
     private var observing = false
     private var observed = 0
 
-    /// Also while the window has no project: the page of the chats without one stands there, before Chats is in the list.
-    var selected: Project? { projects.first { $0.path == path } ?? (starts ? Project(path: path) : nil) }
+    /// Also the page of the chats without a project before Chats is in the list.
+    var selected: Project? { projects.first { $0.path == path } ?? (unmade ? Project(path: path) : nil) }
     /// The selected project's harness, by oMLX's name for it.
     var tool: String { uses[path] ?? fallbackTool }
     var harness: Harness { harness(tool) }
@@ -1259,7 +1259,11 @@ final class PickerState {
         if await Task.detached(operation: { store.signature }).value != seen { reload() } else { look() }
     }
     func reload() {
+        // The window stood there for want of a project, and nothing is written there.
+        let idle = starts && draft?.conversation.map { $0.draft.isEmpty && $0.attachments.isEmpty } != false
         seen = store.signature
+        // What the app took for the chats without a project before there are any is written nowhere (`settleStart`).
+        let taken = unmade ? (path: path, harness: uses[path], model: saved[path], engine: engine.identity) : nil
         do {
             projects = try store.projects()
             projects.insert(contentsOf: staged.filter { item in !projects.contains { $0.path == item.path } }, at: 0)
@@ -1268,6 +1272,7 @@ final class PickerState {
         adoptEngine(refreshing: false)
         let models = store.savedModels(engine.kind)
         saved = models ?? [:]
+        if let taken, saved[taken.path] == nil, engine.identity == taken.engine { saved[taken.path] = taken.model }
         if models == nil && !warned {
             warned = true
             notice = Store.unreadable
@@ -1300,6 +1305,7 @@ final class PickerState {
         }
         if menuSaves == 0 { menuBar = store.menuBar }
         uses = store.harnesses()
+        if let taken, uses[taken.path] == nil { uses[taken.path] = taken.harness }
         checks = store.checks()
         extras = store.launchOptions()
         fallbackTool = store.tool
@@ -1325,6 +1331,10 @@ final class PickerState {
         // The config's model is the Terminal menu's from before there were other engines: an oMLX model.
         fallback = engine.kind == .omlx ? config["MODEL"] ?? "" : ""
         editor = services.editor(config["EDITOR_APP"])
+        if idle, !projects.isEmpty {
+            if drafts.focus == path { drafts.focus = nil }
+            path = opening(matches)
+        }
         if selected == nil {
             // A sheet was opened for a project. If that project is gone, it must not act on the next one.
             if screen != .projects && !path.isEmpty { show(.projects) }
@@ -1887,6 +1897,33 @@ final class PickerState {
             else if [.loading,.checking].contains(catalog.state) { pendingPath = path }
         }
     }
+    /// The first chat without a project begins: Chats is one from now on, as an opened folder is.
+    private func beginChats() {
+        let folder = path, harness = uses[folder], model = saved[folder], kind = engine.kind
+        staged = [Project(path: folder)]
+        reload()
+        bringForward([folder])
+        // What the app took for them by itself is kept from now on, as a choice on a page is.
+        enqueue { [self] in
+            do {
+                try await save { store in
+                    if let harness { try store.assign(folder, harness: harness) }
+                    if let model { try store.assign(folder, model: model, engine: kind) }
+                }
+            } catch { notice = explain(error, "Could not save the harness and the model of these chats.") }
+        }
+        versionSoon()
+    }
+    /// The harness the app takes for the chats without a project before there is one. Nothing is written down.
+    func take(first harness: String, for folder: String) {
+        let other = harness != tool
+        uses[folder] = harness
+        guard other else { return }
+        fit()
+        loadChats()
+        readClaudeSettings()
+        versionSoon()
+    }
     /// The page's chat waits for the engine, and begins with its first answer. Choosing another project, or opening a
     /// sheet, takes that back.
     func beginWhenReady(_ chat: OpenChat) {
@@ -2273,7 +2310,7 @@ final class PickerState {
     }
 
     func pickHarness(_ id: String) {
-        guard selected != nil, Harness.valid(id), id != tool else { return }
+        guard selected != nil, Harness.valid(id), id != tool || unmade && uses[path] == nil else { return }
         let choice = harness(id)
         guard choice.unavailable.isEmpty else { notice = choice.unavailable; return }
         guard choice.installed else { installRequest = choice; return }
@@ -2468,6 +2505,8 @@ final class PickerState {
     /// between. `id` is nil for an engine that lists none to choose.
     func take(_ kind: EngineKind, model id: String?) {
         guard selected != nil else { return }
+        // Before there is a project the choice is that of new projects too.
+        if starts { setDefaultEngine(kind) }
         let target = path
         enqueue { [self] in
             do {
@@ -3478,7 +3517,11 @@ final class PickerState {
                 if draft == nil { chatWithoutProject() }
                 return
             }
-            do { try LooseChats.prepare() } catch { loose.refusal = error; return }
+            // Before the first one nothing is made for a chat that can't begin yet: what it lacks is said below.
+            if !unmade || startsNow {
+                do { try LooseChats.prepare() } catch { loose.refusal = error; return }
+                if unmade { beginChats() }
+            }
         }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
         let harness = tool.map { harness($0) } ?? harness
@@ -3656,7 +3699,7 @@ final class PickerState {
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
                     // The menu's script goes by the project's engine.
                     if runs.identity != projects.identity {
-                        notice = "This chat runs on \(runs.name), and in Terminal, where new chats open, it would go to \(projects.name). Choose This Window for chats in Settings › Chats."
+                        notice = "This chat runs on \(runs.name), and in the Terminal app, where new chats open, it would go to \(projects.name). Choose This Window for chats in Settings › Chats."
                         return
                     }
                     // It asks about another computer too, and is not to ask again.
@@ -3707,12 +3750,12 @@ final class PickerState {
         }
     }
     /// Why a chat that is to start with Block Internet is not handed to Terminal.
-    static let unruledTerminal = "This chat has sites blocked, or its local network off, and that can’t hold for a chat in Terminal, where new chats open. "
+    static let unruledTerminal = "This chat has sites blocked, or its local network off, and that can’t hold for a chat in the Terminal app, where new chats open. "
         + "Choose This Window for chats in Settings › Chats."
-    static let unblocked = "This chat is to start with Block Internet, and it can’t hold for a chat in Terminal, where new chats open. "
+    static let unblocked = "This chat is to start with Block Internet, and it can’t hold for a chat in the Terminal app, where new chats open. "
         + "Choose This Window for chats in Settings › Chats, or turn Block Internet off there or for the chat."
     /// Why a chat that is to be kept to its folder is not handed to Terminal.
-    static let unkept = "Keep to This Folder is on for this project, and it can’t hold for a chat in Terminal, where new chats open. "
+    static let unkept = "Keep to This Folder is on for this project, and it can’t hold for a chat in the Terminal app, where new chats open. "
         + "Choose This Window for chats in Settings › Chats, or turn it off for the project."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
@@ -4589,24 +4632,26 @@ final class PickerState {
         case .commit, .mergeBack, .removeWorktree: return gitCan(command)
         case .sendLater: return laterChat.map(canRunLater) == true
         // What the project's harness can be asked for. A chat's project is the one that would start.
-        case .continueChat: return usable && continues(in: target)
+        case .continueChat: return usable && (chat != nil || !unmade) && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
-        case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
+        case .resume: return usable && (chat != nil || !unmade) && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
         case .changeRuns: return screen == .projects && (chat.map { $0.conversation != nil } ?? (selected != nil && available(path)))
         case .changeHarness: return selected != nil && chat == nil && screen == .projects && available(path)
         case .changeEffort: return effortAtHand.map { $0.none == nil && $0.waits == nil } == true
-        case .changeModel, .remove, .launchOptions: return selected != nil && chat == nil
-        // The chats without a project have their place, first in the list.
+        case .changeModel, .launchOptions: return selected != nil && chat == nil
+        // The chats without a project have their place, always and first in the list.
+        case .remove: return selected != nil && chat == nil && !LooseChats.is(path)
         case .pin: return selected != nil && chat == nil && !LooseChats.is(path)
-        // Before a first project the welcome screen says what is missing.
-        case .looseChat: return !launching && (!projects.isEmpty || LooseChats.ready(requirements))
+        // The page is there to write on, also before a first project, whatever is missing.
+        case .looseChat: return !launching
         case .goOn: return chat.map { LooseChats.is($0.folder) && goOnRefusal($0) == nil } == true
         // The branch of a project that is shown is known. A chat's project is looked at when it is asked for.
         case .worktreeChat: return present && available(target) && !LooseChats.is(target) && !launching && !worktreeBusy && (chat != nil || repository != nil) && git.pending(in: target) == nil
         case .updateHarness: return selected != nil && chat == nil && updatable(harness) && !launching
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
-        case .showInFinder: return present && available(target)
-        case .editor: return present && available(target) && editor != nil
+        // Not the folder of the chats without a project before it is made.
+        case .showInFinder: return present && available(target) && (chat != nil || !unmade)
+        case .editor: return present && available(target) && (chat != nil || !unmade) && editor != nil
         case .openFolder, .terminal, .find, .sidebar, .statusBar, .reload, .settings, .close, .defaultText, .runLater, .goTo: return true
         // From match to match in the chat shown: in its terminal always, where the last words looked for anywhere stand,
         // as in other Mac apps, and in the Chat view while its find bar is open.
@@ -4772,7 +4817,8 @@ final class PickerState {
             let listed = sidebar.filter { !$0.unlisted }.map(\.project.path)
             if !listed.contains(path) {
                 touched &+= 1
-                let found = listed.first ?? matches.first?.path ?? ""
+                // Not the chats without a project, whose row stands there also before there are any.
+                let found = listed.first { path in projects.contains { $0.path == path } } ?? listed.first ?? matches.first?.path ?? ""
                 (drafts.passing, drafts.focus) = (found, nil)
                 path = found
             }
@@ -4925,8 +4971,8 @@ final class PickerState {
         // Rows show no numbers, so a digit only moves the selection. Return starts or picks.
         // Chats have no number shortcuts at all: a stray digit must not go near an old conversation.
         if screen != .chats, let key, let n = Int(key), (1...9).contains(n) {
-            // The projects as the sidebar lists them, top to bottom.
-            let listed = screen == .projects ? sidebar.filter { !$0.unlisted }.map(\.project) : []
+            // The projects as the sidebar lists them, top to bottom, without the chats that have none before there are any.
+            let listed = screen == .projects ? sidebar.map(\.project).filter { item in projects.contains { $0.path == item.path } } : []
             if !held && screen == .projects && n <= listed.count { select(listed[n-1]) }
             if !held && screen == .models && n <= options.count && !options[n-1].blocked { highlightedModel = options[n-1].id }
             return true

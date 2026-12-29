@@ -116,7 +116,7 @@ struct ProjectTrayLine: View {
 
     var body: some View {
         let settings = given ?? ProjectSetting.all(state), loose = LooseChats.is(state.path), repository = loose ? nil : state.repository
-        let end = repository.map { (ProjectPlaceMenu.said(state, $0).width, ProjectPlaceMenu.said(state, $0, short: true).width) } ?? (loose ? (Self.finder, Self.finder) : (0, 0))
+        let end = repository.map { (ProjectPlaceMenu.said(state, $0).width, ProjectPlaceMenu.said(state, $0, short: true).width) } ?? (loose && !state.unmade ? (Self.finder, Self.finder) : (0, 0))
         let room = ProjectTrayRoom.of(width, settings, end: end)
         let first = settings.filter { ProjectTrayRoom.reach.contains($0.kind) }, rest = settings.filter { !ProjectTrayRoom.reach.contains($0.kind) }
         ProjectTrayRows(first: room.rows == 1 ? nil : first.count, ends: end.0 > 0) {
@@ -124,8 +124,8 @@ struct ProjectTrayLine: View {
             if room.rows == 1, first.count > 1 { Rectangle().fill(ChatColumn.line).frame(width: 1, height: 13).padding(.horizontal, 2).accessibilityHidden(true) }
             ForEach(rest) { place($0, room) }
             if let repository { ProjectPlaceMenu(state: state, repository: repository, short: !room.named) }
-            // What these chats write is in a folder of the app's that nobody would look for.
-            if loose { finder }
+            // What these chats write is in a folder of the app's that nobody would look for. It is there from the first chat on.
+            if loose, !state.unmade { finder }
         }
         .padding(.horizontal, ProjectTrayRoom.side).padding(.vertical, ProjectTrayRoom.above)
     }
@@ -355,7 +355,7 @@ struct ProjectNetworkPanel: View {
         let row = ProjectSetting.all(state).first { $0.kind == .network }, known = state.networks.of(path)
         VStack(alignment: .leading, spacing: 0) {
             ProjectPanelLook.head("Network", "For new chats in \(ProjectPanelLook.name(path))")
-            if let row, row.warns, let note = row.note { ProjectPanelLook.note(ProjectSetting.sentences([note, known.doubted ? "Until you decide, only what it blocks counts." : nil])) }
+            if let row, let note = row.note { ProjectPanelLook.note(ProjectSetting.sentences([note, known.doubted ? "Until you decide, only what it blocks counts." : nil]), warns: row.warns) }
             ProjectSwitches(state: state, path: path, flat: true).disabled(known.doubted)
             if state.stands(project: path).count > Self.most {
                 ScrollView { sites }.frame(height: Self.tall).disabled(known.doubted)

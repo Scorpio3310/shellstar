@@ -141,13 +141,9 @@ enum LooseChats {
         return fitting.first(where: \.loaded) ?? fitting.first ?? own.first
     }
 
-    /// Whether Just Chat can start: the engine, the harness and the models of the welcome screen are there.
+    /// Whether a chat can start from the small window before there is a project: the engine, a harness and a model are there.
     static func ready(_ requirements: [Requirement]) -> Bool {
         [.server, .harness, .models].allSatisfy { kind in requirements.contains { $0.kind == kind && $0.met } }
-    }
-    /// What the welcome screen says beside Just Chat while it is off for want of a model. Nil where another row says it.
-    static func need(_ requirements: [Requirement]) -> String? {
-        requirements.contains { $0.kind == .models && !$0.met } ? "Choose a model first." : nil
     }
 
     /// A model's name without its variant, for a line with little room: "Qwen4-35B" of "Qwen4-35B-A3B-oQ6e-mtp". A name

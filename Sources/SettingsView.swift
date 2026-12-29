@@ -483,7 +483,7 @@ struct SettingsRow: View {
                     if !standard.usable {
                         Text(standard.name + (standard.unavailable.isEmpty ? " (not installed)" : " (not available)")).tag(standard.id)
                     }
-                    // Those the engine can't run are named, as on the welcome screen, so that none seems to be missing.
+                    // Those the engine can't run are named, so that none seems to be missing.
                     HarnessesUnavailable(state: state, except: standard.id)
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()

@@ -638,7 +638,7 @@ struct Tests {
             if name.hasPrefix("Projects") {
                 let toolbar = window.toolbar?.items ?? []
                 if let list = controls.compactMap({ $0 as? NSOutlineView }).first {
-                    check(list.selectedRow == 0 && list.numberOfRows == 4, "One list of the projects, the pinned one first, without headings · " + name)
+                    check(list.selectedRow == 1 && list.numberOfRows == 5, "One list, Chats first and then the projects, the pinned one before the others, without headings · " + name)
                 }
                 // The title is the selected project, not the app's name.
                 check(!toolbar.isEmpty && window.title == "shellstar", "Window titled with its project, and a native toolbar · " + name)
@@ -675,7 +675,7 @@ struct Tests {
             // In a window the rows that scroll under the toolbar, the search field and the bar at the bottom are faded
             // away by the scroll edge effect. Off screen they are drawn sharp, over the search field: the sidebar's own
             // pictures leave the list out here and draw only the rows in view, below.
-            let sidebarList = name.hasPrefix("Sidebar")
+            let sidebarList = name.hasPrefix("Sidebar") || name.hasPrefix("Welcome")
                 ? controls.compactMap({ $0 as? NSOutlineView }).min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
                 : nil
             sidebarList?.isHidden = true
@@ -708,7 +708,7 @@ struct Tests {
                 // The pictures of open chats, Settings and the benchmark are about the sidebar's rows too, so they take
                 // this path with a display as well: there the glass layer leaves the list out of an off-screen picture.
                 let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar")
-                    || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") || name.hasPrefix("Page-")
+                    || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") || name.hasPrefix("Page-") || name.hasPrefix("Welcome")
                 // The sidebar's list is the leftmost: a SwiftUI table, as the benchmark's results have, is an outline too.
                 let lists = controls.compactMap { $0 as? NSOutlineView }
                 if NSScreen.screens.isEmpty || rowsMatter,
@@ -738,7 +738,7 @@ struct Tests {
                             NSBezierPath(roundedRect: row, xRadius: 8, yRadius: 8).fill()
                             NSGraphicsContext.current = graphics
                         }
-                        if name.hasPrefix("Sidebar"), let scroll = list.enclosingScrollView {
+                        if name.hasPrefix("Sidebar") || name.hasPrefix("Welcome"), let scroll = list.enclosingScrollView {
                             // The sidebar's own pictures draw only the rows in view, under what floats over them: the
                             // search field, the bar at the bottom and the capsule.
                             let insets = scroll.contentInsets
@@ -774,8 +774,8 @@ struct Tests {
                       "Native sidebar and window title follow project search · " + name)
                 check(children(output).first { $0 is NSSearchField } === searchField, "Sidebar search stays mounted · " + name)
                 state.search = ""
-                settle(0.1) { visibleRows() == 4 }
-                check(visibleRows() == 4, "Clearing search lists every project again · " + name)
+                settle(0.1) { visibleRows() == 5 }
+                check(visibleRows() == 5, "Clearing search lists every project again · " + name)
                 state.path = state.projects[0].path
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
             }
@@ -801,16 +801,27 @@ struct Tests {
                     Task { await state.survey() }
                     settle(0.15) { state.listed == harnesses }
                 }
+                /// The field has the harness and the model that a first chat takes before it is drawn.
+                func draw(_ name: String, _ size: CGSize) throws {
+                    state.standAtStart()
+                    settle(0.05) { !state.looseUnsettled }
+                    state.settleDraft()
+                    try render(PickerView(state: state), name, size, appearance)
+                    check(state.starts && state.projects.isEmpty && !fm.fileExists(atPath: LooseChats.folder), "The picture made no project and no folder: \(name)")
+                }
                 let keptLeave = state.notificationLeave
                 state.projects = []
                 state.path = ""
                 state.notificationLeave = .notAsked
-                list(Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"))
-                check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 2 more"
+                list(Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)"))
+                check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 1 more"
                       && state.updates.held,
                       "A first start with all a chat needs, which asks GitHub nothing before the first project · " + suffix)
-                try render(PickerView(state: state), "Welcome-" + suffix, LauncherLayout.standard, appearance)
-                // The person's own settings send every Claude Code chat elsewhere: Get Started says so among its checks.
+                for (name, size) in [("", LauncherLayout.standard), ("-Small", LauncherLayout.minimum), ("-Wide", CGSize(width: 1300, height: 760))] { try draw("Welcome-" + suffix + name, size) }
+                state.draft?.conversation?.draft = "Which beans suit a tasting for eight people?"
+                try draw("Welcome-" + suffix + "-Written", LauncherLayout.standard)
+                state.draft?.conversation?.draft = ""
+                // The person's own settings send every Claude Code chat elsewhere: the page says so of each file.
                 let ownSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)
                 overrides.set([ownSettings])
                 state.readClaudeSettings()
@@ -818,28 +829,34 @@ struct Tests {
                 state.notificationLeave = .allowed
                 check(state.requirements.map(\.kind) == [.server, .harness, .models, .settings] && !state.requirements[3].met,
                       "A first start whose Claude Code settings send chats elsewhere · " + suffix)
-                try render(PickerView(state: state), "Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
+                try draw("Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard)
                 overrides.set([])
                 state.readClaudeSettings()
                 settle(0.15) { state.claudeOverrides.isEmpty }
                 state.catalog = Catalog(state: .offline)
+                try draw("Welcome-" + suffix + "-Stopped", LauncherLayout.standard)
                 state.notificationLeave = .denied
                 list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
                 check(state.requirements.map(\.remedy) == [.start, .install, .none] && !state.requirements.contains(where: \.met),
                       "A first start with oMLX stopped and no harness · " + suffix)
-                try render(PickerView(state: state), "Welcome-" + suffix + "-Missing", LauncherLayout.minimum, appearance)
+                try draw("Welcome-" + suffix + "-Missing", LauncherLayout.minimum)
+                state.catalog = kept.2
+                try draw("Welcome-" + suffix + "-NoHarness", LauncherLayout.standard)
+                try draw("Welcome-" + suffix + "-NoHarness-Small", LauncherLayout.minimum)
+                state.catalog = Catalog(state: .offline)
                 // No engine at all, and Ollama alone while oMLX is the one chosen: where to get one, and the one that is there.
                 engineThere.set(false)
                 list(nil)
                 settle(0.1) { state.absent }
                 check(state.absent && state.requirements[0].remedy == .download && !state.lacksOnlyOMLX, "A first start with no engine · " + suffix)
-                try render(PickerView(state: state), "Welcome-" + suffix + "-NoEngine", LauncherLayout.standard, appearance)
+                try draw("Welcome-" + suffix + "-NoEngine", LauncherLayout.standard)
+                try draw("Welcome-" + suffix + "-NoEngine-Small", LauncherLayout.minimum)
                 engineThere.set(true)
                 // The engine and a harness are there, and no model yet; then only models that are too small.
                 state.catalog = Catalog(state: .empty)
                 list(Harness.parse("  claude  Claude Code (installed)"))
                 check(state.requirements.last == Requirement(kind: .models, text: "None yet", met: false, remedy: .model), "A first start with no model · " + suffix)
-                try render(PickerView(state: state), "Welcome-" + suffix + "-NoModel", LauncherLayout.standard, appearance)
+                try draw("Welcome-" + suffix + "-NoModel", LauncherLayout.standard)
                 state.catalog = Catalog(state: .ready, models: [Model(id: "Qwen4-4B-oQ4", alias: "", loaded: false, loading: false, favorite: false, limit: 32768,
                                                                       reason: "Requires 48K", blocked: true, estimated: false)])
                 try render(PickerView(state: state), "Welcome-" + suffix + "-SmallModels", LauncherLayout.standard, appearance)
@@ -847,6 +864,7 @@ struct Tests {
                 try store.setEngine(.endpoint)
                 try store.saveEndpoint(EndpointSettings(url: "http://127.0.0.1:8080", preset: .generic, wires: ["chat"]))
                 state.readEngines()
+                (state.path, state.path) = ("", LooseChats.folder)
                 // The window looks at another engine anew. What it finds there is set here.
                 settle(0.4) { state.catalog.state == .checking }
                 var astray = Catalog(state: .invalid)
@@ -854,8 +872,9 @@ struct Tests {
                 state.catalog = astray
                 check(state.requirements[0].text == "Check the endpoint's address in Settings" && state.requirements[0].remedy == .configure,
                       "A first start whose endpoint is at a wrong address · " + suffix)
-                try render(PickerView(state: state), "Welcome-" + suffix + "-Endpoint", LauncherLayout.standard, appearance)
-                try render(PickerView(state: state), "Welcome-" + suffix + "-Endpoint-Small", LauncherLayout.minimum, appearance)
+                check(ProjectWord.of(state).act == .settings, "Its line goes to Settings: \(state.engine.kind) \(ProjectWord.of(state)) · " + suffix)
+                try draw("Welcome-" + suffix + "-Endpoint", LauncherLayout.standard)
+                try draw("Welcome-" + suffix + "-Endpoint-Small", LauncherLayout.minimum)
                 state.endpointFinding = EndpointEngine.finding(EndpointExamination(state: .ready, preset: .generic, unsure: [.chat], models: ["qwen", "gemma", "phi"]))
                 for pane in [SettingsPane.engine, .harnesses] {
                     state.settingsNavigation.show(pane)
@@ -873,6 +892,13 @@ struct Tests {
                 try render(PickerView(state: state), "Projects-" + suffix + "-NoModel", LauncherLayout.standard, appearance)
                 state.catalog = kept.2
                 try render(PickerView(state: state), "Projects-" + suffix + "-Wide", CGSize(width: 1300, height: 600), appearance)
+                // Beside projects Chats is first, quiet while nobody has used it, and its page is as any other.
+                try render(PickerView(state: state), "Sidebar-Unused-" + suffix, LauncherLayout.standard, appearance)
+                state.path = LooseChats.folder
+                state.settleDraft()
+                try render(PickerView(state: state), "Sidebar-Unused-Page-" + suffix, LauncherLayout.standard, appearance)
+                check(state.unmade && !state.starts && !fm.fileExists(atPath: LooseChats.folder), "The page of the chats that nobody has begun yet, beside projects · " + suffix)
+                state.path = kept.1
                 state.notificationLeave = keptLeave
                 check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
             }
@@ -1256,6 +1282,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "filemask" { try await fileMask(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
+        // SHELLSTAR_TEST_ONLY=startpage runs the checks of the window without a project alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "startpage" { try await startPage(temp); return }
         // SHELLSTAR_TEST_ONLY=firstmodel runs the checks of the model suggested on a Mac that has none, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "firstmodel" { try await firstModel(temp); return }
         // SHELLSTAR_TEST_ONLY=firststeps runs the checks of what somebody new goes through first, alone.
@@ -1852,7 +1880,7 @@ struct Tests {
         picker.open([project, other])
         check(picker.matches.prefix(2).map(\.path) == [project.path, other.path] && picker.path == project.path, "Two folders are listed in the order given")
         // The digit is the project's place in the sidebar, where the folders opened went to the top in the order given.
-        let listed = picker.sidebar.filter { !$0.unlisted }
+        let listed = picker.ownSidebar.filter { !$0.unlisted }
         let place = (listed.firstIndex { $0.project.path == other.path } ?? 9) + 1
         await send(String(place))
         check(listed.filter { !$0.project.pinned }.prefix(2).map(\.project.path) == [project.path, other.path] && place > 1
@@ -2226,6 +2254,7 @@ struct Tests {
         try await claudeKeeping(temp)
         try await keptPrompts(temp)
         try await windowKeyboard(temp)
+        try await startPage(temp)
         try await aster(temp)
         try await turnUndo(temp)
         try await outsideChanges(temp)

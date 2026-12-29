@@ -78,8 +78,8 @@ struct HarnessPanel: View {
     static let width: CGFloat = 300
 
     /// That the choice is the project's, under the list.
-    static func holds(_ folder: String) -> String {
-        LooseChats.is(folder) ? "The next new chat begins with it too." : "The next new chat in \(Project(path: folder).name) begins with it too."
+    static func holds(_ folder: String, starts: Bool = false) -> String {
+        starts ? "New projects begin with it too." : LooseChats.is(folder) ? "The next new chat begins with it too." : "The next new chat in \(Project(path: folder).name) begins with it too."
     }
 
     var body: some View {
@@ -94,7 +94,7 @@ struct HarnessPanel: View {
                 }
             }
             .padding(8)
-            Text(Self.holds(state.path)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(Self.holds(state.path, starts: state.starts)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16).padding(.bottom, 12)
         }
         .font(.system(size: 13))
@@ -118,6 +118,9 @@ extension PickerState {
     /// A harness chosen in the panel, which closes with it. How one that is missing is installed is said over the window.
     func pick(harness id: String) {
         drafts.panels.open = nil
+        let first = starts && harness(id).usable
         pickHarness(id)
+        // Before there is a project the choice is that of new projects too.
+        if first { setDefaultHarness(id) }
     }
 }

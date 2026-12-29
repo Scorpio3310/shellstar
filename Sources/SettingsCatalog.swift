@@ -103,7 +103,7 @@ enum SettingsCatalog {
         SettingsSection(pane: .chats, title: "Waiting Chats"),
         SettingsSection(pane: .chats, title: "Undo"),
         SettingsSection(pane: .chats, title: "Search"),
-        SettingsSection(pane: .chats, title: "Network", footer: "For chats in \(appName)'s window, not those in Terminal."),
+        SettingsSection(pane: .chats, title: "Network", footer: "For chats in \(appName)'s window, not those in the Terminal app."),
         SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
         SettingsSection(pane: .harnesses, title: "New Projects", footer: "The Terminal menu uses the same choice."),
         SettingsSection(pane: .harnesses, title: "Updates",
@@ -125,9 +125,9 @@ enum SettingsCatalog {
 
     /// A line at the foot of a pane, for what is chosen elsewhere.
     static let hints: [SettingsPane: String] = [
-        .engine: "To choose for one project, open its page and click the names of the harness, the model and the engine in the field.",
+        .engine: "To choose for one project, open its page and click the harness or the model in the field. The list of models has those of every engine.",
         .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
-        .harnesses: "To choose for one project, open its page and click the names of the harness, the model and the engine in the field. Its launch options: Project › Launch Options…",
+        .harnesses: "To choose for one project, open its page and click the harness or the model in the field. The list of models has those of every engine. Its launch options: Project › Launch Options…",
     ]
 
     /// Every row, in the order of its pane.
@@ -140,7 +140,7 @@ enum SettingsCatalog {
                     keywords: ["onboarding", "welcome", "tutorial", "introduction", "tour", "first start", "set up"]),
         SettingText(id: "interface", pane: .general, section: "Startup", title: "Start With",
                     detail: "What opens when \(appName) starts. Both share your projects.",
-                    help: "What opens when the app starts: this window, or the same list as a menu in Terminal. The two share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.",
+                    help: "What opens when the app starts: this window, or the same list as a menu in the Terminal app. The two share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.",
                     keywords: ["launcher", "Terminal menu", "project window", "launch", "login"]),
         SettingText(id: "appearance", pane: .general, section: "Appearance", title: "Appearance",
                     detail: "Light or dark for the window and its chats.",
@@ -171,7 +171,7 @@ enum SettingsCatalog {
 
         SettingText(id: "chats", pane: .chats, section: "Chats", title: "Open Chats In",
                     detail: "Where every chat runs: in this window, or in the Terminal app.",
-                    help: "This Window runs the chat beside the project list. Terminal hands the chat to Terminal and quits.",
+                    help: "This Window runs the chat beside the project list. Terminal App hands the chat to Apple's Terminal and quits.",
                     keywords: ["Terminal.app", "built-in terminal", "window"]),
         SettingText(id: "new-chats", pane: .chats, section: "Chats", title: "Open New Chats In",
                     detail: "Where a new chat here begins: in the Chat view or its terminal.",

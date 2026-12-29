@@ -4,7 +4,8 @@ import Synchronization
 /// Where New Chat, Continue and Resume open a chat.
 enum ChatPlace: String, CaseIterable {
     case window, terminal
-    var name: String { self == .window ? "This Window" : "Terminal" }
+    /// Apple's, by its whole name: "Terminal" alone is a chat's own terminal in the window.
+    var name: String { self == .window ? "This Window" : "Terminal App" }
 }
 
 /// How a chat was started. The raw value is what the launcher script takes after `--native`.

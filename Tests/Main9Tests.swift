@@ -390,7 +390,7 @@ extension Tests {
         ]
         for chat in chats { terminals.add(chat) }
         state.show(cart)
-        let groups = state.sidebar
+        let groups = state.ownSidebar
         check(groups.map(\.project.name) == names && groups.map(\.chats.count) == [6, 4, 3, 2, 2, 2, 0, 0]
               && groups[1].chats.map(SidebarWords.title) == ["An expired code still takes money off", "Write tests for the cart", "Add dark mode to the settings page",
                                                              "Move the prices to cents"]
@@ -427,7 +427,7 @@ extension Tests {
         // Folded, each project keeps what needs the person and the chat shown, and says what goes on in the rest. The
         // pointer is over api-gateway.
         for name in names where name != "api-gateway" { state.fold(at(name), true) }
-        let shut = state.sidebar
+        let shut = state.ownSidebar
         check(shut[0].shown.map(\.id) == [folding.id] && shut[0].hidden == 5 && shut[0].hiddenMoods == [.working, .done] && shut[1].shown.count == 3
               && shut[1].hidden == 1 && shut[1].hiddenMoods.isEmpty && shut[2].hiddenMoods.isEmpty && shut[3].hiddenMoods == [.working, .done],
               "Folded projects keep what needs the person and the chat shown, and count and sign the rest · " + suffix)
@@ -481,7 +481,7 @@ extension Tests {
         let terminals = state.terminals
         // Nobody looks: a chat that is shown keeps what it waits for.
         terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
-        func listed() -> [String] { state.sidebar.map(\.project.name) }
+        func listed() -> [String] { state.ownSidebar.map(\.project.name) }
         func group(_ name: String) -> SidebarGroup? { state.sidebar.first { $0.project.name == name } }
         func project(_ name: String) -> Project { state.projects.first { $0.path == at(name) } ?? Project(path: at(name)) }
 
@@ -676,9 +676,11 @@ extension Tests {
         check(state.sidebarSelection == rows[alphaRow - 1], "Up goes over the rows as the list has them")
         state.select(project("india"))
         await send(126)
-        check(state.path == at("india") && rows.first == at("india"), "The arrows stop at the ends of the list")
+        await send(126)
+        check(state.path == LooseChats.folder && rows.prefix(2) == [LooseChats.folder, at("india")] && !fm.fileExists(atPath: LooseChats.folder),
+              "The arrows stop at the ends of the list, whose first row is Chats, also before there are any")
         await send(19, "2")
-        check(state.path == state.sidebar[1].project.path, "A digit selects that project of the list")
+        check(state.path == state.ownSidebar[1].project.path, "A digit selects that project of the list, without the Chats that nobody has used")
         state.select(project("india"))
         let right = await send(124), left = await send(123)
         check(!right && !left, "Left and Right on a project without chats go on to the list")
@@ -982,13 +984,13 @@ extension Tests {
         // The worktree is selected while its model is still to choose, before a chat runs in it. Its folder has no row
         // beside its repository then either: the repository's row is selected for it.
         check(state.path == tree && state.screen == .models && state.terminals.shownID == nil
-              && state.sidebar.map(\.project.path) == [coffee.path] && state.sidebarSelection == coffee.path,
+              && state.ownSidebar.map(\.project.path) == [coffee.path] && state.sidebarSelection == coffee.path,
               "While Choose Model is open for the new worktree, its folder has no row of its own, and its repository's is selected")
         state.show(.projects)
         let chat = OpenChat.still(folder: tree, model: large, phase: .running, title: "Add input validation")
         state.terminals.add(chat)
         state.show(chat)
-        let groups = state.sidebar
+        let groups = state.ownSidebar
         check(state.sidebarPlace(of: tree) == coffee.path && groups.map(\.project.path) == [coffee.path] && groups[0].chats.map(\.id) == [chat.id]
               && SidebarWorktree.of(tree)?.branch == "checkout-flow",
               "The chat in the new worktree is listed under its pinned repository, and the worktree's folder is not a project row")

@@ -17,11 +17,14 @@ struct SidebarList: View {
     /// Follows which rows are in view. One for the list, for as long as it is there.
     @State private var watch = SidebarWatch()
     @Environment(\.controlActiveState) private var active
+    /// Between the chats without a project and the folders.
+    static let gap: CGFloat = 9
 
     var body: some View {
         ScrollViewReader { proxy in
             let groups = state.sidebar, rows = PickerState.rows(of: groups), results = state.laterResults
             let chosen = state.listSelection, lit = watch.keys.lead && active == .key
+            let apart = groups.first?.loose == true ? groups.dropFirst().first?.id : nil
             List(selection: selection) {
                 ForEach(rows) { row in
                     switch row {
@@ -29,9 +32,12 @@ struct SidebarList: View {
                         SidebarProjectRow(group: group, available: state.available(group.project.path), chosen: row.id == chosen,
                                           newChat: group.unlisted ? nil : { state.newChat(in: group.project) },
                                           fold: { every in state.fold(group.project.path, !group.folded, every: every) })
+                            // The folders stand a little apart from the chats without one. The room is the row's own, not a row.
+                            .modifier(SidebarApart(on: group.id == apart))
+                            .listRowInsets(group.id == apart ? .vertical : [], 0)
                             .background(SidebarWatchSpot(watch: watch))
                             .environment(\.sidebarLit, lit && row.id == chosen)
-                            .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit))
+                            .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit).padding(.top, group.id == apart ? Self.gap : 0))
                             .tag(row.id)
                             .selectionDisabled(group.unlisted)
                     case .chat(let chat, let group):
@@ -49,12 +55,10 @@ struct SidebarList: View {
                     }
                 }
                 let earlier = state.earlierFound
-                if groups.isEmpty, state.inside.below != .chats {
-                    if state.filter.isEmpty {
-                        SidebarStart { state.perform(.openFolder) }.selectionDisabled()
-                    } else if earlier == nil {
-                        Text("No results").foregroundStyle(.secondary).selectionDisabled()
-                    }
+                if state.filter.isEmpty {
+                    if groups.allSatisfy(\.loose), groups.isEmpty || state.starts { SidebarStart().selectionDisabled() }
+                } else if groups.isEmpty, state.inside.below != .chats, earlier == nil {
+                    Text("No results").foregroundStyle(.secondary).selectionDisabled()
                 }
                 // The sidebar has the projects and what is open. A chat that isn't is found with the same words in Go To….
                 if let earlier {
@@ -101,17 +105,15 @@ struct SidebarList: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { if let step = state.firstStepsCard { FirstStepsCard(state: state, step: step) } }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
             // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
-            // under it. It comes with the first row: until then the empty list has the button itself (`SidebarStart`).
+            // under it.
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                if !groups.isEmpty || !state.filter.isEmpty {
-                    HStack {
-                        Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
-                            .buttonStyle(.borderless).foregroundStyle(.secondary)
-                            .help("Open Folder (⌘O)")
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                HStack {
+                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary)
+                        .help("Open Folder (⌘O)")
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 14).padding(.vertical, 10)
             }
             // Rows that come, go or fold above the rows in view move them without a scroll: the list is measured again.
             .onChange(of: rows.map(\.id), initial: true) { _, ids in watch.listed(ids) }
@@ -185,6 +187,12 @@ struct SidebarList: View {
     private func projectMenu(_ group: SidebarGroup) -> some View {
         let item = state.projects.first { $0.path == group.project.path }
         let path = group.project.path, finished = state.finishedChats(in: path)
+        // Nothing of the chats without a project is there before the first one.
+        let unmade = item == nil && group.loose && group.empty
+        if unmade {
+            Button("New Chat", systemImage: "plus") { state.newChat(in: group.project) }
+            Divider()
+        }
         if let item {
             Button("New Chat", systemImage: "plus") { state.newChat(in: item) }
             Button("Change Model…", systemImage: "cube") {
@@ -194,7 +202,7 @@ struct SidebarList: View {
             Divider()
         }
         Button("Show in Finder", systemImage: "folder") { if LooseChats.is(path) { state.revealLoose() } else { state.reveal(item ?? group.project) } }
-            .disabled(!state.available(path))
+            .disabled(!state.available(path) || unmade)
         if let item {
             Button(state.title(.editor), systemImage: "chevron.left.forwardslash.chevron.right") { state.openInEditor(item) }
                 .disabled(state.editor == nil || !state.available(path))
@@ -211,25 +219,38 @@ struct SidebarList: View {
             Button("Close Finished Chats", systemImage: "xmark.circle") { state.closeFinished(in: path) }
                 .disabled(finished.isEmpty)
         }
-        if let item {
+        // The row of the chats without a project stands there always.
+        if let item, !group.loose {
             Divider()
             Button("Remove from History", systemImage: "minus.circle") { state.edit(item, remove: true) }
         }
     }
 }
 
-/// What stands in the list before there is a project: what to do, where the projects will be.
+/// What stands in the list, under the chats without a project, before there is a project: what will be there.
 struct SidebarStart: View {
-    let openFolder: () -> Void
-
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("No projects yet").fontWeight(.medium)
-            Text("Open a folder, and its chats are listed under it.")
+            Text("Folders you open are listed here, with their chats.")
                 .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            Button("Open Folder…", action: openFolder).buttonStyle(.bordered).controlSize(.small).padding(.top, 5)
         }
         .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The first folder's row: as tall as the list makes a row, with the gap to the chats without a project on top of it. The list alone
+/// would fill the gap with what it gives a short row. The heights are the system's for a sidebar's three sizes. They aren't measured: a
+/// row that has just come reports one of its animation.
+struct SidebarApart: ViewModifier {
+    let on: Bool
+    @Environment(\.sidebarRowSize) private var size
+    static func height(_ size: SidebarRowSize) -> CGFloat {
+        switch size { case .small: 24; case .large: 40; default: 32 }
+    }
+    func body(content: Content) -> some View {
+        content.frame(minHeight: on ? Self.height(size) : nil).padding(.top, on ? SidebarList.gap : 0)
     }
 }
 
@@ -283,16 +304,17 @@ struct SidebarProjectRow: View {
             }
             // At the row's end, so that it stays where it is as the pointer comes.
             if over || chosen, let newChat {
-                Button("New Chat in \(project.name)", systemImage: "plus", action: newChat)
+                let title = group.loose ? Command.looseChat.title : "New Chat in \(project.name)"
+                Button(title, systemImage: "plus", action: newChat)
                     .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(lit ? .white : .primary)
-                    .help("New Chat in \(project.name)")
+                    .help(title)
             }
         }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(project.name)
         .accessibilityValue(words)
-        .accessibilityAction(named: "New Chat") { newChat?() }
+        .accessibilityAction(named: group.loose ? Command.looseChat.title : "New Chat") { newChat?() }
         .accessibilityAction(named: group.folded ? "Expand" : "Collapse") { fold(false) }
     }
 

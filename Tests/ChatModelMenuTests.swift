@@ -77,7 +77,7 @@ extension Tests {
 
         // After a quit nothing runs, and which efforts there are isn't known: the one of the records stands alone.
         let resting = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: ChatEffort.Owns()) { _ in FakeChatEngine(efforts: levels) }
-        check(said(resting).isEmpty && effort(resting).none == "Known once Claude Code has run with this model" && button(resting) == "Effort", "Before a program of its harness has said its efforts, the button is grey and says why: \(effort(resting).none ?? "nothing")")
+        check(said(resting).isEmpty && effort(resting).none == "Known after a first chat with Claude Code" && button(resting) == "Effort", "Before a program of its harness has said its efforts, the button is grey and says why: \(effort(resting).none ?? "nothing")")
         // Said once by another chat, they can be chosen on a project's page, before anything runs.
         let heard = ChatEffort.Owns()
         heard.keep(levels: levels, "claude", sees)

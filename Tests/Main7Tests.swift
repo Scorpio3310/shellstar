@@ -333,7 +333,7 @@ extension Tests {
         check(config.chatPlace == .window && config.fontSize == 13, "A settings file that says nothing useful counts as the default")
         try config.setChatPlace(.window)
         try config.setFontSize(13)
-        check(ChatPlace.allCases.map(\.name) == ["This Window", "Terminal"], "The setting offers This Window and Terminal")
+        check(ChatPlace.allCases.map(\.name) == ["This Window", "Terminal App"], "The setting offers this window and Apple's Terminal, by a name that no view of a chat has")
         let unset = config.signature
         check(config.fontFamily == TerminalFont.system && config.statusBar, "Without a settings file the terminal has the system's font and the status bar shows")
         try config.setFontFamily("Menlo")

@@ -223,9 +223,18 @@ extension Tests {
         check(state.firstStep == nil && state.firstStepsCard == nil && mac.written?.at == nil && LooseChats.is(state.path) && state.tool == "codex" && state.modelID == "Gemma-4-12B-oQ8e",
               "Start Chatting shows the page of the chats, with what was chosen, and they are over")
         check(mac.store.reading == .colour, "What was chosen on the way is kept")
+        // The page takes Pi and the model in memory by itself where nobody has chosen.
+        check(LooseChats.harness(of: state.harnesses, last: []) == "pi", "Left alone the chats would have had Pi")
+        await state.settleLoose()
+        await mac.answer()
+        check(state.starts && state.tool == "codex" && state.modelID == "Gemma-4-12B-oQ8e", "The page takes nothing of its own in place of it: \(state.tool) \(state.modelID)")
         let again = StepsMac(temp.appendingPathComponent("first-steps/through"))
         await again.begin()
         check(again.state.firstStep == nil && again.state.firstStepsCard == nil, "They don't come back")
+        again.state.standAtStart()
+        await again.state.settleLoose()
+        await again.answer()
+        check(again.state.starts && again.state.tool == "codex" && again.state.modelID == "Gemma-4-12B-oQ8e", "and at the next start the page has what was chosen, not Pi: \(again.state.tool) \(again.state.modelID)")
     }
 
     @MainActor private static func firstStepsFlow(_ temp: URL) async throws {
@@ -564,7 +573,11 @@ extension Tests {
             guard let content = window.contentView, let split = split(content) else { return false }
             return split.convert(split.bounds, to: nil).height <= LauncherLayout.minimum.height + 0.5
         }, "In the smallest window it asks for no more height than there is: \(window.contentView.flatMap(split).map { $0.convert($0.bounds, to: nil) } ?? .zero)")
-        check(press("Put First Steps away") && state.firstStepsCard == nil, "whose × puts it away")
+        check(state.starts && has("What would you like to do?") && has("Chats") && has("Open Folder…"), "The window without a project is there, with Chats, the card and Open Folder… in its sidebar: \(words())")
+        check(press("First Steps…") && state.firstStep == .model && !state.firstSteps.again, "First Steps… at its foot goes on as the card does")
+        check(await soon { has("Step 1 of") } && press("Later"), "and Later leads back")
+        check(await soon { has("Go On") } && press("Put First Steps away") && state.firstStepsCard == nil, "whose × puts it away")
+        check(await soon { !has("Go On") } && press("First Steps…") && state.firstStep == .model && state.firstSteps.again, "After that it shows them again")
     }
     /// Every element of a window as VoiceOver has it: what it is called, and how it is pressed.
     @MainActor private static func stepsSaid(_ window: NSWindow) -> [(node: StepsAccessibility, words: String)] {

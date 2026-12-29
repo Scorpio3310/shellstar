@@ -44,11 +44,12 @@ struct ProjectSetting: Equatable, Identifiable {
         if loose { return [fence, options(state.optionsText, name: state.harness.name)] }
         let known = state.networks.of(path)
         let untold = state.newChatsUntold(in: path) ? NetworkWords.untold(project: state.networks.reading, locked: state.networks.locked) : nil
-        return [fence, network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal, tool: state.tool, untold: untold),
+        return [fence, network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal, tool: state.tool, untold: untold,
+                        closed: !terminal && (state.fence(for: path).on || byBlock(state, path)) && Fence.harnesses[state.tool]?.offline == true),
                 instructions(state.instructions.summary(path), tool: state.tool, terminal: terminal), check(state.check(for: path), word: state.checkWord), options(state.optionsText, name: state.harness.name)]
     }
 
-    private static let inTerminal = "Chats that open in Terminal can’t be kept to a folder"
+    private static let inTerminal = "Chats that open in the Terminal app can’t be kept to a folder"
     /// Whether a folder's chats are kept to it although nobody chose that: Codex's, with Block Internet.
     @MainActor static func byBlock(_ state: PickerState, _ path: String) -> Bool {
         state.chatPlace != .terminal && !Fence.holdsHome(path) && PickerState.alwaysKept(state.tool, state.newSwitches(in: path))
@@ -72,18 +73,20 @@ struct ProjectSetting: Equatable, Identifiable {
         return row
     }
     /// `blocked`: new chats start with Block Internet, by the project's word or by Settings'. `untold`: or for want of an answer, and
-    /// why there is none. `tool`: the project's harness, some of which start no chat with what is set here.
-    @MainActor static func network(_ network: ProjectNetwork, doubted: Bool = false, blocked: Bool, terminal: Bool = false, tool: String = Harness.standard, untold: String? = nil) -> ProjectSetting {
+    /// why there is none. `tool`: the project's harness, some of which start no chat with what is set here. `closed`: Keep to This Folder
+    /// closes the internet to it, as Codex's own sandbox does to its commands.
+    @MainActor static func network(_ network: ProjectNetwork, doubted: Bool = false, blocked: Bool, terminal: Bool = false, tool: String = Harness.standard, untold: String? = nil, closed: Bool = false) -> ProjectSetting {
         let off = network.off.sorted(), stands = network.list.map { SiteStand($0, always: true, keeping: .kept) }
         var row = ProjectSetting(kind: .network, title: "Network", symbol: "arrow.up.arrow.down.circle",
                                  text: blocked ? "Internet blocked" : off.isEmpty ? "Internet allowed" : off.count == 1 ? "1 site blocked" : "\(off.count) sites blocked", set: blocked || !off.isEmpty,
                                  help: blocked || off.isEmpty ? NetworkWords.project(blocked: blocked, lan: network.lan == true, allowed: stands.count(where: \.allowed), shares: stands.contains(where: \.shares))
                                      : "New chats can’t reach " + InstructionsRow.list(off.count > 3 ? off.prefix(2) + ["\(off.count - 2) more"] : off))
         if doubted { (row.note, row.warns) = (NetworkWords.doubt.title, true) }
-        else if terminal, blocked || !off.isEmpty { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept off the internet or a site", true) }
+        else if terminal, blocked || !off.isEmpty { (row.note, row.warns) = ("Chats that open in the Terminal app can’t be kept off the internet or a site", true) }
         else if blocked, NetworkBlock.unheld[tool] != nil { (row.note, row.warns) = ("\(Harness.named(tool).name) starts no chat here while Block Internet is on", true) }
         else if !blocked, !off.isEmpty, PickerState.ruleless(tool) { (row.note, row.warns) = ("\(Harness.named(tool).name) starts no chat here while single sites are blocked", true) }
         else if blocked, let untold { (row.note, row.warns) = (untold, true) }
+        else if !blocked, closed { (row.text, row.set, row.note, row.help) = ("Internet blocked", true, "Keep to This Folder closes the internet to \(Harness.named(tool).name) and its commands", "") }
         return row
     }
     /// Nil before the folder was read: then nothing is said of what is in it. `tool`: the project's harness. It is orange only where
@@ -100,7 +103,7 @@ struct ProjectSetting: Equatable, Identifiable {
         let own = ProjectInstructions.lines(summary.personal) > 0
         // What the help doesn't say by itself.
         let more = state == .cannot ? row.set ? "\(name) reads its own workspace only" : nil
-            : own && terminal ? "Chats that open in Terminal aren’t given your own" : own && ProjectInstructions.personal(tool).state == .cannot ? "\(name) can’t be given your own" : nil
+            : own && terminal ? "Chats that open in the Terminal app aren’t given your own" : own && ProjectInstructions.personal(tool).state == .cannot ? "\(name) can’t be given your own" : nil
         row.warns = state == .misses || more != nil
         if row.warns { row.note = sentences([state == .misses ? line.note : nil, more]) }
         row.help = line.empty ? line.help : sentences([line.text, line.help, more])

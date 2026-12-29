@@ -96,6 +96,11 @@ extension Tests {
         let all = ["low", "medium", "high", "xhigh", "max"]
         let owns = ChatEffort.Owns()
         check(owns.levels("claude", "one-30B") == nil && !owns.lacks("claude", "one-30B"), "Before Claude Code has run nothing is known")
+        // A page that stands open while a chat elsewhere hears the levels draws its button again.
+        let heard = Shared(false), seen = ChatEffort.Owns()
+        withObservationTracking { _ = seen.levels("claude", "two-9B") } onChange: { heard.set(true) }
+        seen.keep(levels: all, "claude", "one-30B")
+        check(heard.get() && seen.levels("claude", "two-9B") == all, "What one chat hears of the levels is told to every page that asked")
         owns.keep(levels: all, "claude", "one-30B")
         owns.keep("high", "claude", "one-30B")
         owns.keepSplits("claude", "one-30B")
@@ -179,7 +184,7 @@ extension Tests {
         }
         func choices(_ conversation: ChatSessionController) -> EffortChoices { EffortChoices(state, conversation, chat: chat) }
         for (harness, model, words) in [("copilot", "one-30B", "Copilot CLI has no effort levels"), ("qwen", "one-30B", "Qwen Code has no effort levels"), ("pi", "plain-7B", "This model has no effort levels"),
-                                        ("goose", "one-30B", "Known once Goose has run with this model"), ("claude", "one-30B", "Known once Claude Code has run with this model")] {
+                                        ("goose", "one-30B", "Known once Goose has run with this model"), ("claude", "one-30B", "Known after a first chat with Claude Code")] {
             let choice = choices(talk(harness, model))
             check(choice.none == words && choice.rows.isEmpty && choice.said() == "Effort" && choice.help(chooses: true) == words, "\(harness) with \(model): \(choice.none ?? "nothing") for \(words)")
         }

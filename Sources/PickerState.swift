@@ -251,6 +251,8 @@ final class PickerState {
     let browsers = BrowserHub()
     /// A model for a Mac that has none. See `FirstModel`.
     let firstModels = FirstModelDesk()
+    /// The steps that somebody new goes through first (see FirstSteps.swift).
+    let firstSteps = FirstStepsDesk()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
     /// Which agent each chat's page of agents shows.
@@ -461,7 +463,11 @@ final class PickerState {
     /// git is at work on a worktree for the words on the page.
     var worktreeBusy = false
     var path = "" {
-        didSet { if path != oldValue { adoptEngine(); fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() } }
+        didSet {
+            if path != oldValue { adoptEngine(); fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() }
+            // A folder was opened over the First Steps.
+            if firstSteps.open, !LooseChats.is(path) { firstStepsGiveWay() }
+        }
     }
     /// The earlier chats in the selected project's folder, of every harness whose records can be read, newest first, with the
     /// person's own names and without what they hid. `chatsListed` has them as the records do (see ChatLabels.swift).
@@ -622,6 +628,8 @@ final class PickerState {
     var onAppearanceChange: ((Appearance) -> Void)?
     /// Opens the Settings window, or brings it forward. The app delegate provides it.
     var openSettings: () -> Void = {}
+    /// Settings › General › Show Again…: Settings goes, and the First Steps come in the main window. The app sets it.
+    @ObservationIgnored var showFirstStepsAgain: () -> Void = {}
     /// Opens the Harness Benchmark window. The app sets it.
     var openBenchmark: () -> Void = {}
     /// Opens the Harness Benchmark window set up for a question asked from a project's rows. The app sets it.
@@ -893,7 +901,8 @@ final class PickerState {
     private var observing = false
     private var observed = 0
 
-    var selected: Project? { projects.first { $0.path == path } }
+    /// Also while the window has no project: the page of the chats without one stands there, before Chats is in the list.
+    var selected: Project? { projects.first { $0.path == path } ?? (starts ? Project(path: path) : nil) }
     /// The selected project's harness, by oMLX's name for it.
     var tool: String { uses[path] ?? fallbackTool }
     var harness: Harness { harness(tool) }
@@ -1083,6 +1092,8 @@ final class PickerState {
 
     func begin() {
         began = true
+        // Before anything is read: what the window finds it writes down itself, and nobody would be new any more.
+        beginFirstSteps()
         reload()
         restoreDrafts()
         restoreChats()
@@ -1868,6 +1879,7 @@ final class PickerState {
         reload()
         bringForward(fresh)
         path = paths[0]
+        giveFirstModel(to: path)
         if launch {
             // To start a chat is to say something: the page is there for that. A harness that takes no words begins at once.
             if takesWords { drafts.focus = path }
@@ -2969,7 +2981,8 @@ final class PickerState {
     /// Reads which version a harness is and asks the registry which is the newest: the first at most
     /// every six hours, the second once a day. Without `asked` it is the shown project's harness.
     /// `fresh` reads the version again now, as after an update.
-    func checkVersion(of asked: Harness? = nil, fresh: Bool = false, now: Date = Date()) async {
+    /// `registry`: false where only the version that is here is wanted.
+    func checkVersion(of asked: Harness? = nil, fresh: Bool = false, registry: Bool = true, now: Date = Date()) async {
         guard asked != nil || selected != nil else { return }
         let harness = asked ?? harness, id = harness.id
         guard harness.installed, let program = harness.update.first, !checking.contains(id) else { return }
@@ -2984,6 +2997,7 @@ final class PickerState {
             if installedVersions[id] != found { installedVersions[id] = found }
             if id == "opencode" { OpenCodePackage.note(found) }
         }
+        guard registry else { return }
         let stamp = Int(now.timeIntervalSince1970)
         guard updateChecks, !harness.package.isEmpty, installedVersions[id] != nil,
               stamp - (newestAsked[id] ?? 0) >= 24 * 3600 else { return }
@@ -4622,6 +4636,8 @@ final class PickerState {
     }
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
+        // Nothing acts behind the First Steps.
+        if firstStep != nil, !PickerState.besideFirstSteps.contains(command) { return false }
         // A question about ending a chat is answered before anything else is started.
         closeRequest == nil && moveRequest == nil && blockRequest == nil && leavingAlone == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
@@ -4796,6 +4812,11 @@ final class PickerState {
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
+        // The First Steps have their own: Return is the blue button's. Escape closes nothing there, nor does it beep.
+        if firstStep != nil, screen == .projects {
+            if openPanels != nil, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty { return runsKey(event.keyCode) }
+            return event.keyCode == 53 && focus != .composing
+        }
         // A panel is open over its field, which may still have the keyboard.
         if openPanels != nil, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
            runsKey(event.keyCode) { return true }

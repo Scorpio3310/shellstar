@@ -1003,6 +1003,10 @@ struct Tests {
                 try renderFirstModel(Store(store.dir.appendingPathComponent("first-model-pictures")), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "firststeps" {
+                try renderFirstSteps(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "loosechats" {
                 try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1254,6 +1258,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=firstmodel runs the checks of the model suggested on a Mac that has none, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "firstmodel" { try await firstModel(temp); return }
+        // SHELLSTAR_TEST_ONLY=firststeps runs the checks of what somebody new goes through first, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "firststeps" { try await firstSteps(temp); return }
         // SHELLSTAR_TEST_ONLY=modelpanel runs the checks of the model's and the effort's buttons and panels alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "modelpanel" { try await modelPanel(temp); return }
         // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
@@ -1994,7 +2000,8 @@ struct Tests {
         }
         check(menus.bar.items.map(\.title) == ["Shellstar", "File", "Edit", "View", "Project", "Chat", "Window", "Help"],
               "Menus in the standard order")
-        let helpItems = menus.help.items.filter { !$0.isSeparatorItem }, repository = "https://github.com/Scorpio3310/shellstar"
+        check(menus.help.items.first?.title == "First Steps…" && menus.help.items.first?.action == #selector(AppDelegate.showFirstSteps(_:)), "Help opens the First Steps again")
+        let helpItems = menus.help.items.filter { !$0.isSeparatorItem }.dropFirst(), repository = "https://github.com/Scorpio3310/shellstar"
         check(helpItems.map(\.title) == ["Shellstar Guide", "Release Notes", "Report an Issue…"]
               && helpItems.allSatisfy { $0.action == #selector(AppDelegate.openHelp(_:)) && $0.target == nil && HelpLink(rawValue: $0.tag) != nil }
               && HelpLink.guide.url(version: "1.0.0").absoluteString == repository + "/blob/main/docs/guide.md"
@@ -2212,6 +2219,7 @@ struct Tests {
         try await gitSheets(temp)
         try await looseChats(temp)
         try await firstModel(temp)
+        try await firstSteps(temp)
         try await screenGuard()
         try await projectPage(temp)
         try await escapeCloses(temp)

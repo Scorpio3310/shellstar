@@ -55,6 +55,7 @@ extension PickerState {
     /// Shows the page of the chats without a project, with the keyboard in its field. The chat begins there with what is
     /// written, as on a project's page: before something is said there is none.
     func openLoose() async {
+        firstStepsGiveWay()
         let desk = loose
         guard !desk.starting, desk.going == nil, !launchPending, closeRequest == nil, screen == .projects else { return }
         desk.starting = true

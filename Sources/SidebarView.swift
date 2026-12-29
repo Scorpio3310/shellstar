@@ -97,6 +97,8 @@ struct SidebarList: View {
             .sheet(isPresented: Binding(get: { state.inside.all != nil }, set: { if !$0 { state.inside.closeAll() } })) {
                 ChatSearchAll(search: state.inside, project: projectName, available: state.available, open: state.open(found:)) { state.inside.closeAll() }
             }
+            // Over that, while the First Steps were left half way: a card to go on with them.
+            .safeAreaInset(edge: .bottom, spacing: 0) { if let step = state.firstStepsCard { FirstStepsCard(state: state, step: step) } }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
             // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
             // under it. It comes with the first row: until then the empty list has the button itself (`SidebarStart`).

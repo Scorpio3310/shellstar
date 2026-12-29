@@ -455,6 +455,8 @@ enum MainMenu {
 
         // The project's pages on GitHub, which the app delegate opens in the browser. macOS puts its search over them.
         let help = menu("Help")
+        help.addItem(withTitle: "First Steps…", action: #selector(AppDelegate.showFirstSteps(_:)), keyEquivalent: "")
+        help.addItem(.separator())
         for link in HelpLink.allCases {
             if link == .releaseNotes { help.addItem(.separator()) }
             help.addItem(withTitle: link.title, action: #selector(AppDelegate.openHelp(_:)), keyEquivalent: "").tag = link.rawValue

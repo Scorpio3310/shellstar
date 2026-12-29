@@ -397,6 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         super.init()
         state.onAppearanceChange = { NSApp.appearance = $0.style }
         state.openSettings = { [weak self] in self?.showSettings() }
+        state.showFirstStepsAgain = { [weak self] in self?.repeatFirstSteps() }
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         // From the start, also when nobody has looked at the benchmark's window yet.
@@ -555,7 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.windowsMenu = menus.windows
         NSApp.helpMenu = menus.help
         NSApp.appearance = Appearance.current.style
-        let window = LauncherWindow.make(root: PickerView(state: state), delegate: self)
+        let window = LauncherWindow.make(root: MainView(state: state), delegate: self)
         window.center()
         // The window keeps its place and size between starts under this name.
         window.setFrameAutosaveName("ShellstarWindow")
@@ -835,6 +836,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         showUpdate(quietly: false)
         Task { await state.updates.check(manual: true) }
     }
+    /// Help › First Steps…, and Show Again… in Settings, which goes: the steps are in the main window, made where it is closed.
+    @objc func showFirstSteps(_ sender: Any?) {
+        if window == nil { present(force: true) } else { showWindow(forward: true) }
+        state.openFirstSteps()
+    }
+    private func repeatFirstSteps() {
+        settings?.close()
+        if window == nil { present(force: true) } else { showWindow(forward: true) }
+        state.repeatFirstSteps()
+    }
     /// Install and Relaunch, once the new app is ready: the quit that Quit is, with its question about running chats.
     @objc func quitToUpdate() {
         NSApp.terminate(nil)
@@ -868,6 +879,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(showFirstSteps(_:)) { return state.firstStep == nil && state.opensFirstSteps }
         guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
         if command == .close && Self.aside(key: keyWindow(), main: window) != nil
             || command == .find && Self.findsSettings(key: keyWindow(), settings: settings) {

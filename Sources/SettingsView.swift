@@ -343,6 +343,11 @@ struct SettingsRow: View {
 
     @ViewBuilder private var general: some View {
         switch text.id {
+        case "first-steps":
+            SettingLine(text: text) {
+                Button("Show Again…") { state.showFirstStepsAgain() }.fixedSize()
+                    .disabled(!state.opensFirstSteps || state.firstStep != nil).help(state.opensFirstSteps ? text.help : "Answer what the window asks first")
+            }
         case "interface":
             SettingLine(text: text) {
                 Picker(text.title, selection: Binding(get: { state.terminal }, set: state.setMode)) {

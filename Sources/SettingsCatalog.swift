@@ -87,6 +87,7 @@ enum SettingsCatalog {
 
     /// Every section, in the order of its pane.
     static let sections: [SettingsSection] = [
+        SettingsSection(pane: .general, title: "General"),
         SettingsSection(pane: .general, title: "Startup", footer: "In the Terminal menu, press comma to come back to the window."),
         SettingsSection(pane: .general, title: "Appearance"),
         SettingsSection(pane: .general, title: "Menu Bar", footer: "Without it, closing the window ends the chats and quits \(appName)."),
@@ -133,6 +134,10 @@ enum SettingsCatalog {
     static let rows: [SettingText] = before + [ReadingSettings.row] + AsterSettings.rows + between + StatusItem.Kind.allCases.map(itemRow) + after
 
     private static let before: [SettingText] = [
+        SettingText(id: "first-steps", pane: .general, section: "General", title: "First Steps",
+                    detail: "The model, the harness and how it looks, one step at a time.",
+                    help: "Opens the steps of a first start again in the main window, with what is set now shown as chosen. Nothing is changed that you don't change there, and chats that run go on.",
+                    keywords: ["onboarding", "welcome", "tutorial", "introduction", "tour", "first start", "set up"]),
         SettingText(id: "interface", pane: .general, section: "Startup", title: "Start With",
                     detail: "What opens when \(appName) starts. Both share your projects.",
                     help: "What opens when the app starts: this window, or the same list as a menu in Terminal. The two share recent projects, pins and model choices. Press comma in the Terminal menu to switch back.",

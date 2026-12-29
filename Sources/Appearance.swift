@@ -23,6 +23,23 @@ enum LauncherLayout {
     static let settingsMinimum = CGSize(width: 640, height: 420)
     /// The Settings window's sidebar keeps this width.
     static let settingsSidebar: CGFloat = 210
+    /// The main window as it opens for the first time: a little larger than the First Steps, so that a rim of it shows behind them.
+    static let first = CGSize(width: 1080, height: 680)
+    /// The window of the First Steps, and the width of its words. The example beside them has room for a chat's lines.
+    static let steps = CGSize(width: 900, height: 660)
+    static let stepsWords: CGFloat = 368
+    /// The size of the main window as it opens for the first time on a screen with so much room.
+    static func first(within visible: CGRect?) -> CGSize {
+        guard let visible, visible.width > 0, visible.height > 0 else { return first }
+        return CGSize(width: max(minimum.width, min(first.width, visible.width)), height: max(minimum.height, min(first.height, visible.height)))
+    }
+    /// Where the First Steps stand: in the middle of the main window, and whole on its screen. Where a screen has less room the height
+    /// gives way, and the words scroll; the width never does.
+    static func steps(over main: CGRect, within visible: CGRect) -> CGRect {
+        let size = CGSize(width: steps.width, height: min(steps.height, visible.height))
+        return CGRect(x: max(visible.minX, min(main.midX - size.width / 2, visible.maxX - size.width)).rounded(),
+                      y: max(visible.minY, min(main.midY - size.height / 2, visible.maxY - size.height)).rounded(), width: size.width, height: size.height)
+    }
     /// What a terminal needs to be comfortable: about 110 columns and 36 lines beside the sidebar.
     static let chat = CGSize(width: 1000, height: 680)
 

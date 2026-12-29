@@ -32,8 +32,9 @@ struct HarnessChoices: Equatable {
         return new > 0 ? "\(new) to install" : more.isEmpty ? "" : "\(more.flatMap(\.rows).count) not available"
     }
 
-    @MainActor init(_ state: PickerState) {
-        self.init(harnesses: state.harnesses, chosen: state.tool, used: Set(state.chats.map(\.harness)), model: state.chosen, engine: state.engine.name)
+    @MainActor init(_ state: PickerState) { self.init(state.page) }
+    @MainActor init(_ place: ChoicePlace) {
+        self.init(harnesses: place.harnesses, chosen: place.tool, used: place.used, model: place.chosen, engine: place.engine.name)
     }
     /// `used`: the harnesses that ran in the project before. They come first, in the list's order, as the others do.
     init(harnesses all: [Harness], chosen: String, used: Set<String>, model: Model?, engine: String) {
@@ -75,6 +76,8 @@ struct HarnessChoices: Equatable {
 struct HarnessPanel: View {
     let state: PickerState
     let panels: ChoicePanels
+    /// For the First Steps rather than for the page.
+    var steps = false
     static let width: CGFloat = 300
 
     /// That the choice is the project's, under the list.
@@ -83,18 +86,18 @@ struct HarnessPanel: View {
     }
 
     var body: some View {
-        let choices = HarnessChoices(state)
+        let place = steps ? state.steps : state.page, choices = HarnessChoices(place)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                list(choices.groups)
+                list(choices.groups, place)
                 if !choices.more.isEmpty {
                     ChoiceLook.line.padding(.vertical, 5).padding(.horizontal, 8)
                     ChoiceRow(name: panels.more ? "Fewer Harnesses" : "More Harnesses…", note: panels.more ? "" : choices.count, marked: panels.spot?.area == .more) { panels.more.toggle() }
-                    if panels.more { list(choices.more).padding(.top, 4) }
+                    if panels.more { list(choices.more, place).padding(.top, 4) }
                 }
             }
             .padding(8)
-            Text(Self.holds(state.path, starts: state.starts)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(Self.holds(place.folder, starts: place.starts)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16).padding(.bottom, 12)
         }
         .font(.system(size: 13))
@@ -102,25 +105,14 @@ struct HarnessPanel: View {
         .accessibilityElement(children: .contain).accessibilityLabel("Harness")
     }
 
-    private func list(_ groups: [HarnessChoices.Group]) -> some View {
+    private func list(_ groups: [HarnessChoices.Group], _ place: ChoicePlace) -> some View {
         ForEach(groups) { group in
             ChoiceLook.heading(group.title).padding(.top, group.id == groups.first?.id ? 0 : 6)
             ForEach(group.rows) { row in
                 ChoiceRow(name: row.name, line: row.line, note: row.note, chosen: row.chosen, grey: row.grey, off: row.refusal != nil,
-                          marked: panels.spot == .init(area: .harness, id: row.id)) { state.pick(harness: row.id) }
+                          marked: panels.spot == .init(area: .harness, id: row.id)) { place.pick(harness: row.id, panels) }
                     .help(row.refusal ?? (row.installs ? "Shows the command that installs \(row.name)" : row.name))
             }
         }
-    }
-}
-
-extension PickerState {
-    /// A harness chosen in the panel, which closes with it. How one that is missing is installed is said over the window.
-    func pick(harness id: String) {
-        drafts.panels.open = nil
-        let first = starts && harness(id).usable
-        pickHarness(id)
-        // Before there is a project the choice is that of new projects too.
-        if first { setDefaultHarness(id) }
     }
 }

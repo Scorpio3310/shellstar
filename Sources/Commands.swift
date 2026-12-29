@@ -139,7 +139,7 @@ enum Command: Int, CaseIterable {
 
     /// The state of the app's one window, found through what it shows.
     static func window() -> PickerState? {
-        NSApp?.windows.lazy.compactMap { ($0.contentViewController as? NSHostingController<MainView>)?.rootView.state }.first
+        NSApp?.windows.lazy.compactMap { ($0.contentViewController as? NSHostingController<PickerView>)?.rootView.state }.first
     }
     @objc func toggle(_ sender: NSMenuItem) {
         guard let state = state(), state.browserEnabled else { return }

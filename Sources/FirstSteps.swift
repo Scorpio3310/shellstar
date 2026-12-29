@@ -1,10 +1,11 @@
 import Foundation
 import SwiftUI
 
-// First Steps: what somebody new chooses in the window before it is the window, one step at a time, with a living piece of the app
-// beside each. What is chosen is saved as Settings and a project's page save it, at once, so that leaving half way loses nothing.
-// Who sees them, what is kept of them and how one goes through them is here and in PickerState+FirstSteps.swift; how they look is in
-// FirstStepsView.swift and, for the right side, FirstStepsPane.swift. Nothing here installs, loads or sends anything by itself.
+// First Steps: what somebody new chooses, one step at a time, with a living piece of the app beside each, in a window of their own over
+// the main one. What is chosen is saved as Settings and a project's page save it, at once, so that leaving half way loses nothing.
+// Who sees them, what is kept of them and how one goes through them is here and in PickerState+FirstSteps.swift; their window is in
+// FirstStepsWindow.swift, how they look in FirstStepsView.swift and, for the right side, FirstStepsPane.swift. What they choose for is in
+// ChoicePlace.swift. Nothing here installs, loads or sends anything by itself.
 
 /// The steps, in their order. Not all of them come every time: none asks what an earlier answer has decided (`PickerState.firstStepsFlow`).
 enum FirstStep: Int, CaseIterable, Sendable {
@@ -88,7 +89,7 @@ extension Store {
     }
 }
 
-/// What the window knows of the steps while it is open.
+/// What the app knows of the steps while it runs.
 @MainActor @Observable final class FirstStepsDesk {
     /// Whether somebody new sees them by themselves. Not in the checks, whose windows begin with nothing too, unless they ask for it, nor
     /// in the demo. `SHELLSTAR_FIRST_STEPS=0` leaves them out, `=1` has them.
@@ -104,17 +105,40 @@ extension Store {
 
     /// The step that is open, or at which they were left. Nil once they are through or put away, and for who was never new.
     var at: FirstStep?
-    /// They stand in the window. See `PickerState.firstStep`.
-    var open = false
+    /// Their window is there: it comes with this, and goes with it.
+    var open = false { didSet { if open != oldValue { open ? show() : close() } } }
+    /// Puts their window up, or brings it forward, and takes it away. And brings the main window forward, for what the last step begins
+    /// there. The app delegate's; without one, as in most checks, there are no windows.
+    @ObservationIgnored var show: () -> Void = {}
+    @ObservationIgnored var close: () -> Void = {}
+    @ObservationIgnored var leads: () -> Void = {}
     /// The person asked for them again: they show what is set, change nothing by themselves, and leave no card behind.
     var again = false
-    /// Where the person was when they asked, to go back to.
-    @ObservationIgnored var from: (path: String, chat: OpenChat.ID?)?
     /// What was set then. Only what differs from it later was chosen here.
     @ObservationIgnored var basis: Basis?
     struct Basis: Equatable { var engine: EngineKind, harness: String }
     /// The last step is being taken: the folder that is opened now is its answer.
     @ObservationIgnored var ending = false
+
+    /// The panels of the first step, and the list of all models over it. The main window's page has its own.
+    let panels = ChoicePanels()
+    var browser: FirstBrowser?
+    /// What went wrong with something that was asked for here.
+    var notice = ""
+
+    // While the main window is on another engine than the chats without a project, or on another folder, it knows nothing of theirs.
+    /// The harnesses each of those engines finds, and whether it is not on this Mac at all.
+    struct Looked {
+        var listed: [Harness]?
+        var absent: Bool
+    }
+    var looked: [String: Looked] = [:]
+    /// The model that is kept for those chats on each engine, and the one from the Terminal menu's file, which is oMLX's.
+    var saved: [EngineKind: String] = [:]
+    var fallback = ""
+    /// Claude Code's settings files that send those chats elsewhere.
+    var overrides: [ClaudeOverride] = []
+    @ObservationIgnored var reading: Task<Void, Never>?
 
     /// The row that stands first in each of the two lists: what was chosen as they opened, or since then in the app's own panel. A click
     /// on a row moves nothing.
@@ -141,8 +165,8 @@ extension Store {
 
     /// What a repeat, or a new beginning, starts with.
     func clear() {
-        (from, basis, topHarness, topModel, order, gone, awaited, begins, acts, ending) = (nil, nil, nil, [:], [:], nil, nil, .chat, .hello, false)
-        awaitsServer = false
+        (basis, topHarness, topModel, order, gone, awaited, begins, acts, ending) = (nil, nil, [:], [:], nil, nil, .chat, .hello, false)
+        (awaitsServer, notice) = (false, "")
     }
 }
 

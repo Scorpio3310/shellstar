@@ -29,8 +29,7 @@ extension EnvironmentValues {
 }
 
 private extension View {
-    /// In the column that a chat has in the app: no wider than there, in the middle, with the same room at its sides. In a wide window or
-    /// in full screen the example would else go from one edge to the other, as no chat does.
+    /// In the column that a chat has in the app: no wider than there, in the middle, with the same room at its sides.
     func firstColumn(margin: CGFloat = ChatColumn.margin) -> some View {
         frame(maxWidth: ChatColumn.width, alignment: .leading).padding(.horizontal, margin).frame(maxWidth: .infinity)
     }
@@ -43,14 +42,15 @@ private extension View {
     var loaded = true
     /// `real`: as the window has them that comes next. Without a model there is none in it then, and no light of one.
     init(_ state: PickerState, real: Bool = false) {
-        harness = state.harness.name
-        if real, state.chosen.map(\.blocked) != false {
+        let place = state.steps, now = place.chosen
+        harness = place.harness.name
+        if real, now.map(\.blocked) != false {
             (model, loaded) = ("Choose a Model", false)
             return
         }
-        let chosen = state.chosen.flatMap { $0.blocked ? nil : $0.id }
-        if chosen != nil { loaded = state.chosen?.loaded == true || state.chosen?.served == true }
-        model = LooseChats.short(chosen ?? state.firstModel?.model?.name ?? FirstStepsLists.own(state.catalog)?.id ?? "Gemma-4-12B")
+        let chosen = now.flatMap { $0.blocked ? nil : $0.id }
+        if chosen != nil { loaded = now?.loaded == true || now?.served == true }
+        model = LooseChats.short(chosen ?? place.firstModel?.model?.name ?? FirstStepsLists.own(place.catalog)?.id ?? "Gemma-4-12B")
     }
 }
 
@@ -150,7 +150,7 @@ struct FirstExample: View {
         }
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a chat")
         // Once from the start for each harness. A picture of a chat that stands still stands at its question.
-        .task(id: state.tool) {
+        .task(id: state.steps.tool) {
             guard !still, state.asterMoves || !state.aster else { return phase = .asks }
             phase = .reads
             for (next, wait) in [(Phase.edits, 2.4), (.asks, 2.6)] {
@@ -297,7 +297,7 @@ private struct FirstNetworkPage: View {
     var body: some View {
         let held = state.network.newChat.blocked && state.firstOutside != nil, blocked = state.network.newChat.blocked, sites = allowed ? 2 : 1
         // A harness whose chats share one program has no single sites.
-        let single = !NetworkGateway.harnesses.contains(state.tool)
+        let tool = state.steps.tool, single = !NetworkGateway.harnesses.contains(tool)
         VStack(spacing: 0) {
             HStack {
                 FirstCapsule(words: [("globe", "Browser"), ("arrow.up.arrow.down.circle", "Network")], chosen: 1)
@@ -312,7 +312,7 @@ private struct FirstNetworkPage: View {
                          : NetBytes.both(sent: 3_000, received: 564_000) + "." + (state.firstElsewhere != nil ? "" : state.firstOutside.map { if case .model = $0 { "" } else { " The model runs on this Mac." } } ?? " The model runs on this Mac."))
                         .foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2).padding(.bottom, 13)
                     VStack(spacing: 0) {
-                        NetworkSwitch(title: "Block Internet", line: NetworkWords.block(on: blocked, wait: nil, place: nil, allowed: blocked && single ? sites : 0, harness: state.tool), on: blocked) { _ in }
+                        NetworkSwitch(title: "Block Internet", line: NetworkWords.block(on: blocked, wait: nil, place: nil, allowed: blocked && single ? sites : 0, harness: tool), on: blocked) { _ in }
                         if blocked {
                             Divider().padding(.leading, 12)
                             NetworkSwitch(title: "Local Network", line: NetworkWords.lan(on: false, blocked: true), on: false) { _ in }
@@ -349,7 +349,7 @@ private struct FirstNetworkPage: View {
         .onChange(of: blocked) { allowed = false }
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a chat’s Network page")
     }
-    private var reader: String { state.tool == Harness.standard ? "WebFetch" : "curl" }
+    private var reader: String { state.steps.tool == Harness.standard ? "WebFetch" : "curl" }
 
     private func heading(_ title: String, _ symbol: String?, _ count: String) -> some View {
         HStack(spacing: 6) {
@@ -406,7 +406,7 @@ private struct FirstWindow: View {
     }
     private func picture(_ folder: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous), names = FirstNames(state, real: true)
-        let hint = !ChatSurface.begins(state.tool) ? "The first message is written in its terminal" : folder ? "Write a task, / for commands, @ for files" : "Ask anything"
+        let hint = !ChatSurface.begins(state.steps.tool) ? "The first message is written in its terminal" : folder ? "Write a task, / for commands, @ for files" : "Ask anything"
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) { ForEach([Color.red, .yellow, .green], id: \.self) { Circle().fill($0).frame(width: 12, height: 12) } }.padding(.leading, 4).frame(height: 48)
@@ -455,7 +455,7 @@ final class FirstAsterView: NSView {
         }
     }
     var scene = AsterScene.rest { didSet { if scene != oldValue { play(again: true) } } }
-    /// Settings › Chats › Let Aster Move.
+    /// Settings › Appearance › Let Aster Move.
     var moves = true { didSet { if moves != oldValue { play() } } }
     var wishes: @MainActor () -> AsterView.Wishes = { .now }
     var seen: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }

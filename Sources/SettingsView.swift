@@ -346,7 +346,7 @@ struct SettingsRow: View {
         case "first-steps":
             SettingLine(text: text) {
                 Button("Show Again…") { state.showFirstStepsAgain() }.fixedSize()
-                    .disabled(!state.opensFirstSteps || state.firstStep != nil).help(state.opensFirstSteps ? text.help : "Answer what the window asks first")
+                    .disabled(!state.opensFirstSteps && state.firstStep == nil).help(state.opensFirstSteps || state.firstStep != nil ? text.help : "Answer what the window asks first")
             }
         case "interface":
             SettingLine(text: text) {

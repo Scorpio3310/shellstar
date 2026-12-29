@@ -216,6 +216,8 @@ struct UnloadRequest: Equatable {
     var chats: [String] = []
     /// The engine it is on, by its identity, where that isn't the window's.
     var elsewhere: String? = nil
+    /// The window it was asked in, which asks back.
+    var asker = Asker.now
     var message: String {
         let busy = switch active {
         case nil: "\(engine) \(tells ? "did" : "does") not say whether it is answering a request."
@@ -465,8 +467,6 @@ final class PickerState {
     var path = "" {
         didSet {
             if path != oldValue { adoptEngine(); fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() }
-            // A folder was opened over the First Steps.
-            if firstSteps.open, !LooseChats.is(path) { firstStepsGiveWay() }
         }
     }
     /// The earlier chats in the selected project's folder, of every harness whose records can be read, newest first, with the
@@ -723,7 +723,9 @@ final class PickerState {
     private var surveying = false
     private var surveyAgain = false
     /// A harness that was asked for and is not installed. The window says how it is installed.
-    private(set) var installRequest: Harness?
+    private(set) var installRequest: Harness? { didSet { if installRequest != nil { installAsker = .now } } }
+    /// The window it was asked for in, which says it.
+    private(set) var installAsker = Asker.main
     /// The engine's own program is not where it is looked for, so the engine is most likely not installed.
     private(set) var absent = false
     /// Whether the registry is asked which version of a harness is the newest.
@@ -915,10 +917,7 @@ final class PickerState {
     }
     func harness(in folder: String) -> Harness { harness(uses[folder] ?? fallbackTool) }
     /// The harnesses to choose from. The project's own is among them even when oMLX does not list it.
-    var harnesses: [Harness] {
-        let all = listed ?? Harness.known
-        return all.contains { $0.id == tool } ? all : [harness] + all
-    }
+    var harnesses: [Harness] { page.harnesses }
     /// The selected project's extra words for its harness. Empty when it has none.
     var optionsText: String { extras[Store.optionsKey(path, tool)] ?? "" }
     /// Why the line in the sheet cannot be taken. Nil when it can.
@@ -944,9 +943,7 @@ final class PickerState {
             || shortened($0.path).localizedCaseInsensitiveContains(filter) }
     }
     var options: [Model] {
-        let query = modelSearch.trimmingCharacters(in: .whitespaces)
-        return catalog.models.filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query)
-            || $0.alias.localizedCaseInsensitiveContains(query) }
+        ModelBrowser.found(modelSearch, in: catalog)
     }
     /// What Show All lists, top to bottom (see `ChatShelf`).
     var chatOptions: [Chat] { shelf.made(self).rows.map(\.chat) }
@@ -1316,6 +1313,7 @@ final class PickerState {
         if menuSaves == 0 { menuBar = store.menuBar }
         uses = store.harnesses()
         if let taken, uses[taken.path] == nil { uses[taken.path] = taken.harness }
+        if firstSteps.open { readSteps() }
         checks = store.checks()
         extras = store.launchOptions()
         fallbackTool = store.tool
@@ -1473,6 +1471,7 @@ final class PickerState {
     /// this is asked when the app starts or comes to the front, when another project or harness is chosen, and before
     /// a Claude Code chat starts: never in a loop. A project that uses another harness has nothing to read.
     func readClaudeSettings() {
+        if firstSteps.open { readStepsSettings() }
         settingsReading?.cancel()
         let target = path, scan = services.claudeSettings
         guard tool == Harness.standard else {
@@ -1836,7 +1835,8 @@ final class PickerState {
         requestedReplacing = nil
         requestedWritten = false
         pendingPath = nil
-        cancelUnload()
+        // What the First Steps ask is theirs.
+        if unloadRequest?.asker != .steps { cancelUnload() }
         screen = next
         if next == .options { optionsDraft = optionsText }
         if next == .worktree {
@@ -1902,6 +1902,7 @@ final class PickerState {
         if !fresh.isEmpty { enqueue { [self] in try? await save { try $0.list(fresh) } } }
         path = paths[0]
         giveFirstModel(to: path)
+        folderCameFromFirstSteps()
         if launch {
             // To start a chat is to say something: the page is there for that. A harness that takes no words begins at once.
             if takesWords { drafts.focus = path }
@@ -2220,6 +2221,12 @@ final class PickerState {
         let next = engines(store.engine(for: path), store)
         guard next.identity != engine.identity else { return }
         leaveChanges(on: engine)
+        // The First Steps may be on that one still, and what was heard of it holds for them.
+        if firstSteps.open {
+            if catalog.state != .checking { lists[engine.identity] = catalog }
+            if listed != nil || absent { firstSteps.looked[engine.identity] = FirstStepsDesk.Looked(listed: listed, absent: absent) }
+            readSteps()
+        }
         engine = next
         catalog = Catalog(state: .checking, engine: next.name)
         // What the window counted against the engine before says nothing of this one.
@@ -2261,7 +2268,17 @@ final class PickerState {
         } while surveyAgain
     }
     private func surveyOnce() async {
-        let asked = engine
+        let asked = engine, (found, gone) = await harnesses(of: asked)
+        guard asked.identity == engine.identity else { return }
+        if listed != found { listed = found }
+        if absent != gone { absent = gone }
+        // The window knows it by itself again.
+        firstSteps.looked[asked.identity] = nil
+        goByWhatIsInstalled()
+        if let asked = installRequest, installAsker != .steps, harness(asked.id).installed { installRequest = nil }
+    }
+    /// The harnesses an engine finds, and whether it is not on this Mac at all.
+    func harnesses(of asked: any Engine) async -> (listed: [Harness]?, absent: Bool) {
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
@@ -2274,39 +2291,9 @@ final class PickerState {
            let more = await services.harnesses([setup.shell.path] + setup.shell.arguments([Engines.helper, "--run", "omlx", "launch", "list"]), values) {
             found = first + more.filter { item in !first.contains { $0.id == item.id } }
         }
-        guard asked.identity == engine.identity else { return }
-        if listed != found { listed = found }
         // oMLX's tool lists the harnesses, so a list says it is there. The helper lists them for any other engine.
-        let gone = !services.present(asked) && (found == nil || asked.kind != .omlx)
-        if absent != gone { absent = gone }
-        goByWhatIsInstalled()
-        if let asked = installRequest, harness(asked.id).installed { installRequest = nil }
+        return (found, !services.present(asked) && (found == nil || asked.kind != .omlx))
     }
-    // MARK: Harness Benchmark questions
-
-    /// "Compare Harnesses on <model>…" and "Which Harness Suits <model>?…": every harness on the project's model, Quick.
-    var harnessesQuestion: BenchPreset? {
-        guard let project = selected, !modelID.isEmpty else { return nil }
-        return BenchPreset(models: [modelID], harnesses: nil, project: project.path)
-    }
-    /// "Compare Models for <harness>…": the project's harness on its model and up to two others that suit it, Quick.
-    /// The others are the favourites first, then those nearest the project's model in size, that the harness can use.
-    var modelsQuestion: BenchPreset? {
-        guard let project = selected, !modelID.isEmpty, BenchHarness.named(tool) != nil else { return nil }
-        let minimum = harness.minimum ?? 0
-        let size = chosen?.size ?? 0
-        let others = catalog.models
-            .filter { $0.id != modelID && !$0.blocked && !$0.cloud && ($0.limit ?? Int.max) >= minimum }
-            .sorted { a, b in
-                if a.favorite != b.favorite { return a.favorite }
-                return abs((a.size ?? 0) - size) < abs((b.size ?? 0) - size)
-            }
-            .prefix(2).map(\.id)
-        return BenchPreset(models: [modelID] + others, harnesses: [tool], project: project.path)
-    }
-    func compareHarnesses() { if let preset = harnessesQuestion { openBenchmarkPreset(preset) } }
-    func compareModels() { if let preset = modelsQuestion { openBenchmarkPreset(preset) } }
-
     /// Makes a harness a project's, as choosing it on the project's page does: the Harness Benchmark's "Use <harness> for <project>".
     func useHarness(_ id: String, for folder: String) {
         if folder == path { pickHarness(id); return }
@@ -2321,23 +2308,26 @@ final class PickerState {
         }
     }
 
-    func pickHarness(_ id: String) {
-        guard selected != nil, Harness.valid(id), id != tool || unmade && uses[path] == nil else { return }
-        let choice = harness(id)
-        guard choice.unavailable.isEmpty else { notice = choice.unavailable; return }
+    func pickHarness(_ id: String) { page.pickHarness(id) }
+    func pickHarness(_ id: String, for place: ChoicePlace) {
+        let target = place.folder
+        guard Harness.valid(id), id != place.tool || unmade(target) && uses[target] == nil else { return }
+        let choice = place.harness(id)
+        guard choice.unavailable.isEmpty else { say(choice.unavailable); return }
         guard choice.installed else { installRequest = choice; return }
-        let target = path
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, harness: id) }
+                choseBeside(place, harness: id)
                 uses[target] = id
-                guard path == target else { return }
+                if place.asker == .steps { say("") }
+                guard path == target else { return readStepsSettings() }
                 fit()
                 loadChats()
                 readClaudeSettings()
                 versionSoon()
                 if notice.hasSuffix(Self.unfit) { notice = "" }
-            } catch { notice = explain(error, "Could not save this harness.") }
+            } catch { say(explain(error, "Could not save this harness.")) }
         }
     }
     // MARK: Engines
@@ -2363,8 +2353,9 @@ final class PickerState {
     }
     /// The project on show runs on an endpoint outside this Mac that the person hasn't agreed to, as far as the app itself knows: its
     /// address was written into the settings, or an earlier version kept the yes there. Nothing is asked of it before they do.
-    private func askAboutEndpoint() {
-        guard let endpoint, endpoint.address != nil, !endpoint.allowed, engine.kind == .endpoint else { return }
+    private func askAboutEndpoint() { askAboutEndpoint(of: engine) }
+    func askAboutEndpoint(of target: any Engine) {
+        guard let endpoint, endpoint.address != nil, !endpoint.allowed, target.kind == .endpoint else { return }
         // Nobody can say yet, as with a locked Keychain: it is no yes and no question.
         if EndpointYes.waiting {
             guard !yesAwaited else { return }
@@ -2375,6 +2366,7 @@ final class PickerState {
                 yesAwaited = false
                 readEngines()
                 adoptEngine()
+                if firstSteps.open { askAboutEndpoint(of: steps.engine) }
             }
             return
         }
@@ -2391,10 +2383,10 @@ final class PickerState {
     /// Allow…: asks, also after a no.
     func askEndpoint(settings: Bool = false) {
         guard endpointUnsaid, let endpoint, outsideRequest == nil else { return }
-        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host, settings: settings)
+        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host, asker: settings ? .settings : .now)
     }
     /// The question is on screen.
-    var asksOutside: Bool { outsideRequest.map { $0.settings || screen == .projects } ?? false }
+    var asksOutside: Bool { outsideRequest.map { $0.asker != .main || screen == .projects } ?? false }
     /// Escape and Command-period are the question's Cancel, whichever window has the keyboard. What the key repeats while it is held is
     /// for nobody else: Escape would stop a reply behind it.
     func cancelsOutside(_ event: NSEvent) -> Bool {
@@ -2500,44 +2492,48 @@ final class PickerState {
     }
     /// The engine of the shown project alone. The models chosen on each engine stay that engine's, so a project
     /// that goes back finds its model again.
-    func pickEngine(_ kind: EngineKind) {
-        guard selected != nil, kind != projectEngine || engineChoices[path] == nil else { return }
-        let target = path
+    func pickEngine(_ kind: EngineKind) { if selected != nil { pickEngine(kind, for: page) } }
+    func pickEngine(_ kind: EngineKind, for place: ChoicePlace) {
+        let target = place.folder
+        guard kind != place.kind || engineChoices[target] == nil else { return }
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, engine: kind) }
+                choseBeside(place, engine: kind)
                 engineChoices[target] = kind
                 guard path == target else { return }
-                notice = ""
+                say("")
                 adoptEngine()
-            } catch { notice = explain(error, "Could not save this engine.") }
+            } catch { say(explain(error, "Could not save this engine.")) }
         }
     }
     /// Another engine for the shown project together with a model of it, in one step: the page is never left without a model in
     /// between. `id` is nil for an engine that lists none to choose.
-    func take(_ kind: EngineKind, model id: String?) {
-        guard selected != nil else { return }
+    func take(_ kind: EngineKind, model id: String?) { page.take(kind, model: id) }
+    func take(_ kind: EngineKind, model id: String?, for place: ChoicePlace) {
         // Before there is a project the choice is that of new projects too.
-        if starts { setDefaultEngine(kind) }
-        let target = path
+        if place.starts { setDefaultEngine(kind) }
+        let target = place.folder
         enqueue { [self] in
             do {
                 try await save {
                     if let id { try $0.assign(target, model: id, engine: kind) }
                     try $0.assign(target, engine: kind)
                 }
+                choseBeside(place, engine: kind)
                 engineChoices[target] = kind
+                if place.asker == .steps, let id { firstSteps.saved[kind] = id }
                 guard path == target else { return }
-                notice = ""
+                say("")
                 adoptEngine()
                 // What it listed while it was looked at stands until it is asked again.
                 if let known = lists[engine.identity], known.state == .ready { catalog = known.adapted(to: tool) }
-            } catch { notice = explain(error, "Could not save this engine.") }
+            } catch { say(explain(error, "Could not save this engine.")) }
         }
     }
     /// The model a project had last on an engine, whichever it is on now.
-    func last(on kind: EngineKind) -> String? {
-        let id = store.savedModels(kind)?[path] ?? (kind == .omlx ? store.config["MODEL"] : nil)
+    func last(on kind: EngineKind, in folder: String) -> String? {
+        let id = store.savedModels(kind)?[folder] ?? (kind == .omlx ? store.config["MODEL"] : nil)
         return id?.isEmpty == false ? id : nil
     }
     /// The endpoint's address and key as typed in Settings. An empty address forgets the endpoint, but not its key,
@@ -2677,10 +2673,11 @@ final class PickerState {
 
     /// The harness for every project that has none of its own. One that is not installed is not
     /// taken: the window says how it is installed instead.
-    func setDefaultHarness(_ id: String) {
+    func setDefaultHarness(_ id: String) { setDefaultHarness(id, for: page) }
+    func setDefaultHarness(_ id: String, for place: ChoicePlace) {
         guard Harness.valid(id), id != fallbackTool else { return }
-        let choice = harness(id)
-        guard choice.unavailable.isEmpty else { notice = choice.unavailable; return }
+        let choice = place.harness(id)
+        guard choice.unavailable.isEmpty else { say(choice.unavailable); return }
         guard choice.installed else { installRequest = choice; return }
         let previous = fallbackTool
         fallbackTool = id
@@ -2695,8 +2692,8 @@ final class PickerState {
                 if notice.hasSuffix(Self.unfit) { notice = "" }
             } catch {
                 fallbackTool = previous
-                notice = explain(error, "Could not save this harness.")
-                settingsNotice = notice
+                settingsNotice = explain(error, "Could not save this harness.")
+                say(settingsNotice)
             }
         }
     }
@@ -3196,16 +3193,13 @@ final class PickerState {
         installRequest = harness
     }
     /// What a chat needs before a folder is chosen: the engine, a harness, a model.
-    var requirements: [Requirement] {
-        Requirement.list(catalog: catalog, starting: starting, absent: absent, listed: listed, standard: harness(fallbackTool),
-                         overrides: claudeOverrides, startable: engine.has(.start))
-    }
+    var requirements: [Requirement] { page.requirements }
     /// The end of what a notice says when the harness has no such way to start.
     private static let unfit = "from the launcher."
     /// The install sheet is put away. Whoever read it may have installed the harness meanwhile.
     func dismissInstall() {
         installRequest = nil
-        Task { await survey() }
+        Task { [installAsker] in if installAsker == .steps { await lookAgain() } else { await survey() } }
     }
     /// Keeps the line in the sheet as this project's options for its harness. A line that cannot be
     /// read is not kept: the sheet says what is wrong with it and stays.
@@ -3826,6 +3820,8 @@ final class PickerState {
     }
     /// Start under a chat: the engine the chat runs on.
     func startServer(of chat: OpenChat) { startServer(chat.engine ?? engine, asked: true) }
+    /// Start in the First Steps, of the engine that they are on.
+    func startServer(of place: ChoicePlace) { startServer(place.engine, asked: true) }
     /// Start in the model's panel, of an engine that the chat could go on on.
     func start(_ target: any Engine) { startServer(target, asked: true) }
     /// Engines other than the window's that are being started, from a notice or under a chat that runs on one.
@@ -3833,7 +3829,7 @@ final class PickerState {
     /// `asked`: from the window, which then says when it did not work, also of another engine than its own.
     private func startServer(_ target: any Engine, asked: Bool = false) {
         guard target.has(.start) else { return }
-        let own = target.identity == engine.identity, id = target.identity
+        let own = target.identity == engine.identity, id = target.identity, asker = Asker.now
         if own {
             guard !starting else { return }
             starting = true
@@ -3868,21 +3864,21 @@ final class PickerState {
                     // A panel that shows its models would say Stopped until it asks again, which is half a minute.
                     if state != .offline, self.lists[id] != nil { await self.list(target, for: self.tool) }
                     self.startingElsewhere.remove(id)
-                    if asked, failed, state == .offline { self.notice = "Start \(name) in Applications, then retry." }
+                    if asked, failed, state == .offline { self.say("Start \(name) in Applications, then retry.", to: asker) }
                     return
                 }
                 self.starting = false
                 await self.refresh()
                 if failed && self.catalog.state == .offline {
                     self.pendingPath = nil
-                    self.notice = "Start \(name) in Applications, then retry."
+                    self.say("Start \(name) in Applications, then retry.", to: asker)
                 }
             }
         }
         do { try process.run() }
         catch {
             if own { starting = false; pendingPath = nil } else { startingElsewhere.remove(id) }
-            if own || asked { notice = "Open \(name) in Applications." }
+            if own || asked { say("Open \(name) in Applications.") }
         }
     }
 
@@ -3916,7 +3912,7 @@ final class PickerState {
         let store = store
         try await Task.detached(priority: .userInitiated) { try change(store) }.value
     }
-    private func explain(_ error: Error, _ fallback: String) -> String {
+    func explain(_ error: Error, _ fallback: String) -> String {
         error as? LauncherError == .locked ? LauncherError.locked.rawValue : fallback
     }
     /// Returns once everything asked for so far has finished: saves and launches, then what was
@@ -3964,7 +3960,7 @@ final class PickerState {
     /// no Load or Unload buttons at all: the model it serves is the one it has loaded.
     var loadable: Bool { engine.capabilities.contains(.loadUnload) }
     /// The same for one model: a model that is served as long as its server runs has neither button.
-    func loadable(_ model: Model) -> Bool { loadable && !model.served }
+    func loadable(_ model: Model, on target: (any Engine)? = nil) -> Bool { (target ?? engine).has(.loadUnload) && !model.served }
     func canChange(_ model: Model) -> Bool { canChange(model, on: engine, in: catalog) }
     func canChange(_ model: Model, on target: any Engine, in list: Catalog) -> Bool {
         target.has(.loadUnload) && !model.served && list.state == .ready && change(of: model.id, on: target) == nil && !model.loading
@@ -3980,7 +3976,7 @@ final class PickerState {
     /// Why an unload that was asked for is not sent after all. The model stays loaded and can be asked again.
     private func hold(_ id: String, _ reason: String) {
         transitions[id] = nil
-        notice = "\(id) is still loaded: " + reason
+        say("\(id) is still loaded: " + reason)
     }
     private var loadFirst: String { Self.loadFirst(engine) }
     private static func loadFirst(_ target: any Engine) -> String { "\(target.name) began to load a model. Unload when that has finished." }
@@ -4042,7 +4038,7 @@ final class PickerState {
     /// Loads a model that is on disk and unloads one that is in memory.
     func toggleLoaded(_ id: String) {
         guard let model = catalog.models.first(where: { $0.id == id }), canChange(model) else { return }
-        notice = ""
+        say("")
         guard model.loaded else { start(.load, id); return }
         // Unloading stops whatever oMLX is answering, so find out first whether anything is.
         transitions[id] = .checking
@@ -4057,7 +4053,7 @@ final class PickerState {
             else if active == 0 { await carryOut(.unload, id, on: engine) }
             // One question at a time. A second unload that needs one is dropped, not left hanging.
             else if unloadRequest != nil { transitions[id] = nil }
-            else if touched == asked {
+            else if stands(asked) {
                 let loaded = catalog.models.filter(\.loaded).count + catalog.unlisted
                 unloadAsked = engine.identity
                 unloadRequest = UnloadRequest(id: id, active: active, shared: loaded > 1, engine: engine.name,
@@ -4069,6 +4065,9 @@ final class PickerState {
             }
         }
     }
+    /// Whether a question that took a moment still belongs over what it was asked from: over the main window's screen and project as they
+    /// were, or over the First Steps while they are open.
+    private func stands(_ asked: Int) -> Bool { Asker.now == .steps ? firstSteps.open : touched == asked }
     /// The answer names its request, because the question may have been taken down a moment before it arrives.
     func confirmUnload(_ answered: UnloadRequest? = nil) {
         guard let request = answered ?? unloadRequest else { return }
@@ -4113,7 +4112,7 @@ final class PickerState {
         changesElsewhere[Self.place(id, engine)] = nil
         switch outcome {
         case .done: catalog.mark(id, loaded: change == .load)
-        case .failed(let message): notice = Self.named(message, id)
+        case .failed(let message): say(Self.named(message, id))
         case .pending: break
         }
         await renew()
@@ -4137,7 +4136,7 @@ final class PickerState {
         guard target.identity != engine.identity else { return toggleLoaded(id) }
         let list = catalog(of: target, for: tool), place = Self.place(id, target)
         guard let model = list.models.first(where: { $0.id == id }), canChange(model, on: target, in: list) else { return }
-        notice = ""
+        say("")
         guard model.loaded else { return startElsewhere(.load, id, on: target, for: tool) }
         changesElsewhere[place] = .checking
         let activity = services.activity, asked = touched
@@ -4147,19 +4146,19 @@ final class PickerState {
             if loadingAny(on: target, now) { holdElsewhere(id, target) }
             else if active == 0 { await carryOutElsewhere(.unload, id, on: target, for: tool) }
             else if unloadRequest != nil { changesElsewhere[place] = nil }
-            else if touched == asked {
+            else if stands(asked) {
                 unloadElsewhere = (target, tool)
                 unloadRequest = UnloadRequest(id: id, active: active, shared: now.models.filter(\.loaded).count + now.unlisted > 1, engine: target.name,
                                               tells: target.has(.busy), chats: using, elsewhere: target.identity)
             } else {
                 changesElsewhere[place] = nil
-                notice = "\(id) is still loaded: \(target.name) may be answering a request. Choose Unload again to decide."
+                say("\(id) is still loaded: \(target.name) may be answering a request. Choose Unload again to decide.")
             }
         }
     }
     private func holdElsewhere(_ id: String, _ target: any Engine) {
         changesElsewhere[Self.place(id, target)] = nil
-        notice = "\(id) is still loaded: " + Self.loadFirst(target)
+        say("\(id) is still loaded: " + Self.loadFirst(target))
     }
     private func startElsewhere(_ change: Catalog.Change, _ id: String, on target: any Engine, for tool: String) {
         // Set now, so that a second click before the task runs finds the model taken.
@@ -4170,7 +4169,7 @@ final class PickerState {
         changesElsewhere[Self.place(id, target)] = change == .load ? .loading : .unloading
         if change == .load { startsElsewhere[Self.place(id, target)] = Date() }
         let outcome = await (change == .load ? services.load : services.unload)(target, id)
-        if case .failed(let message) = outcome { notice = Self.named(message, id) }
+        if case .failed(let message) = outcome { say(Self.named(message, id)) }
         await overElsewhere(change, id, outcome, on: target, for: tool)
     }
     /// The end of a change on an engine that isn't the window's, or wasn't when it began.
@@ -4689,10 +4688,17 @@ final class PickerState {
     }
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
-        // Nothing acts behind the First Steps.
-        if firstStep != nil, !PickerState.besideFirstSteps.contains(command) { return false }
-        // A question about ending a chat is answered before anything else is started.
-        return closeRequest == nil && moveRequest == nil && blockRequest == nil && leavingAlone == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
+        // A question about ending a chat is answered before anything else is started. What the First Steps ask is over their own window.
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && leavingAlone == nil && !asked(outsideRequest?.asker) && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
+    }
+    /// Whether a question is this window's, or that of another which holds it back: any but the First Steps'.
+    private func asked(_ asker: Asker?) -> Bool { asker.map { $0 != .steps } ?? false }
+    /// Takes down what a window asked, as it goes.
+    func dropQuestions(of asker: Asker) {
+        if unloadRequest?.asker == asker { cancelUnload() }
+        if outsideRequest?.asker == asker { outsideRequest = nil }
+        if installAsker == asker { installRequest = nil }
+        if firstModels.asker == asker { firstModels.asked = nil }
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -4866,18 +4872,13 @@ final class PickerState {
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
-        // The First Steps have their own: Return is the blue button's. Escape closes nothing there, nor does it beep.
-        if firstStep != nil, screen == .projects {
-            if openPanels != nil, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty { return runsKey(event.keyCode) }
-            return event.keyCode == 53 && focus != .composing
-        }
         // A panel is open over its field, which may still have the keyboard.
         if openPanels != nil, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
            runsKey(event.keyCode) { return true }
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil, outsideRequest == nil, olderRequest == nil, gatewayRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, !asked(unloadRequest?.asker), closeRequest == nil, moveRequest == nil, blockRequest == nil, !asked(outsideRequest?.asker), olderRequest == nil, gatewayRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

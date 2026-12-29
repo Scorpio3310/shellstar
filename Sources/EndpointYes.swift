@@ -130,8 +130,8 @@ struct OutsideRequest: Equatable {
     }
     let what: What
     let host: String
-    /// Asked in the Settings window, and answered there.
-    var settings = false
+    /// The window it was asked in, where it is answered.
+    var asker = Asker.now
 
     var title: String {
         switch what {
@@ -160,11 +160,14 @@ struct OutsideRequest: Equatable {
 /// for Escape and Command-period, so the app takes those itself (`PickerState.cancelsOutside`).
 struct OutsideConfirmation: ViewModifier {
     let state: PickerState
-    var settings = false
+    /// The window it hangs on.
+    let asker: Asker
+    init(state: PickerState, settings: Bool = false) { self.init(state: state, asker: settings ? .settings : .main) }
+    init(state: PickerState, asker: Asker) { (self.state, self.asker) = (state, asker) }
 
     func body(content: Content) -> some View {
         content.alert(state.outsideRequest?.title ?? "Send this to another computer?", isPresented: Binding(
-            get: { state.outsideRequest?.settings == settings && state.asksOutside },
+            get: { state.outsideRequest?.asker == asker && state.asksOutside },
             set: { if !$0 { state.outsideRequest = nil } }), presenting: state.outsideRequest) { request in
             Button(request.button) { state.confirmOutside(request) }
             Button("Cancel", role: .cancel) { state.outsideRequest = nil }.keyboardShortcut(.defaultAction)

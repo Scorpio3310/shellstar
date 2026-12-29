@@ -160,7 +160,7 @@ extension Tests {
         check(state.screen == .models && !state.asksOutside && !state.cancelsOutside(key(53, "\u{1B}")) && state.outsideRequest != nil, "While a sheet is in front the question waits behind it, and Escape is the sheet's")
         state.outsideRequest = nil
         state.askEndpoint(settings: true)
-        check(state.outsideRequest?.settings == true && state.asksOutside && state.cancelsOutside(key(53, "\u{1B}")) && state.outsideRequest == nil, "Asked in Settings, it is answered there, whatever the main window shows")
+        check(state.outsideRequest?.asker == .settings && state.asksOutside && state.cancelsOutside(key(53, "\u{1B}")) && state.outsideRequest == nil, "Asked in Settings, it is answered there, whatever the main window shows")
         state.show(.projects)
         check(EndpointControl.unsaid == "Not allowed yet. Nothing is sent there." && state.endpointUnsaid, "Settings says how it stands")
         // From Settings, as at first.

@@ -136,7 +136,7 @@ enum SettingsCatalog {
     private static let before: [SettingText] = [
         SettingText(id: "first-steps", pane: .general, section: "General", title: "First Steps",
                     detail: "The model, the harness and how it looks, one step at a time.",
-                    help: "Opens the steps of a first start again in the main window, with what is set now shown as chosen. Nothing is changed that you don't change there, and chats that run go on.",
+                    help: "Opens the steps of a first start again, in a window of their own, with what is set now shown as chosen. Nothing is changed that you don't change there, and chats that run go on.",
                     keywords: ["onboarding", "welcome", "tutorial", "introduction", "tour", "first start", "set up"]),
         SettingText(id: "interface", pane: .general, section: "Startup", title: "Start With",
                     detail: "What opens when \(appName) starts. Both share your projects.",

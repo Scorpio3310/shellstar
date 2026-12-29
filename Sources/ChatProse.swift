@@ -52,9 +52,10 @@ enum ChatProse {
         /// Words that stand back, such as thinking, are in one quiet ink.
         var secondary = false
         var reading = ChatReading.plain
+        var own = ChatInks.standard
         /// Its look at this size.
         var look: ChatLook {
-            var look = reading.look
+            var look = reading.look(own)
             if secondary { (look.line, look.sign) = (look.line.quiet, nil) }
             look.line = look.line.at(size)
             return look

@@ -17,6 +17,8 @@ extension Tests {
         readingHeights()
         readingGrounds()
         try readingCopies()
+        readingOwn()
+        try await readingOwnKept(root)
         try await readingSetting(root)
         try await readingPlace(root)
     }

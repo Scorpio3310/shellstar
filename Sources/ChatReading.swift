@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Synchronization
 
 // The styles of the model's words, chosen in Settings › Chats › Reading, and all that they are made of: the room and the
 // indents, which are the same in all, and the inks and letters, which are not. ChatProse.swift sets the words by them.
@@ -14,13 +15,18 @@ enum ChatReading: String, CaseIterable, Sendable {
     case marker
     /// No colour: weight, a rule under headings, and a frame around code. Running text steps back a little.
     case ink
+    /// As Colour, in the person's own colours.
+    case own
 
+    /// Its letters and inks, with these for Your Own.
+    func look(_ own: ChatInks) -> ChatLook { self == .own ? .own(own) : look }
     var look: ChatLook {
         switch self {
         case .plain: .plain
         case .colour: .colour
         case .marker: .marker
         case .ink: .ink
+        case .own: .own(.standard)
         }
     }
 }
@@ -184,6 +190,22 @@ struct ChatLook: Sendable {
                                  line: Line(strong: .semibold, title: full, code: Code(size: 0.92, weight: .medium, ink: green)),
                                  // Code in a cell is as in the text around the table.
                                  cells: Cells(line: Line(code: Code(size: 0.92, weight: .medium, ink: green))))
+
+    /// Colour in the person's own colours. Always the same for the same ones: text that has them stays as it is laid out.
+    static func own(_ inks: ChatInks) -> ChatLook {
+        made.withLock { made in
+            if let known = made[inks] { return known }
+            // The picker goes through many.
+            if made.count >= 16 { made = [:] }
+            let ink = inks.shade(.link), link = Link(ink: ink, line: soft(ink)), code = inks.shade(.code)
+            var look = colour
+            (look.heading, look.mark, look.line.code.ink, look.line.link) = (inks.shade(.heading), inks.shade(.mark), code, link)
+            (look.cells.line.code.ink, look.cells.line.link) = (code, link)
+            made[inks] = look
+            return look
+        }
+    }
+    private static let made = Mutex<[ChatInks: ChatLook]>([:])
 
     /// The ground behind bold words, on which they have 11:1 in dark and 15:1 in light, and the violet of the bar and of a link's line.
     private static let lilac = ChatColumn.shade(NSColor(srgbRed: 0xEA / 255, green: 0xE3 / 255, blue: 0xFC / 255, alpha: 1), NSColor(srgbRed: 0x3D / 255, green: 0x34 / 255, blue: 0x5C / 255, alpha: 1))

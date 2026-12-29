@@ -7,6 +7,8 @@ enum ReadingSettings {
     static let section = "Reading"
     /// What the choice is kept as, in a file of its own.
     static let file = "reading"
+    /// And the colours of Your Own (`ChatInks.text`).
+    static let inks = "reading-colours"
 
     static let row = SettingText(id: file, pane: .chats, section: section, title: section,
                                  detail: "How the model's words look in the Chat view.",
@@ -32,6 +34,7 @@ extension ChatReading {
         case .colour: "Colour"
         case .marker: "Marker"
         case .ink: "Ink"
+        case .own: "Your Own"
         }
     }
     /// What it is, in a line.
@@ -41,6 +44,7 @@ extension ChatReading {
         case .colour: "Headings and code in colour, as in a terminal."
         case .marker: "One ink. Colour lies behind the words, as from a highlighter."
         case .ink: "No colour. Weight, lines and frames say it."
+        case .own: "Your colours for headings, code, marks and links."
         }
     }
 }
@@ -60,7 +64,7 @@ struct ReadingSettingLine: View {
             .help(text.help)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 14) {
                 ForEach(ChatReading.allCases, id: \.self) { reading in
-                    ReadingCard(reading: reading, chosen: state.reading == reading, keyed: keyed && state.reading == reading) { state.setReading(reading) }
+                    ReadingCard(reading: reading, own: state.readingInks, chosen: state.reading == reading, keyed: keyed && state.reading == reading) { state.setReading(reading) }
                 }
             }
             .focusable(interactions: .edit)
@@ -93,6 +97,7 @@ struct ReadingSettingLine: View {
 /// A style as a chat has it, small, with its name and what it is.
 struct ReadingCard: View {
     let reading: ChatReading
+    var own = ChatInks.standard
     let chosen: Bool
     /// The arrow keys go to the row, and this one is chosen.
     var keyed = false
@@ -106,7 +111,7 @@ struct ReadingCard: View {
         Button(action: choose) {
             VStack(alignment: .leading, spacing: 8) {
                 ChatMarkdownView(text: ReadingSettings.sample)
-                    .environment(\.chatType, ChatType(words: Self.words, reading: reading))
+                    .environment(\.chatType, ChatType(words: Self.words, reading: reading, own: own))
                     .environment(\.chatPictured, true)
                     .padding(.horizontal, 14).padding(.vertical, 12)
                     .frame(minWidth: 0, maxWidth: .infinity, minHeight: Self.tall, maxHeight: Self.tall, alignment: .topLeading)

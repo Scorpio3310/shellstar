@@ -246,9 +246,10 @@ struct ChatTableText: NSViewRepresentable {
         /// The project's folder, for code that names its files.
         var folder: String?
         var reading = ChatReading.plain
+        var own = ChatInks.standard
         /// The inks of its cells, and what is set apart in them. Words that stand back have one.
         var look: ChatLook.Cells {
-            let cells = reading.look.cells
+            let cells = reading.look(own).cells
             return secondary ? cells.quiet : cells
         }
     }
@@ -406,7 +407,7 @@ final class ChatTableTextView: ChatProseTextView {
         table = new
         measured = nil
         let figures = (0 ..< count).map { ChatTableView.figures(new.rows, $0) }, aligned = (0 ..< count).map { ChatTable.side(new, $0, figures: figures[$0]) }
-        let anew = old == nil || count != sides.count || old?.size != new.size || old?.reading != new.reading
+        let anew = old == nil || count != sides.count || old?.size != new.size || old?.reading != new.reading || old?.own != new.own
         if anew || old?.secondary != new.secondary { show(new.look.line, size: new.size) }
         if anew {
             grid = NSTextTable()

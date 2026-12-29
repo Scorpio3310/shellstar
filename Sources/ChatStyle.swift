@@ -88,6 +88,9 @@ struct ChatType: Equatable, Sendable {
     var words: CGFloat = 14
     /// The style of the model's words.
     var reading = ChatReading.plain
+    /// The colours of Your Own. Asked for only where that is the style.
+    var own = ChatInks.standard
+    var look: ChatLook { reading.look(own) }
     /// A step, a card's text, a message that waits.
     var step: CGFloat { max(10, words - 2) }
     var code: CGFloat { max(10, words - 2) }
@@ -100,8 +103,8 @@ struct ChatType: Equatable, Sendable {
 
     /// The sizes that go with a terminal's text of `points`: the standard ones with the terminal's standard size, and a
     /// point more or less for each of the terminal's.
-    static func beside(terminal points: Int, reading: ChatReading = .plain) -> ChatType {
-        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard), reading: reading)
+    static func beside(terminal points: Int, reading: ChatReading = .plain, own: ChatInks = .standard) -> ChatType {
+        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard), reading: reading, own: reading == .own ? own : .standard)
     }
 }
 

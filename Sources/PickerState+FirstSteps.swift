@@ -11,6 +11,9 @@ extension PickerState {
     /// The step on the card in the sidebar, which goes on with them, or while they are open brings them forward. Nil in a repeat, and once
     /// they are through or put away.
     var firstStepsCard: FirstStep? { firstSteps.again ? nil : firstSteps.at.map { firstStepsFlow.contains($0) ? $0 : after($0) } }
+    /// They choose the first harness and model of the chats without a project, for somebody new. In a repeat they choose nothing by
+    /// themselves, and the page of those chats does, as ever.
+    var firstStepsChoose: Bool { firstSteps.open && !firstSteps.again }
     /// Whether they can be opened now. A sheet or a question in the main window is answered first: the last step leads there.
     var opensFirstSteps: Bool { enabled(.openFolder) }
 
@@ -77,9 +80,6 @@ extension PickerState {
     func resumeFirstSteps() {
         if firstSteps.open { return firstSteps.show() }
         guard opensFirstSteps, let step = firstStepsCard else { return }
-        // What new projects have was perhaps set in Settings since. Only what is changed here from now on is theirs.
-        let place = steps
-        firstSteps.basis = FirstStepsDesk.Basis(engine: place.kind, harness: place.tool)
         firstSteps.at = step
         openSteps()
         Task { await lookAgain() }
@@ -90,8 +90,6 @@ extension PickerState {
         guard opensFirstSteps else { return }
         if firstSteps.at != nil { save(firstSteps: FirstStepsRecord(at: nil, model: firstSteps.model)) }
         firstSteps.clear()
-        let place = steps
-        firstSteps.basis = FirstStepsDesk.Basis(engine: place.kind, harness: place.tool)
         (firstSteps.at, firstSteps.again) = (.model, true)
         openSteps()
         Task { await lookAgain() }
@@ -183,7 +181,13 @@ extension PickerState {
     func folderCameFromFirstSteps() { if firstSteps.open, firstSteps.ending { endFirstSteps() } }
     /// Folders that are dropped on their window open in the main one, which comes forward. For the steps it is as Later.
     func dropOnFirstSteps(_ urls: [URL]) -> Bool {
-        guard open(urls) else { return false }
+        let said = notice
+        notice = ""
+        guard open(urls) else {
+            // Why it can't be is said where it was dropped.
+            (firstSteps.notice, notice) = (notice, said)
+            return false
+        }
         leaveFirstSteps()
         firstSteps.leads()
         return true
@@ -295,25 +299,16 @@ extension PickerState {
             if engineChoices[place.folder] != nil { pickEngine(kind, for: place) }
             setDefaultEngine(kind)
             // The main window asks only where it goes over to that engine as well.
-            if kind == .endpoint { enqueue { [self] in askAboutEndpoint(of: steps.engine) } }
+            if kind == .endpoint { enqueue { [self] in if firstSteps.open { askAboutEndpoint(of: steps.engine) } } }
         }
     }
 
-    /// Chosen for the chats without a project on their page in the main window, while the steps are open: it is those chats' alone, and none
-    /// that the steps keep for new projects.
-    func choseBeside(_ place: ChoicePlace, harness: String? = nil, engine: EngineKind? = nil) {
-        guard firstSteps.open, place.asker != .steps, LooseChats.is(place.folder) else { return }
-        if let harness { firstSteps.basis?.harness = harness }
-        if let engine { firstSteps.basis?.engine = engine }
-    }
-    /// What was chosen on the first step is that of new projects too, and the model is the first folder's. After a repeat only what the
-    /// person changed there.
+    /// What was chosen on the first step is that of new projects too, and the model is the first folder's.
     func keepFirstSteps() {
-        let place = steps, kind = place.kind, tool = place.tool, basis = firstSteps.basis
+        let place = steps
         place.asks {
-            // One that is changed back is a change too.
-            if basis?.engine != kind { setDefaultEngine(kind); firstSteps.basis?.engine = kind }
-            if basis?.harness != tool, firstStepsFound?.contains(where: { $0.id == tool && $0.usable }) == true { setDefaultHarness(tool, for: place); firstSteps.basis?.harness = tool }
+            if let kind = firstSteps.chose.engine { setDefaultEngine(kind); firstSteps.chose.engine = nil }
+            if let tool = firstSteps.chose.harness, firstStepsFound?.contains(where: { $0.id == tool && $0.usable }) == true { setDefaultHarness(tool, for: place); firstSteps.chose.harness = nil }
         }
         guard !firstSteps.again, place.catalog.state == .ready, let chosen = place.chosen, !chosen.blocked else { return }
         firstSteps.model = FirstStepsRecord.Model(engine: place.engine.kind, id: chosen.id)
@@ -325,7 +320,11 @@ extension PickerState {
         save(firstSteps: FirstStepsRecord(at: firstSteps.again ? nil : firstSteps.at))
         guard !projects.contains(where: { $0.path != folder && !LooseChats.is($0.path) }), saved[folder] == nil, engine.kind == first.engine else { return }
         saved[folder] = first.id
-        enqueue { [self] in try? await save { try $0.assign(folder, model: first.id, engine: first.engine) } }
+        enqueue { [self] in
+            try? await save { try $0.assign(folder, model: first.id, engine: first.engine) }
+            // The lists may have been read again meanwhile, from before it was written down.
+            if engine.kind == first.engine, saved[folder] == nil { saved[folder] = first.id }
+        }
     }
 
     /// While the first step is open: a harness that was installed is found, and those that are here say their versions. Only programs of
@@ -366,6 +365,10 @@ extension PickerState {
     }
 
     // MARK: Keys
+
+    /// ⌘J, which the second step teaches, chooses the other of its two there. It is for no chat while the steps have the keyboard.
+    var turnsFirstPlace: Bool { firstStep == .place && ChatSurface.begins(steps.tool) }
+    func turnFirstPlace() { if turnsFirstPlace { setNewChats(newChats.other) } }
 
     /// A key in their window, or in the list of all models over it (`listed`). A panel of theirs has the arrows, Return and Escape. Else
     /// Return is the blue button's, and Escape closes nothing, nor does it beep.

@@ -53,6 +53,12 @@ import Foundation
 }
 
 extension PickerState {
+    /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`. A project's page says it under its field, beside what else its
+    /// next chat waits for. And it is the window's engine: over a chat that runs on another one it would warn of something that isn't its.
+    var engineCapsule: Bool {
+        if let chat = terminals.shown { if otherEngine(of: chat) != nil { return false } } else if selected != nil { return false }
+        return EngineCapsule.shown(ChatHeader.Facts(self), starting: starting)
+    }
     /// What a look at the branch and the changes follows: which chat is shown, its replies, the window in use, a commit, a
     /// folder that has gone or is back, and Look Again. `active`: the window is in use.
     func placeKey(_ active: Bool) -> String {

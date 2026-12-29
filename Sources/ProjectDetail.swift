@@ -28,11 +28,13 @@ struct Feedback: View {
 struct ClaudeOverrideActions: View {
     let state: PickerState
     let item: ClaudeOverride
+    /// The window it is in, where it is said when the file has gone.
+    var asker = Asker.main
     var body: some View {
         HStack(spacing: 8) {
-            Button("Show in Finder") { state.revealClaudeSettings(item) }
+            Button("Show in Finder") { Asker.$now.withValue(asker) { state.revealClaudeSettings(item) } }
                 .help("Shows \(shortened(item.file)) in Finder")
-            Button("Open") { state.openClaudeSettings(item) }
+            Button("Open") { Asker.$now.withValue(asker) { state.openClaudeSettings(item) } }
                 .help("Opens \(shortened(item.file)) in the app that opens JSON files")
         }
         .fixedSize()

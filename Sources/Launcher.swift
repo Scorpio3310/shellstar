@@ -310,6 +310,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var stepsCloser: FirstStepsCloser?
     /// The keyboard was last in the steps' window, not in the main one.
     private var stepsAhead = false
+    /// The main window is on its way out of the Dock, and the steps are to stand over it once it is there.
+    private var (leavesDock, stepsFollow) = (false, false)
     /// The Software Update window, once there was something to show in it.
     private(set) var updateWindow: NSWindow?
     /// The Harness Benchmark window, once it has been asked for. A run goes on while it is closed.
@@ -373,6 +375,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Puts a window up among the app's own without bringing the app forward or taking the keyboard: what the daily
     /// update check shows when it may not notify. The checks replace it, because they must never show one.
     var raise: (_ window: NSWindow) -> Void = { $0.orderFront(nil) }
+    /// Whether a window is in the Dock. The checks say it of theirs, which are never on screen.
+    var inDock: (_ window: NSWindow) -> Bool = { $0.isMiniaturized }
     /// Lets another copy come forward in this one's place. The checks replace it: there the other copy is the checks themselves.
     var yield: (_ other: NSRunningApplication) -> Void = { other in
         NSApp.yieldActivation(to: other)
@@ -406,6 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.firstSteps.show = { [weak self] in self?.showSteps() }
         state.firstSteps.close = { [weak self] in self?.closeSteps() }
         state.firstSteps.leads = { [weak self] in self?.summon(nil) }
+        state.firstSteps.keyed = { [weak self] in self?.stepsKeyed == true }
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         // From the start, also when nobody has looked at the benchmark's window yet.
@@ -506,7 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let ahead = stepsAhead
             showWindow()
             // The main window would hide them: back from the Terminal app, with a harness that they asked for, one goes on with them.
-            if ahead, let steps { front(steps, false) }
+            if ahead, steps != nil { frontSteps() }
         }
         return true
     }
@@ -586,7 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // The agent's keys that come back from a page are nobody's here: `SyntheticInput` stops them.
             if SyntheticInput.made(event) { return event }
-            if let self, self.state.cancelsOutside(event) { return nil }
+            if let self, self.asksHere(event.window), self.state.cancelsOutside(event) { return nil }
             guard let self, let main = self.window, let source = event.window else { return event }
             let steps = self.steps, over = steps?.attachedSheet
             // What is typed right after a click on a line in Review is for the field that comes there.
@@ -670,6 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // The app was on its way out and stays. The chats it ended are offered again.
         state.thaw()
         state.attended = true
+        if inDock(window) { leavesDock = true }
         front(window, forward)
         renew()
     }
@@ -717,24 +723,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The window of the First Steps, over the main one, or forward again. Where a main window has the whole screen they come over it.
     private func showSteps() {
         guard let main = window else { return }
-        if let steps { return front(steps, false) }
+        if steps != nil { return frontSteps() }
         let closer = FirstStepsCloser(front: { [weak self] in self?.stepsAhead = true }, gone: { [weak self] in
             // Closed by hand it is Later. The window is let go of first, as the steps would close it once more.
             self?.steps = nil
             self?.stepsAhead = false
             self?.state.leaveFirstSteps()
         })
-        let screen = (main.screen ?? NSScreen.main)?.visibleFrame ?? main.frame
-        let steps = FirstStepsWindow.make(state: state, frame: LauncherLayout.steps(over: main.frame, within: screen), delegate: closer)
+        let steps = FirstStepsWindow.make(state: state, frame: stepsFrame(over: main), delegate: closer)
         (self.steps, stepsCloser, stepsAhead) = (steps, closer, true)
-        front(steps, false)
+        frontSteps()
         // As in the main window nothing has the keyboard at first: Return is the blue button's.
         steps.makeFirstResponder(nil)
+    }
+    private func stepsFrame(over main: NSWindow) -> CGRect {
+        LauncherLayout.steps(over: main.frame, within: (main.screen ?? NSScreen.main)?.visibleFrame ?? main.frame)
+    }
+    /// In front and with the keyboard, also where the main window is still coming out of the Dock, which takes both as it arrives.
+    private func frontSteps() {
+        guard let steps else { return }
+        stepsFollow = leavesDock
+        front(steps, false)
+    }
+    /// The main window is out of the Dock.
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard notification.object as? NSWindow === window else { return }
+        let follow = stepsFollow
+        (leavesDock, stepsFollow) = (false, false)
+        // After the turn in which it arrives, whatever AppKit still does with the keyboard in it.
+        if follow { DispatchQueue.main.async { [weak self] in self?.frontSteps() } }
+    }
+    /// The main window has gone into full screen, a space of its own, or has come back from it. The steps come along and stand over it, in
+    /// its middle again, and the keyboard stays with whom it was.
+    private func stepsComeAlong() {
+        guard let main = window, let steps else { return }
+        let ahead = stepsAhead
+        steps.setFrame(stepsFrame(over: main), display: true)
+        front(steps, false)
+        if !ahead { main.makeKey() }
+        stepsAhead = ahead
     }
     private func closeSteps() {
         guard let steps else { return }
         self.steps = nil
-        steps.close()
+        FirstStepsWindow.close(steps)
     }
     /// The Software Update window, made the first time there is something to show. `quietly` puts it up without
     /// bringing the app forward, for a daily check that found a new version.
@@ -908,12 +940,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let key, let settings else { return false }
         return key === settings && key.attachedSheet == nil
     }
-    /// A sheet or a question over the First Steps has the keyboard. It is answered first: nothing acts in the main window behind it.
-    private var stepsAsk: Bool { steps.map { steps in keyWindow()?.sheetParent === steps } ?? false }
+    /// The windows from the one with the keyboard down to the First Steps, on which it hangs: a panel of theirs, their list of all models, or
+    /// a question, also one over that list. Empty while the keyboard is in their own window or in another.
+    private var overSteps: [NSWindow] { downToSteps(from: keyWindow()).dropLast() }
+    private func downToSteps(from window: NSWindow?) -> [NSWindow] {
+        guard let steps, let window else { return [] }
+        let down = Array(sequence(first: window) { $0 === steps ? nil : $0.sheetParent ?? $0.parent })
+        return down.last === steps ? down : []
+    }
+    /// Whether Escape in a window is for the question about another computer: over the First Steps it is theirs alone, and over the main
+    /// window not theirs.
+    func asksHere(_ window: NSWindow?) -> Bool {
+        guard let asker = state.outsideRequest?.asker, asker != .settings else { return true }
+        return (asker == .steps) != downToSteps(from: window).isEmpty
+    }
+    /// A sheet or a question among them is answered first: nothing acts in the main window behind it.
+    private var stepsAsk: Bool { overSteps.contains { $0.sheetParent != nil } }
+    private var stepsKeyed: Bool { !downToSteps(from: keyWindow()).isEmpty }
+    /// The commands that work while the steps have the keyboard: each opens or shows something, or is for the whole app. What changes, moves,
+    /// stops or answers the chat behind them is off. Those of `leading` show it in the main window, which comes forward with them.
+    static let besideSteps: Set<Command> = leading.union([.openFolder, .goTo, .settings, .reload, .close, .biggerText, .smallerText, .defaultText])
+    private static let leading: Set<Command> = [.newChat, .looseChat, .nextChat, .previousChat, .nextNeeding]
     /// The window with the keyboard. The checks name one, because their windows are never on screen.
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     @objc func run(_ sender: NSMenuItem) {
         guard let command = Command(rawValue: sender.tag), !stepsAsk else { return }
+        // ⌘W in a panel of the First Steps closes the panel, as Escape does.
+        if command == .close, !overSteps.isEmpty { state.firstSteps.panels.open = nil; return }
+        let keyed = stepsKeyed
+        if keyed, command == .chatView { return state.turnFirstPlace() }
+        guard !keyed || Self.besideSteps.contains(command) else { return }
         if command == .close, let other = Self.aside(key: keyWindow(), main: window) { other.performClose(nil); return }
         // ⌘F in Settings goes to its own search field, not to the projects behind it.
         if command == .find, Self.findsSettings(key: keyWindow(), settings: settings) {
@@ -921,15 +977,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         // Its page is there to be written on: the window comes with it when it is closed, or behind another of the app's.
-        if command == .looseChat, state.enabled(command), let window, keyWindow() !== window { showWindow(forward: true) }
+        if command == .looseChat || keyed && Self.leading.contains(command), state.enabled(command), let window, keyWindow() !== window { showWindow(forward: true) }
         if command == .goTo, window?.attachedSheet != nil { return }
+        let asked = state.touched
         state.perform(command)
+        // So does the main window with a folder that was opened over the steps, and not with a panel that was cancelled.
+        if keyed, command == .openFolder, state.touched != asked { showWindow(forward: true) }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(showFirstSteps(_:)) { return state.firstStep != nil || state.opensFirstSteps }
         guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
         if stepsAsk { return false }
-        if command == .close && Self.aside(key: keyWindow(), main: window) != nil
+        if stepsKeyed, command == .chatView {
+            item.title = state.firstPlace == .chat ? "Show in Terminal" : command.title
+            return state.turnsFirstPlace
+        }
+        if stepsKeyed, !Self.besideSteps.contains(command) { return false }
+        if command == .close && (!overSteps.isEmpty || Self.aside(key: keyWindow(), main: window) != nil)
             || command == .find && Self.findsSettings(key: keyWindow(), settings: settings) {
             item.title = command.title
             return true
@@ -1033,8 +1097,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowWillEnterFullScreen(_ notification: Notification) {
         if let window, notification.object as? NSWindow === window { beforeFullScreen = window.frame }
     }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if let window, notification.object as? NSWindow === window { stepsComeAlong() }
+    }
     func windowDidExitFullScreen(_ notification: Notification) {
-        guard let window, notification.object as? NSWindow === window, let before = beforeFullScreen else { return }
+        guard let window, notification.object as? NSWindow === window else { return }
+        defer { stepsComeAlong() }
+        guard let before = beforeFullScreen else { return }
         beforeFullScreen = nil
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? before
         if let back = LauncherLayout.returned(window.frame, from: before, within: visible) { window.setFrame(back, display: true) }

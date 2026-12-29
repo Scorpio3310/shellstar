@@ -351,7 +351,7 @@ private struct FirstModelStep: View {
                     VStack(alignment: .leading, spacing: 4) {
                         FirstLine(item.line, warns: true)
                         FirstLine(item.effect(place.engine.name))
-                        ClaudeOverrideActions(state: state, item: item).controlSize(.small)
+                        ClaudeOverrideActions(state: state, item: item, asker: .steps).controlSize(.small)
                     }
                     .padding(.top, 9).help(ClaudeOverride.why(place.engine.name))
                 }
@@ -724,6 +724,8 @@ struct FirstBeginStep: View {
         if let found = state.firstStepsFound, !found.contains(where: \.usable) { return found.contains(where: \.installed) ? "No harness on this Mac can run on \(engine)." : "There is no harness yet." }
         if !harness.unavailable.isEmpty { return "\(harness.name) can’t run on \(engine)." }
         if catalog.state == .empty { return "There is no model yet." }
+        // None is chosen yet, as in a repeat, which chooses none by itself: the page of the chats takes one that suits as it opens.
+        if place.kept == nil, place.chosen == nil, FirstStepsLists.own(catalog) != nil { return nil }
         return place.chosen.map { $0.blocked || !catalog.fits($0) } ?? true ? "No model suits \(harness.name) yet." : nil
     }
     /// What keeps these chats from starting, although nothing is missing.

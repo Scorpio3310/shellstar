@@ -170,11 +170,7 @@ struct PickerView: View {
                    key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.away != nil) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly ? state.callers : -1) \(paneRoom)")
     }
 
-    /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.
-    /// A project's page says it under its field, beside what else its next chat waits for.
-    private var engineCapsule: Bool {
-        (state.terminals.shown != nil || state.selected == nil) && EngineCapsule.shown(ChatHeader.Facts(state), starting: state.starting)
-    }
+    private var engineCapsule: Bool { state.engineCapsule }
 
     /// One list of the projects with their chats under them. See `SidebarList`.
     private var sidebar: some View { SidebarList(state: state, selection: selection) }

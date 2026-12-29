@@ -15,7 +15,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: projects and their chats in the sidebar, a Claude Code chat at work, with its steps in one line between two texts, the test it runs, the 2 files changed in this chat and the composer, over it Aster, a small violet star at a screen, Chat and Terminal and the button for the side pane at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: Chats, the projects and their chats in the sidebar, a Claude Code chat at work, with its steps in one line between two texts, the test it runs, the 2 files changed in this chat and the composer, over it Aster, a small violet star at a screen, Chat and Terminal and the button for the side pane at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
 </picture></p>
 
 <p align="center">
@@ -61,7 +61,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-sidebar-light.png">
-  <img src="docs/images/why-sidebar-light.png" alt="The sidebar: four projects and their chats, one at work, one going in circles, one finished, and one that asks Run npm test -- auth?" width="400">
+  <img src="docs/images/why-sidebar-light.png" alt="The sidebar: Chats, then four projects and their chats, one at work, one going in circles, one finished, and one that asks Run npm test -- auth?" width="400">
 </picture><br><b>Every chat at a glance</b><br>Your projects and their chats in one list: which one works, which waits for you and what it asks, which goes in circles.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-instructions-dark.png">
@@ -105,7 +105,7 @@ It needs:
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">
-  <img src="docs/images/welcome-light.png" alt="A window without a project: a field that asks what you would like to do, with the harness and the model in it, and Open Folder under it" width="840">
+  <img src="docs/images/welcome-light.png" alt="The first of the First Steps, Your harness and model: at the left the harnesses, with Claude Code chosen over Codex and OpenCode, and the models of oMLX, which is running, with the one in memory chosen and 17 of 48 GB taken, then Later and Continue; at the right an example of a chat that reads a file, with Aster over the composer" width="840">
 </picture></p>
 
 ## Features

@@ -34,6 +34,13 @@ extension PickerState {
             return await take(up: Self.model(of: chat), for: chat, on: target)
         }
     }
+    /// Splash may be at another port by now, where another program took its own or a server of the person's was used meanwhile. A program that
+    /// runs asks at the old one: it starts again, on the same conversation.
+    private func follow(_ chat: OpenChat, to target: SplashEngine) async {
+        guard let had = chat.splashPort, let now = target.port(), had != now, chat.conversation?.running == true else { return }
+        chat.splashPort = nil
+        await chat.restartChat()
+    }
     /// Why Splash can't take up a model now: another chat is at work on another. Nil where it can, and on any other engine.
     func splashHolds(_ id: String, on target: any Engine, but chat: OpenChat? = nil) -> String? {
         guard target.kind == .splash, let other = others(than: id, but: chat).first else { return nil }
@@ -41,7 +48,7 @@ extension PickerState {
     }
     private func take(up id: String, for chat: OpenChat, on target: SplashEngine) async -> String? {
         for _ in 0 ..< 3 {
-            if await target.stands(id) { return nil }
+            if await target.stands(id) { await follow(chat, to: target); return nil }
             // The person had it go before its turn, or its program starts beside another chat's reply.
             if let why = splashHolds(id, on: target, but: chat) { return why }
             chat.loads = true
@@ -49,7 +56,7 @@ extension PickerState {
             terminals.turns.keep(chat.id)
             chat.loads = false
             switch outcome {
-            case .done: return nil
+            case .done: await follow(chat, to: target); return nil
             case .failed(let words): return words + freeing(id, target)
             // Another model was chosen meanwhile. This chat's message is newer.
             case .pending: continue

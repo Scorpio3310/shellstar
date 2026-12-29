@@ -94,9 +94,9 @@ struct SplashEngine: Engine {
             model.traits = learned?.traits ?? ModelTraits()
             if let floor = harness.minimum, let limit, limit < floor { (model.blocked, model.reason) = (now != nil, "Requires " + Catalog.size(floor)) }
             if let server, !server.own, !server.phase.fails {
-                if !here { (model.blocked, model.reason) = (true, "Splash runs another model, which \(appName) didn’t start") }
-                else if server.base == nil { (model.blocked, model.reason) = (true, "This Splash doesn’t listen on this Mac’s own address") }
-                else if server.phase == .ready, said?.keyed == true { (model.blocked, model.reason) = (true, "This Splash wants a key. Give it as a Custom Endpoint in Settings › Engine") }
+                if !here { (model.blocked, model.reason) = (true, "Your own Splash runs another model") }
+                else if server.base == nil { (model.blocked, model.reason) = (true, "It doesn’t listen at 127.0.0.1") }
+                else if server.phase == .ready, said?.keyed == true { (model.blocked, model.reason) = (true, "It wants a key: set it as Custom Endpoint") }
             }
             items.append(model)
         }

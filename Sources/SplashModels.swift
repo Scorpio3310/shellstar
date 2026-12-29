@@ -64,8 +64,8 @@ enum SplashStep: Equatable {
         var words: String {
             switch phase {
             case .failed(let why): why
-            case .stopped: done > 0 ? "Stopped at \(SplashDesk.size(done)) of \(SplashDesk.size(total))" : "Stopped"
-            case .runs: done == 0 ? "Beginning…" : done >= total ? "Checking what has come…" : "\(SplashDesk.size(done)) of \(SplashDesk.size(total))"
+            case .stopped: done > 0 ? "Stopped at " + SplashDesk.share(done, of: total) : "Stopped"
+            case .runs: done == 0 ? "Beginning…" : done >= total ? "Checking what has come…" : SplashDesk.share(done, of: total)
             }
         }
     }
@@ -107,6 +107,12 @@ enum SplashStep: Equatable {
         let gigabytes = Double(bytes) / 1e9
         if gigabytes < 1 { return "\(Int((Double(bytes) / 1e6).rounded())) MB" }
         return (gigabytes >= 100 ? "\(Int(gigabytes.rounded()))" : String(format: "%.1f", gigabytes).replacingOccurrences(of: ".0", with: "")) + " GB"
+    }
+
+    /// "12.4 of 33 GB". The unit is said once when both share it.
+    nonisolated static func share(_ part: Int, of whole: Int) -> String {
+        let text = size(part), all = size(whole)
+        return (text.hasSuffix(" GB") && all.hasSuffix(" GB") ? String(text.dropLast(3)) : text) + " of " + all
     }
 
     // MARK: What there is to get

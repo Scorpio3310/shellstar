@@ -105,6 +105,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var unattended = false
     /// Splash takes up its model for a message that waits for that: it has its turn on the engine meanwhile.
     var loads = false
+    /// Where Splash was as the chat's program started, which knows it by that address.
+    @ObservationIgnored var splashPort: Int?
     /// Notice Stuck Chats. `OpenChats` sets it.
     @ObservationIgnored var noticesStuck = true {
         didSet { if noticesStuck != oldValue { refreshStuck() } }

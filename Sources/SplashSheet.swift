@@ -52,7 +52,7 @@ struct SplashModelsSheet: View {
                         }
                     }
                 }
-                .scrollBounceBehavior(.basedOnSize).frame(maxHeight: 430).fixedSize(horizontal: false, vertical: true)
+                .scrollBounceBehavior(.basedOnSize).frame(maxHeight: 480).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             HStack {

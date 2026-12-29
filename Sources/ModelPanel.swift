@@ -158,7 +158,7 @@ struct ModelChoices: Equatable {
                 part.gets = state.splashDesk.knows
                 part.coming = state.splashDesk.loads.sorted { $0.key < $1.key }.map { .init(model: $0.key, words: $0.value.words, runs: $0.value.runs) }
                 // The button says it, where there is one.
-                if part.gets, rows.isEmpty, catalog.state == .empty { part.word = "No model on this Mac yet" }
+                if part.gets, rows.isEmpty, catalog.state == .empty { (part.word, part.act) = ("No model on this Mac yet", nil) }
             }
             // While something is searched for only what has it is there.
             let found = part.rows.filter(hit)
@@ -380,7 +380,7 @@ struct ModelPanel: View {
         if panels.find.isEmpty {
             ForEach(part.coming, id: \.model) { coming in
                 HStack(spacing: 8) {
-                    if coming.runs { ProgressView().controlSize(.mini) } else { Image(systemName: "pause.circle").font(.system(size: 12)).foregroundStyle(ChatInk.secondary).accessibilityHidden(true) }
+                    Group { if coming.runs { ProgressView().controlSize(.mini) } else { Image(systemName: "pause.circle").font(.system(size: 12)).foregroundStyle(ChatInk.secondary).accessibilityHidden(true) } }.frame(width: 14)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(coming.model).lineLimit(1).truncationMode(.middle)
                         said(coming.words, 11.5).lineLimit(2)

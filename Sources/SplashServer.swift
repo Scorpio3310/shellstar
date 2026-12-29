@@ -248,7 +248,17 @@ struct SplashServer: Equatable, Sendable {
     /// address from one model to the next.
     static func port(_ site: SplashSite) -> Int {
         if let server = current(site), server.base != nil { return server.port }
-        return SplashNote.read(site.folder).map(\.port).flatMap { ports.contains($0) ? $0 : nil } ?? ports.lowerBound
+        return reserved(site) ?? ports.lowerBound
+    }
+    private static let kept = Mutex<[String: Int]>([:])
+    /// The port for the next server of the app's: the last one's, else the first that is free. It stands from then on, as a chat's door may be made
+    /// for it before the server is there. Nil where every one is taken.
+    static func reserved(_ site: SplashSite, again: Bool = false) -> Int? {
+        let key = site.folder.path
+        if !again, let port = kept.withLock({ $0[key] }) { return port }
+        let port = ([SplashNote.read(site.folder)?.port].compactMap { $0 }.filter(ports.contains) + ports).first(where: free)
+        kept.withLock { $0[key] = port }
+        return port
     }
 
     // MARK: Starting and stopping
@@ -270,8 +280,7 @@ struct SplashServer: Equatable, Sendable {
         for old in servers where !(await stop(old, site)) { return .failed("Splash did not stop \(old.model). Try again.") }
         if Task.isCancelled { return .pending }
         servers = []
-        let before = SplashNote.read(site.folder)?.port
-        guard let port = ([before].compactMap { $0 }.filter(ports.contains) + ports).first(where: free) else { return .failed("Every port from \(ports.lowerBound) to \(ports.upperBound) is taken, and Splash needs one.") }
+        guard let port = reserved(site).flatMap({ free($0) ? $0 : reserved(site, again: true) }) else { return .failed("Every port from \(ports.lowerBound) to \(ports.upperBound) is taken, and Splash needs one.") }
         guard let words = site.words(["serve", "--model", model.id] + (model.folder.map { ["--model-dir", $0] + (model.draft.map { ["--draft-model", $0] } ?? []) } ?? []) + ["--port", String(port), "--offline"]) else { return .failed("Splash is not installed.") }
         try? fm.createDirectory(at: site.log.deletingLastPathComponent(), withIntermediateDirectories: true)
         EngineRun.setAside(site.log)

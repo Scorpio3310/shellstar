@@ -13,6 +13,7 @@ extension Tests {
         markdownSpeed()
         readingMeasures()
         readingInks()
+        readingLinks()
         try readingCopies()
         try await readingSetting(root)
         try await readingPlace(root)
@@ -353,6 +354,55 @@ extension Tests {
                 }
             }
         }
+    }
+
+    // MARK: Links
+
+    /// A view's own drawing, dark or light, on nothing.
+    @MainActor private static func drawn(_ view: NSView, _ dark: Bool) -> NSBitmapImageRep? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+        return rep
+    }
+    /// How much of a line across the view from `left` to `right` is drawn, with `y` from its top.
+    @MainActor private static func filled(_ rep: NSBitmapImageRep, _ view: NSView, y: CGFloat, from left: CGFloat, to right: CGFloat) -> [Bool] {
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        return (Int((left * scale).rounded(.up)) ..< Int(right * scale)).map { (rep.colorAt(x: $0, y: Int((y * scale).rounded()))?.alphaComponent ?? 0) > 0.3 }
+    }
+
+    /// A link has a line under it wherever the model's words are drawn, so that it never hangs on its colour alone.
+    @MainActor private static func readingLinks() {
+        for reading in ChatReading.allCases {
+            for secondary in [false, true] {
+                let type = ChatType(reading: reading), words = "Now [cart.main](https://example.com/c) and on\n\n| A |\n|---|\n| [cart.main](https://example.com/c) |"
+                let host = NSHostingView(rootView: AnyView(ChatMarkdownView(text: words, secondary: secondary).environment(\.chatType, type).frame(width: 400)))
+                host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+                let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                defer { window.contentView = nil; window.close() }
+                host.layoutSubtreeIfNeeded()
+                let views = parts(host, ChatProseTextView.self)
+                check(views.count == 2, "The words and a table")
+                for (view, dark) in views.flatMap({ [($0, false), ($0, true)] }) {
+                    guard let rep = drawn(view, dark), let layout = view.layoutManager, let container = view.textContainer else { return check(false, "It draws") }
+                    let link = (view.string as NSString).range(of: "cart.main"), glyphs = layout.glyphRange(forCharacterRange: link, actualCharacterRange: nil)
+                    let box = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+                    let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil), base = view.textContainerOrigin.y + line.minY + layout.location(forGlyphAt: glyphs.location).y
+                    let size = (view.textStorage?.attribute(.font, at: link.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 14, y = base + size * 3 / 14 + 0.4
+                    let under = filled(rep, view, y: y, from: box.minX + 1, to: box.maxX - 1), before = filled(rep, view, y: y, from: box.minX - 3, to: box.minX - 1)
+                    check(under.allSatisfy { $0 } && !before.contains(true), "A line under a link and no further, \(reading.name)\(secondary ? ", words that stand back" : "")\(view is ChatTableTextView ? ", in a table" : "")\(dark ? ", dark" : ""): \(under.filter { $0 }.count) of \(under.count)")
+                }
+            }
+        }
+        // Where a letter comes down to it, it leaves room.
+        let (host, window) = stand("[pppp](https://example.com/c)", .standard)
+        defer { window.contentView = nil; window.close() }
+        guard let view = parts(host, ChatProseTextView.self).first, let rep = drawn(view, false), let layout = view.layoutManager else { return check(false, "It draws") }
+        let base = layout.location(forGlyphAt: 0).y, across = filled(rep, view, y: base + 3.4, from: ChatProse.edge(14, .plain), to: ChatProse.edge(14, .plain) + layout.location(forGlyphAt: 3).x)
+        let turns = zip(across, across.dropFirst()).count { $0 != $1 }
+        check(turns >= 6 && across.contains(true), "It leaves room for the letters that come down to it: \(turns)")
     }
 
     // MARK: Copied and found

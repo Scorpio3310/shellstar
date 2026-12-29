@@ -236,6 +236,11 @@ enum ChatProse {
         return out
     }
 
+    /// How a text view draws its links. The line under them is `ChatProseLayout`'s.
+    static func links(_ link: ChatLook.Link) -> [NSAttributedString.Key: Any] {
+        [.foregroundColor: link.ink, .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: link.line, .cursor: NSCursor.pointingHand]
+    }
+
     /// A web address that is the whole of the text, as code that names one is. One in the words is a link already: the
     /// Markdown reader links addresses as it reads them.
     static func address(_ text: String) -> URL? {
@@ -256,11 +261,13 @@ extension NSAttributedString.Key {
 }
 
 /// Draws what running text has under its letters: the ground of inline code, rounded, a little wider than the letters and
-/// a little taller, but not as tall as the line; the bar beside a quote; and the boxes of tasks. Only what is on the lines that are drawn is worked
+/// a little taller, but not as tall as the line; the bar beside a quote; the line under a link; and the boxes of tasks. Only what is on the lines that are drawn is worked
 /// out, but by where it is in the whole text: a part that is drawn again looks as it did.
 final class ChatProseLayout: NSLayoutManager {
     /// What inline code stands on, if on anything.
     var ground = ChatLook.Line.standard.code.ground
+    /// How its links are drawn.
+    var link = ChatLook.Line.standard.link
 
     override func drawBackground(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
         if let storage = textStorage, let container = textContainers.first, storage.length > 0 {
@@ -322,6 +329,57 @@ final class ChatProseLayout: NSLayoutManager {
         NSColor.textBackgroundColor.setStroke()
         tick.stroke()
     }
+
+    /// The line under a link is as thick as the style has it, and lower than the font's own, so that it stands clear of the letters. Where one
+    /// comes down to it, it leaves room.
+    override func underlineGlyphRange(_ glyphs: NSRange, underlineType: NSUnderlineStyle, lineFragmentRect line: NSRect, lineFragmentGlyphRange: NSRange, containerOrigin origin: NSPoint) {
+        guard let storage = textStorage else { return }
+        let words = storage.string as NSString
+        var pieces: [ClosedRange<CGFloat>] = [], first: CGFloat?, last: CGFloat = 0, size: CGFloat = 0
+        for glyph in glyphs.location ..< NSMaxRange(glyphs) {
+            let at = characterIndexForGlyph(at: glyph)
+            // Not under the space that a line ends with.
+            guard at < storage.length, let font = storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont, words.character(at: at) != 32 || glyph < NSMaxRange(glyphs) - 1 else { continue }
+            let letter = cgGlyph(at: glyph), left = line.minX + location(forGlyphAt: glyph).x
+            if first == nil { (first, size) = (left, font.pointSize) }
+            // Without the room that a letter has beside code.
+            let right = max(last, left + font.advancement(forCGGlyph: letter).width)
+            if let through = Self.through(letter, font, from: size * Self.drop, thick: link.thick) {
+                let start = pieces.last?.upperBound ?? first ?? left, stop = left + through.lowerBound
+                if start < stop { pieces.append(start ... stop) }
+                pieces.append(left + through.upperBound ... left + through.upperBound)
+            }
+            last = right
+        }
+        guard let first else { return }
+        let from = pieces.last?.upperBound ?? first
+        if from < last { pieces.append(from ... last) }
+        let top = origin.y + line.minY + location(forGlyphAt: glyphs.location).y + size * Self.drop
+        link.line.setFill()
+        for piece in pieces where piece.upperBound - piece.lowerBound >= 1 {
+            let rect = NSRect(x: origin.x + piece.lowerBound, y: top, width: piece.upperBound - piece.lowerBound, height: link.thick)
+            (firstTextView?.backingAlignedRect(rect, options: .alignAllEdgesNearest) ?? rect).fill(using: .sourceOver)
+        }
+    }
+    /// How far under the letters' line it begins, of their size.
+    private static let drop: CGFloat = 3 / 14
+    /// Where a letter goes through the line or comes as close as a point to it, from its own left edge, with a little room on both sides.
+    private static func through(_ letter: CGGlyph, _ font: NSFont, from drop: CGFloat, thick: CGFloat) -> ClosedRange<CGFloat>? {
+        guard font.boundingRect(forCGGlyph: letter).minY < 1 - drop else { return nil }
+        let key = "\(font.fontName) \(font.pointSize) \(drop) \(thick) \(letter)" as NSString
+        if let known = crossed.object(forKey: key) { return known.range }
+        let band = CGPath(rect: CGRect(x: -500, y: -drop - thick, width: 1_000, height: thick + 1), transform: nil)
+        let box = CTFontCreatePathForGlyph(font, letter, nil)?.intersection(band).boundingBoxOfPath ?? .null
+        let found = Crossed(box.isNull || box.width <= 0 ? nil : box.minX - 1 ... box.maxX + 1)
+        crossed.setObject(found, forKey: key)
+        return found.range
+    }
+    private final class Crossed {
+        let range: ClosedRange<CGFloat>?
+        init(_ range: ClosedRange<CGFloat>?) { self.range = range }
+    }
+    /// NSCache takes care of threads itself.
+    nonisolated(unsafe) private static let crossed = NSCache<NSString, Crossed>()
 
     private func draw(_ ground: ChatLook.Ground, _ range: NSRange, of storage: NSTextStorage, in container: NSTextContainer, drawing glyphs: NSRange, at origin: NSPoint) {
         guard let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
@@ -396,7 +454,7 @@ struct ChatProseText: NSViewRepresentable {
         view.isVerticallyResizable = false
         view.isHorizontallyResizable = false
         view.usesFindBar = false
-        view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+        view.linkTextAttributes = ChatProse.links(ChatLook.Line.standard.link)
         view.delegate = context.coordinator
         return view
     }

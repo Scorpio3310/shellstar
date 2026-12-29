@@ -69,6 +69,7 @@ struct ChatLook: Sendable {
         var strong: NSFont.Weight?
         var title: NSColor?
         var code: Code
+        var link = Link(ink: .linkColor, line: ChatLook.soft(.linkColor))
 
         /// In a table's cells in Plain, and wherever no style is.
         static let standard = Line(code: Code(size: 0.92, weight: .regular, ground: Ground(edge: 3, over: 0.5, radius: 4, colour: ChatColumn.wellColor)))
@@ -95,6 +96,13 @@ struct ChatLook: Sendable {
         var ink: NSColor?
         var ground: Ground?
     }
+    /// A link: its ink, and the line under it. By its colour alone a link stands off the words by 2.2:1 in dark and 2.8:1 in light, where 3:1
+    /// is asked of one that has nothing else.
+    struct Link: Sendable {
+        var ink: NSColor
+        var line: NSColor
+        var thick: CGFloat = 1
+    }
     /// What inline code stands on: how far it reaches past the letters beside them, and over and under them.
     struct Ground: Sendable {
         var edge: CGFloat, over: CGFloat, radius: CGFloat
@@ -110,6 +118,18 @@ struct ChatLook: Sendable {
                                                  contrast: (NSColor(srgbRed: 0.27, green: 0.1, blue: 0.62, alpha: 1), NSColor(srgbRed: 0.84, green: 0.78, blue: 1, alpha: 1)))
     private static let green = ChatColumn.shade(NSColor(srgbRed: 0x1A / 255, green: 0x74 / 255, blue: 0x31 / 255, alpha: 1), NSColor(srgbRed: 0x5F / 255, green: 0xD3 / 255, blue: 0x7A / 255, alpha: 1),
                                                 contrast: (NSColor(srgbRed: 0.04, green: 0.33, blue: 0.12, alpha: 1), NSColor(srgbRed: 0.6, green: 0.94, blue: 0.68, alpha: 1)))
+    /// A line in this ink that stands back from the letters over it. With Increase Contrast it is as strong as they are.
+    static func soft(_ ink: NSColor) -> NSColor {
+        func shade(_ alpha: CGFloat) -> NSColor {
+            NSColor(name: nil) { appearance in
+                var found = ink
+                appearance.performAsCurrentDrawingAppearance { found = ink.usingColorSpace(.sRGB) ?? ink }
+                return found.withAlphaComponent(found.alphaComponent * alpha)
+            }
+        }
+        let (some, all) = (shade(0.55), shade(1))
+        return ChatColumn.shade(some, some, contrast: (all, all))
+    }
     private static let well = ChatColumn.shade(NSColor(white: 0, alpha: 0.05), NSColor(white: 1, alpha: 0.075), contrast: (NSColor(white: 0, alpha: 0.055), NSColor(white: 1, alpha: 0.09)))
 
     static let plain = ChatLook(headings: [16.5, 16.5, 15.5, 14.5], headed: .semibold, words: soft, heading: full, mark: ChatInk.secondaryColor,

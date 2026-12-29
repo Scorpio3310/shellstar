@@ -378,7 +378,7 @@ final class ChatTableTextView: ChatProseTextView {
         view.isHorizontallyResizable = false
         view.autoresizingMask = []
         view.usesFindBar = false
-        view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+        view.linkTextAttributes = ChatProse.links(ChatLook.Line.standard.link)
         return view
     }
     // TextKit begins a table where a line's words begin; the frame begins there.

@@ -67,8 +67,10 @@ struct ChatLook: Sendable {
         var title: NSColor?
         var code: Code
 
-        /// In a table's cells and wherever no style is.
+        /// In a table's cells in Plain, and wherever no style is.
         static let standard = Line(code: Code(size: 0.92, weight: .regular, ground: Ground(edge: 3, over: 0.5, radius: 4, colour: ChatColumn.wellColor)))
+        /// In a table's cells in Colour: code as in the text around the table.
+        static let coloured = Line(code: ChatLook.colour.line.code)
         /// For running text of this size.
         func at(_ size: CGFloat) -> Line {
             var line = self

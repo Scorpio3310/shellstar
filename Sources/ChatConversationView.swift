@@ -1219,7 +1219,7 @@ struct ChatMarkdownView: View {
         case .table(let header, let rows, let sides):
             ChatTableView(content: ChatTableText.Content(
                 header: header, rows: rows, sides: sides, size: size - 1, secondary: secondary, live: live,
-                mark: mark, first: first, folder: streaming ? nil : links?.folder),
+                mark: mark, first: first, folder: streaming ? nil : links?.folder, reading: type.reading),
                 markdown: text, conversation: conversation, links: links)
         default:
             Divider()

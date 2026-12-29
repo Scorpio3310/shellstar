@@ -124,6 +124,14 @@ extension Tests {
         let (figures, _, _) = table(ChatTableText.Content(header: ["Part", "Tokens"], rows: [["System prompt", "1.9k"], ["Messages", "12"], ["Free", "~480"]]))
         let style = figures.textStorage!.attribute(.paragraphStyle, at: (figures.string as NSString).range(of: "1.9k").location, effectiveRange: nil) as? NSParagraphStyle
         check(style?.alignment == .right && !ChatTableView.figures([["3 of the shops close before the import has run"]], 0), "Figures stand at the right; words that begin with one don't")
+        for reading in ChatReading.allCases {
+            // Also in a table that is there as the style changes.
+            let (coded, _, _) = table(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], reading: reading == .plain ? .colour : .plain))
+            coded.show(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], reading: reading))
+            let at = (coded.string as NSString).range(of: "net_price").location
+            let ink = coded.textStorage!.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor, ground = (coded.layoutManager as? ChatProseLayout)?.ground != nil
+            check(reading == .colour ? ink == ChatLook.colour.line.code.ink && !ground : ink == .labelColor && ground, "Code in a cell is as in the text around the table, \(reading): \(String(describing: ink)) \(ground)")
+        }
     }
 
     // MARK: Written

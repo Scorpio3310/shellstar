@@ -527,6 +527,13 @@ extension Tests {
         check(await soon { has("Your harness and model") && has("Step 1 of 5") && has("Claude Code") && has("Qwen4-35B-A3B-oQ6e-mtp") }, "The window has the first step in it: \(words())")
         check(!has("Open Folder") && !has("Search"), "and nothing else beside it")
         check(has("Qwen4-35B-A3B-oQ6e-mtp, In memory, answers at once, 29 GB, 512K") && has("Memory for models"), "VoiceOver has a row as one element, with all it says")
+        // Under the window's bar macOS blurs what stands there, the count of the steps too, unless what scrolls is clipped. Only a window
+        // on the screen shows it, so the rule is kept here.
+        for file in ["FirstStepsView.swift", "FirstStepsPane.swift"] {
+            let text = try String(contentsOfFile: "Sources/" + file, encoding: .utf8)
+            let scrolls = text.components(separatedBy: "ScrollView {").count - 1, clipped = text.components(separatedBy: ".scrollEdgeEffectHidden(true, for: .top).clipped()").count - 1
+            check(scrolls > 0 && scrolls == clipped, "What scrolls in the steps is clipped under the head: \(file) \(scrolls) \(clipped)")
+        }
         // The window's own question, which hangs on the page that isn't there now.
         let asks = ScreenGuard.noting {
             state.outsideRequest = OutsideRequest(what: .goesOn(""), host: "studio.lan")

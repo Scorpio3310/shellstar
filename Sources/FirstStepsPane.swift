@@ -170,7 +170,7 @@ struct FirstExample: View {
                 }
                 .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 10)
             }
-            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
+            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top).clipped()
             FirstStar(state: state, scene: [.reads: .reads, .edits: .edits, .asks: .asks, .denied: .rest, .runs: .runs, .done: .done][phase] ?? .rest)
             FirstField(names: names, hint: phase == .asks ? "Tell \(names.harness) what to do instead…" : "Add a message for \(names.harness)…", works: phase != .denied && phase != .done)
         }
@@ -231,7 +231,7 @@ struct FirstTerminal: View {
             .font(.system(size: 12.5, design: .monospaced))
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 15)
         }
-        .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
+        .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top).clipped()
         // Not under the bar over it.
         .background(Color(nsColor: TerminalTheme.color(theme.background)), ignoresSafeAreaEdges: [])
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a chat in its terminal")
@@ -256,7 +256,7 @@ private struct FirstReply: View {
                 }
                 .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 10)
             }
-            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
+            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top).clipped()
             FirstStar(state: state, scene: state.firstSteps.acts)
             FirstField(names: names, hint: "Add a message for \(names.harness)…")
         }
@@ -317,7 +317,7 @@ private struct FirstNetworkPage: View {
                 }
                 .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 14)
             }
-            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
+            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top).clipped()
         }
         .onChange(of: blocked) { allowed = false }
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a chat’s Network page")

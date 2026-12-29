@@ -105,8 +105,8 @@ struct FirstStepsView: View {
                 .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 12)
             }
             .scrollBounceBehavior(.basedOnSize)
-            // macOS blurs what stands under the window's bar, and here that is the count of the steps.
-            .scrollEdgeEffectHidden(true, for: .top)
+            // Clipped it ends under the head. Else macOS lets it go on under the window's bar, and blurs what stands there: the count.
+            .scrollEdgeEffectHidden(true, for: .top).clipped()
             // Each step begins at its top.
             .id(step)
             foot(step)

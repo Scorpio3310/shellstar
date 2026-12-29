@@ -586,6 +586,8 @@ extension PickerState {
         let panels = terminals.shown.map { $0.conversation?.panels } ?? drafts.panels
         return panels?.open == nil ? nil : panels
     }
+    /// `runsKey` for a key in the panel's own window. Until an input method commits what is typed in its search field, the keys are its own.
+    func runsKey(_ code: UInt16, in window: NSWindow) -> Bool { KeyFocus(window.firstResponder) != .composing && runsKey(code) }
     /// A key while a panel is open, wherever the keyboard is: its popover is not the window that has it. The arrows go
     /// through it. Return chooses, and closes it on what is chosen already; Escape closes it. False for a key that is not
     /// the panel's.

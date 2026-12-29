@@ -583,8 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             // What is written goes to the field on show, not to the list beside it.
             if source === main, WritingField.takes(event, in: main, self.state) { return nil }
             // Once something in the panel of a project's page was clicked, its popover has the keyboard.
-            // Until an input method commits what is typed in its search field, the keys are its own.
-            if source.parent === main, !(source is GoToWindow), KeyFocus(source.firstResponder) != .composing, self.state.runsKey(event.keyCode) { return nil }
+            if source.parent === main, !(source is GoToWindow), self.state.runsKey(event.keyCode, in: source) { return nil }
             // Settings and panels keep their own keys. A sheet takes them while it is up.
             if self.state.screen == .projects {
                 guard source === main, main.attachedSheet == nil else { return event }

@@ -51,6 +51,13 @@ extension Tests {
         check(await panelSoon { panels.open == nil } && state.unloadRequest != nil, "The panel closes when it is asked whether a reply may stop")
         state.cancelUnload()
         check(state.modelID == "two-30B", "Nothing was chosen by that")
+        // A word that an input method still composes: its Return and its arrows are the input method's, and choose no model.
+        panels.open = .model
+        _ = await panelSoon { field() != nil }
+        field()?.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let composes = field()?.hasMarkedText() == true, taken = [36, 53, 125].contains { state.runsKey($0, in: window) }
+        field()?.unmarkText()
+        check(composes && !taken && panels.open == .model && state.runsKey(53, in: window) && panels.open == nil, "While an input method composes, the panel takes no key: \(composes) \(taken)")
         // A popover's window has no keyboard by itself: what is typed went to the composer under it.
         let hung = AskedForKeys(contentRect: CGRect(x: 0, y: 0, width: ModelPanel.width, height: 500), styleMask: .borderless, backing: .buffered, defer: true)
         hung.isReleasedWhenClosed = false

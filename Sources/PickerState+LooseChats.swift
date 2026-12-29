@@ -49,7 +49,7 @@ struct LooseWords: Equatable, Sendable {
 extension PickerState {
     // MARK: Starting
 
-    /// File › New Chat Without a Project, Just Chat, and New Chat in the menu bar's item and among these chats.
+    /// File › New Chat Without a Project, and New Chat in the menu bar's item and among these chats.
     func chatWithoutProject() { Task { await openLoose() } }
 
     /// Shows the page of the chats without a project, with the keyboard in its field. The chat begins there with what is
@@ -59,6 +59,13 @@ extension PickerState {
         guard !desk.starting, desk.going == nil, !launchPending, closeRequest == nil, screen == .projects else { return }
         desk.starting = true
         defer { desk.starting = false }
+        // Before there is a project the window is that page already. Nothing is made before its first chat begins.
+        if projects.isEmpty {
+            desk.refusal = nil
+            visit(Project(path: LooseChats.folder), click: true)
+            desk.starting = false
+            return await settleLoose()
+        }
         guard let folder = await loosePlace() else { return }
         let asked = touched
         await foresee(folder)
@@ -74,7 +81,7 @@ extension PickerState {
     /// says it.
     private func loosePlace() async -> String? {
         loose.refusal = nil
-        // On a first start the welcome screen says what is missing, and stays until nothing is.
+        // On a first start the window's page says what is missing, and stays until nothing is.
         if projects.isEmpty {
             guard await known(path, patience: loose.patience), LooseChats.ready(requirements) else { return nil }
         }
@@ -180,9 +187,23 @@ extension PickerState {
         if await known(folder, patience: loose.patience), catalog.state == .ready { await settle(folder) }
     }
 
+    /// Return came before the folder's first harness and model were chosen: they are now, and the chat begins with them.
+    func beginSettled(_ chat: OpenChat) {
+        let folder = chat.folder
+        Task {
+            // The window may be at it already.
+            while loose.settling { try? await Task.sleep(for: .milliseconds(20)) }
+            if looseUnsettled { await settleLoose() }
+            guard path == folder, terminals.shownID == nil else { return }
+            settleDraft()
+            if let draft { begin(draft, settled: true) }
+        }
+    }
+
     /// The harness and the model of the folder's first chat, kept as its page keeps a choice. Nothing changes where there
     /// is a choice already.
     private func settle(_ folder: String) async {
+        if starts { return settleStart(folder) }
         if uses[folder] == nil, let listed, let harness = looseHarness(of: listed) {
             if harness == tool {
                 // Also when it is the one of new projects: the folder keeps its own when that one changes.
@@ -197,6 +218,13 @@ extension PickerState {
               let model = LooseChats.model(in: catalog, last: looseUsed.compactMap { saved[$0] }) else { return }
         pickModel(model.id)
         _ = await finished(within: .seconds(5))
+    }
+
+    /// The same before the first chat, when nothing is written down for it yet: the page names what a chat would run on, and
+    /// `beginChats` keeps it. A look at the page weeks before is no choice.
+    private func settleStart(_ folder: String) {
+        if uses[folder] == nil, let listed, let harness = looseHarness(of: listed) { take(first: harness, for: folder) }
+        if saved[folder] == nil, chosen?.blocked != false, let model = LooseChats.model(in: catalog, last: looseUsed.compactMap { saved[$0] }) { saved[folder] = model.id }
     }
 
     /// The chat that a launch opens in the folder. Nil when it opens none: the window says why, or the person put away

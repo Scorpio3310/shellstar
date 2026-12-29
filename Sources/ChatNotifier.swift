@@ -38,14 +38,14 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         asked = true
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
-    /// Asks now, for the welcome screen's Allow…, and says what macOS has answered. macOS shows its question only
+    /// Asks now, for Allow Notifications… in a window without a project, and says what macOS has answered. macOS shows its question only
     /// once; after that this changes nothing.
     func request() async -> PickerState.NotificationLeave {
         asked = true
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
         return await leave()
     }
-    /// What macOS lets the app do, for the welcome screen's row.
+    /// What macOS lets the app do, for a window without a project.
     func leave() async -> PickerState.NotificationLeave {
         switch await center.notificationSettings().authorizationStatus {
         case .notDetermined: .notAsked

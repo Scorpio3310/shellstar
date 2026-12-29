@@ -3,10 +3,10 @@ import SwiftUI
 
 /// Pictures of the chats without a project in every state, with made-up data: the small window, its row in Settings with
 /// the recording of a shortcut, the sheet Go On in a Project, the button and the line around it, the head of the folder's
-/// page, Just Chat, and the banner. SHELLSTAR_RENDER_ONLY=loosechats draws these alone, as
+/// page, and the banner. SHELLSTAR_RENDER_ONLY=loosechats draws these alone, as
 /// build/Preview-Loose-<name>-<Light or Dark>.png.
 extension Tests {
-    /// The window: Chats first in the sidebar, above a pinned project, with its page, a new chat there, and the welcome screen.
+    /// The window: Chats first in the sidebar, above a pinned project, with its page, a new chat there, and a window without a project.
     private static func renderLooseWindow(_ state: PickerState, _ suffix: String, base: URL, render: (AnyView, String, CGSize) throws -> Void) throws {
         let folder = LooseChats.folder, kept = (state.projects, state.path, state.saved, state.chats)
         defer {
@@ -166,20 +166,6 @@ extension Tests {
         try draw("quiet-line", page(GoneOnWords(name: "coffee-store")))
         try draw("no-folder", page(LooseChatsBanner(refusal: LooseChats.Refusal(reason: "The disk is full."), close: {})))
 
-        // The foot of the welcome screen, before there is a model and after.
-        func foot() -> some View {
-            HStack(spacing: 8) {
-                Text(LooseChats.need(state.requirements) ?? "Or drop a folder on this window.").font(.callout).foregroundStyle(ChatInk.secondary)
-                Spacer()
-                JustChatButton(state: state)
-                Button("Open Folder…") {}.buttonStyle(.borderedProminent)
-            }
-        }
-        let catalog = state.catalog
-        state.catalog = Catalog(state: .empty)
-        try draw("just-chat-off", page(foot()))
-        state.catalog = catalog
-        try draw("just-chat-on", page(foot()))
         try renderLooseWindow(state, suffix, base: base, render: render)
     }
 }

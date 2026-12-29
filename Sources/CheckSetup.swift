@@ -660,10 +660,11 @@ struct CheckProbes: Sendable {
 
     var running: Bool { run != nil }
 
-    /// The projects to choose from, each with its own harness, in the sidebar's order. New projects when there is none.
+    /// The projects to choose from, each with its own harness, in the sidebar's order. When there is none, the chats without a
+    /// project where their page is shown, else new projects.
     var subjects: [CheckSubject] {
         let paths = state.projects.map(\.path)
-        return paths.isEmpty ? [state.checkSubject(path: "")] : paths.map { state.checkSubject(path: $0) }
+        return paths.isEmpty ? [state.checkSubject(path: state.starts ? state.path : "")] : paths.map { state.checkSubject(path: $0) }
     }
     /// The harnesses the project can be checked with: those the engine finds installed, and its own.
     var harnesses: [Harness] {

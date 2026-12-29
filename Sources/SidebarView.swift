@@ -49,12 +49,10 @@ struct SidebarList: View {
                     }
                 }
                 let earlier = state.earlierFound
-                if groups.isEmpty, state.inside.below != .chats {
-                    if state.filter.isEmpty {
-                        SidebarStart { state.perform(.openFolder) }.selectionDisabled()
-                    } else if earlier == nil {
-                        Text("No results").foregroundStyle(.secondary).selectionDisabled()
-                    }
+                if state.filter.isEmpty {
+                    if groups.allSatisfy(\.loose), groups.isEmpty || state.starts { SidebarStart().selectionDisabled() }
+                } else if groups.isEmpty, state.inside.below != .chats, earlier == nil {
+                    Text("No results").foregroundStyle(.secondary).selectionDisabled()
                 }
                 // The sidebar has the projects and what is open. A chat that isn't is found with the same words in Go To….
                 if let earlier {
@@ -99,17 +97,15 @@ struct SidebarList: View {
             }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
             // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
-            // under it. It comes with the first row: until then the empty list has the button itself (`SidebarStart`).
+            // under it.
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                if !groups.isEmpty || !state.filter.isEmpty {
-                    HStack {
-                        Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
-                            .buttonStyle(.borderless).foregroundStyle(.secondary)
-                            .help("Open Folder (⌘O)")
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                HStack {
+                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary)
+                        .help("Open Folder (⌘O)")
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 14).padding(.vertical, 10)
             }
             // Rows that come, go or fold above the rows in view move them without a scroll: the list is measured again.
             .onChange(of: rows.map(\.id), initial: true) { _, ids in watch.listed(ids) }
@@ -192,7 +188,7 @@ struct SidebarList: View {
             Divider()
         }
         Button("Show in Finder", systemImage: "folder") { if LooseChats.is(path) { state.revealLoose() } else { state.reveal(item ?? group.project) } }
-            .disabled(!state.available(path))
+            .disabled(!state.available(path) || state.starts && path == state.path)
         if let item {
             Button(state.title(.editor), systemImage: "chevron.left.forwardslash.chevron.right") { state.openInEditor(item) }
                 .disabled(state.editor == nil || !state.available(path))
@@ -216,18 +212,16 @@ struct SidebarList: View {
     }
 }
 
-/// What stands in the list before there is a project: what to do, where the projects will be.
+/// What stands in the list, under the chats without a project, before there is a project: what will be there.
 struct SidebarStart: View {
-    let openFolder: () -> Void
-
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("No projects yet").fontWeight(.medium)
-            Text("Open a folder, and its chats are listed under it.")
+            Text("Folders you open are listed here, with their chats.")
                 .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            Button("Open Folder…", action: openFolder).buttonStyle(.bordered).controlSize(.small).padding(.top, 5)
         }
         .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 }
 

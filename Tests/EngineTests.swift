@@ -336,7 +336,7 @@ extension Tests {
         check(lists.filter(\.usable).map(\.id).sorted() == ["claude", "pi"] && lists.first { $0.id == "codex" }?.unavailable == "" && lists.first { $0.id == "hermes" }?.unavailable != "",
               "A silent endpoint refuses no harness it knows nothing against: \(lists.map { "\($0.id) \($0.installed) \($0.unavailable)" })")
         let welcome = Requirement.list(catalog: Catalog(state: .offline, engine: "Custom Endpoint"), listed: lists, standard: Harness.named("claude"), startable: false)
-        check(welcome.map(\.text) == ["Does not answer", "Claude Code and 1 more", "Waiting for Custom Endpoint"] && welcome[1].met, "The welcome page says that the server does not answer, and nothing against the harness: \(welcome.map(\.text))")
+        check(welcome.map(\.text) == ["Does not answer", "Claude Code and 1 more", "Waiting for Custom Endpoint"] && welcome[1].met, "What a chat needs says that the server does not answer, and nothing against the harness: \(welcome.map(\.text))")
         check(EngineRun.refusal("claude", on: quiet) != nil, "One that answered, and has none of the ways, still refuses them")
         try store.setEngine(.omlx)
     }

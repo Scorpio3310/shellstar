@@ -502,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         renew()
         // A program that had the shortcut may have quit meanwhile.
         state.shortcut.retry()
-        // Leave to notify may have been given or taken in System Settings meanwhile: the welcome screen says it as it is.
+        // Leave to notify may have been given or taken in System Settings meanwhile: a window without a project says it as it is.
         if let notifier { Task { [state] in state.notificationLeave = await notifier.leave() } }
         // Coming forward for the click on the update notification, the app leaves that window in front.
         if updateJustClicked, let updateWindow, updateWindow.isVisible { front(updateWindow, false) }

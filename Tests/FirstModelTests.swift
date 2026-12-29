@@ -328,7 +328,7 @@ extension Tests {
     }
 }
 
-// MARK: The welcome page
+// MARK: The window without a project
 
 extension Tests {
     /// Every element of a window as VoiceOver has it: what it is called, and how it is pressed.
@@ -369,15 +369,16 @@ extension Tests {
         let empty = Catalog(state: .empty), root = temp.appendingPathComponent("first-model")
         let answers = Shared<[EngineKind: Catalog]>([.omlx: empty, .ollama: empty])
         let (state, _) = firstWindow(Store(root.appendingPathComponent("page-welcome")), answers)
-        let page = window(GetStarted(state: state))
+        let page = window(ProjectDetail(state: state))
         defer { page.close() }
         try await listening {
             @MainActor func words() -> [String] { spoken(page).map(\.words) }
             @MainActor func has(_ text: String) -> Bool { words().contains { $0.contains(text) } }
             await answered(state)
             let said = state.firstModel!
-            check(await soon { has(said.title) && has("Get Middle-27B") }, "The welcome page has the suggestion, and a button that says what it gets: \(words().filter { !$0.isEmpty })")
-            check(words().contains { $0.contains(said.title) && $0.contains(said.detail) }, "Its two lines are one element for VoiceOver")
+            let line = "oMLX has no model yet. " + said.sentence
+            check(await soon { has(line) && has("Get Middle-27B") }, "The page without a project has the suggestion, and a button that says what it gets: \(words().filter { !$0.isEmpty })")
+            check(words().contains { $0.contains(line) }, "It is one element for VoiceOver")
             check(!has("lists no chat model"), "and today's sentence isn't there beside it")
             check(said.title.keptGB == "Middle-27B by Example fits this Mac's 32\u{A0}GB." && said.detail.keptGB.hasPrefix("17.5\u{A0}GB from"), "No line ends between a number and its GB")
             let button = spoken(page).first { $0.words == "Get Middle-27B" }
@@ -391,8 +392,8 @@ extension Tests {
             state.weighFirstModel()
             state.catalog = Catalog(state: .checking)
             state.catalog = empty
-            let need = FirstModel.lines(state.catalog.need)
-            check(await soon { has(need.first) && has(need.second) } && !has("Middle-27B") && !has("Get "), "Without a row for this Mac the page has today's sentence, whole: \(words().filter { $0.contains("model") })")
+            let need = state.catalog.need
+            check(await soon { has(need) } && !has("Middle-27B") && !has("Get "), "Without a row for this Mac the page has today's sentence, whole: \(words().filter { $0.contains("model") })")
             state.firstModels.table = rows
             state.firstModels.memory = 8
             state.catalog = Catalog(state: .checking)
@@ -402,7 +403,7 @@ extension Tests {
             state.firstModels.memory = 32
             answers.set([.omlx: Catalog(state: .ready, models: [listed("mine")]), .ollama: empty])
             await answered(state)
-            check(await soon { has("1 available") } && !has("fits this Mac") && !has("Get "), "Once the engine lists one, the row says that and the suggestion has gone")
+            check(await soon { !has("fits this Mac") } && !has("Get ") && state.catalog.state == .ready, "Once the engine lists one the suggestion has gone")
         }
     }
 
@@ -436,7 +437,7 @@ extension Tests {
         }
     }
 
-    /// The welcome page and a project's page with no model yet, on Macs of every size: SHELLSTAR_RENDER_ONLY=firstmodel draws these alone.
+    /// The page without a project and a project's page with no model yet, on Macs of every size: SHELLSTAR_RENDER_ONLY=firstmodel draws these alone.
     static func renderFirstModel(_ store: Store, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
         let empty = Catalog(state: .empty), folder = store.dir.appendingPathComponent("coffee-store")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -96,8 +96,8 @@ extension Tests {
             await state.settled()
             return taken
         }
-        // The welcome screen, a project's page with nothing written, and the same from a button, a list or the search.
-        check(await press() && quits == 0, "On the welcome screen Escape closes nothing")
+        // A window without a project, a project's page with nothing written, and the same from a button, a list or the search.
+        check(await press() && quits == 0, "In a window without a project Escape closes nothing")
         state.choose(shop.path)
         state.pickModel(large)
         await state.settled()

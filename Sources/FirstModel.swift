@@ -58,7 +58,7 @@ struct FirstModel: Equatable {
         return name.count > 1 && name.dropFirst().allSatisfy { $0.isASCII && $0.isNumber } ? String(name) : nil
     }
 
-    /// What is said on one Mac and one engine, on the welcome page, on a project's page and by Get It….
+    /// What is said on one Mac and one engine, on a project's page and by Get It….
     struct Said: Equatable {
         /// Nil where the Mac has too little memory for any.
         let model: FirstModel?
@@ -207,24 +207,6 @@ extension PickerState {
 extension String {
     /// As it is drawn: a line never ends between a number and its GB.
     var keptGB: String { replacingOccurrences(of: " GB", with: "\u{A0}GB") }
-}
-
-/// The row under Models on the welcome page: one model that fits this Mac, or that none does.
-struct FirstModelRow: View {
-    let state: PickerState
-    let said: FirstModel.Said
-
-    var body: some View {
-        LabeledContent {
-            if said.model != nil {
-                Button("Get It…") { state.getFirstModel() }
-                    .fixedSize().accessibilityLabel(said.spoken)
-                    .help("Says how \(state.engine.name) gets it. Nothing is downloaded before you start it there.")
-            }
-        } label: {
-            GetStarted.titled(said.title.keptGB, said.detail.keptGB, said.symbol).accessibilityElement(children: .combine)
-        }
-    }
 }
 
 /// How the engine gets the model, with what it needs for that on the clipboard after the first button. Shellstar downloads nothing.

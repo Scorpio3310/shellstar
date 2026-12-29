@@ -11,6 +11,8 @@ struct ProjectWord: Equatable {
     }
     enum Act: Equatable {
         case start, reload, allow, useOllama, source, firstModel, choose, install, overrides, note(HarnessNote)
+        /// An engine's page in the browser, and Settings › Engine.
+        case get(EngineKind), settings
     }
     var text: String
     var sign: Sign
@@ -22,6 +24,9 @@ struct ProjectWord: Equatable {
     var rest = ""
     /// What VoiceOver calls the button, where its title doesn't say enough.
     var spoken: String?
+    /// A second button, where there are two ways.
+    var also: Also?
+    struct Also: Equatable { var button: String, act: Act }
 
     /// The chat can begin, and there is nothing to know first.
     static let nothing = ProjectWord(text: "", sign: .symbol(""))
@@ -35,11 +40,12 @@ struct ProjectWord: Equatable {
     @MainActor static func of(_ state: PickerState) -> ProjectWord {
         let facts = ChatHeader.Facts(state), engine = state.engine.name, harness = state.harness, catalog = state.catalog
         // Nothing runs without the engine.
+        if state.starts, let word = first(state, facts) { return word }
         if state.lacksOnlyOMLX { return warning("oMLX is not installed. Ollama is.", "Use Ollama", .useOllama, help: "Runs this project on Ollama") }
         if let said = state.firstModel {
             var word = said.model == nil ? warning("\(engine) has no model yet.", "Get a Model…", .source)
                 : warning("\(engine) has no model yet.", "Get It…", .firstModel, help: "Says how \(engine) gets it. Nothing is downloaded before you start it there.")
-            word.rest = said.sentence
+            word.rest = said.model == nil && state.starts ? said.title + " " + said.detail : said.sentence
             word.spoken = said.model == nil ? nil : said.spoken
             return word
         }
@@ -58,8 +64,11 @@ struct ProjectWord: Equatable {
         // Then the harness, and a model for it.
         if !harness.unavailable.isEmpty { return warning("\(harness.name) can't run on \(engine)", "Choose…", .choose, help: harness.unavailable) }
         if !harness.installed {
-            return warning("\(harness.name) is not installed", "How to Install…", .install,
-                           help: "\(engine) does not find it. Install it, or choose another harness for this project.")
+            var word = warning("\(harness.name) is not installed", "How to Install…", .install,
+                               help: "\(engine) does not find it. Install it, or choose another harness for this project.")
+            // Nobody has met the word yet.
+            if state.starts { (word.text, word.rest) = (word.text + ".", "A harness lets the model work on your files. The others are in the field.") }
+            return word
         }
         if !catalog.need.isEmpty { return catalog.lacksModel ? warning(catalog.need, "Get a Model…", .source) : warning(catalog.need) }
         guard let model = state.chosen else {
@@ -67,7 +76,7 @@ struct ProjectWord: Equatable {
         }
         if model.blocked { return warning(tooSmall(model, for: harness) ?? model.reason, "Choose…", .choose) }
         // It would begin, and not as the person thinks.
-        if state.tool == Harness.standard, let first = state.claudeOverrides.first {
+        if !state.starts, state.tool == Harness.standard, let first = state.claudeOverrides.first {
             return warning(first.line, "Show in Finder", .overrides, help: first.effect(engine) + " " + ClaudeOverride.why(engine))
         }
         if let short = state.contextShortfall { return warning(short.text, "Choose…", .choose) }
@@ -80,6 +89,22 @@ struct ProjectWord: Equatable {
             return warning("\(model.id) is too large for this Mac's memory", "Choose…", .choose, help: state.explanation(model))
         }
         return nothing
+    }
+
+    /// What is wrong with the engine in a window without a project, where nobody has met one before: with what it is and where one is
+    /// to be had. Nil where the words of every page do.
+    @MainActor private static func first(_ state: PickerState, _ facts: ChatHeader.Facts) -> ProjectWord? {
+        guard !state.lacksOnlyOMLX, facts.engine == .trouble else { return nil }
+        if state.engine.kind == .endpoint {
+            // Its address may wait for a yes. Everything else about it is in Settings.
+            guard [.offline, .timeout, .auth, .invalid, .localOnly].contains(state.catalog.state), !(state.catalog.state == .localOnly && state.endpointUnsaid) else { return nil }
+            return warning(facts.words, "Settings…", .settings, help: "Opens Settings › Engine, where the endpoint's address and key are")
+        }
+        guard state.absent, [.offline, .invalid].contains(state.catalog.state) else { return nil }
+        var word = warning("No engine is installed.", "Get oMLX", .get(.omlx), help: "Opens its page in your browser. Once an engine is installed, this page goes on by itself.")
+        word.rest = "An engine runs the models on this Mac."
+        word.also = Also(button: "Get Ollama", act: .get(.ollama))
+        return word
     }
 
     /// That what is written goes to another computer: where the engine passes the model's requests on to, or where the engine
@@ -108,18 +133,22 @@ extension HarnessNote {
 
 extension PickerState {
     /// Does what the button of a project's line says. `choose`: opens the panel of the harness or of the model.
-    func act(on word: ProjectWord, choose: () -> Void) {
-        switch word.act {
+    func act(on word: ProjectWord, choose: () -> Void) { act(word.act, choose: choose) }
+    func act(_ act: ProjectWord.Act?, choose: () -> Void) {
+        switch act {
         case .start: startServer()
         case .reload: perform(.reload)
         case .allow: askEndpoint()
-        case .useOllama: pickEngine(.ollama)
+        // Before there is a project it is the engine of new projects.
+        case .useOllama: if starts { setDefaultEngine(.ollama) } else { pickEngine(.ollama) }
+        case .get(let kind): firstModels.open(engines(kind, store).source)
+        case .settings: openSettings(pane: .engine)
         case .firstModel: getFirstModel()
         case .source, nil: break
         case .choose: choose()
         case .install: showInstall(harness)
         case .overrides: if let first = claudeOverrides.first { revealClaudeSettings(first) }
-        case .note(let note): act(on: note)
+        case .note(let note): self.act(on: note)
         }
     }
 }
@@ -144,6 +173,7 @@ struct ProjectWordView: View {
                 Button(button) { state.act(on: word, choose: choose) }
                     .controlSize(.small).fixedSize().padding(.vertical, -3)
                     .accessibilityLabel(word.spoken ?? button)
+                if let also = word.also { Button(also.button) { state.act(also.act, choose: choose) }.controlSize(.small).fixedSize().padding(.vertical, -3).help(word.help) }
             }
         }
         .foregroundStyle(.primary)

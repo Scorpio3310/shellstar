@@ -382,6 +382,8 @@ extension PickerState {
     /// The sidebar's projects in their order, each with its chats, as the list shows them now.
     var sidebar: [SidebarGroup] {
         let query = filter, shownID = terminals.shownID
+        // In a window without a project the row of the chats without one is there already: its page is shown.
+        let projects = starts ? [Project(path: path)] + projects : projects
         let listed = Set(projects.map(\.path))
         // The chats under each place, newest first, and the places of chats whose folder is not listed.
         var under: [String: [OpenChat]] = [:], unlisted: [Project] = []

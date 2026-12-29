@@ -7,7 +7,7 @@ import SQLite3
 import IOKit.pwr_mgt
 
 extension Tests {
-    /// Open Folder… under the list comes with the first project: the empty list has a button of its own for it.
+    /// Open Folder… stands under the list always, also before there is a project.
     static func sidebarFoot(_ temp: URL) async throws {
         let dir = temp.appendingPathComponent("foot"), shop = dir.appendingPathComponent("coffee-store").path
         try fm.createDirectory(atPath: shop, withIntermediateDirectories: true)
@@ -25,14 +25,14 @@ extension Tests {
             }
         }
         try? await Task.sleep(for: .milliseconds(400))
-        let bare = state.sidebar.isEmpty && !foot()
+        let bare = state.projects.isEmpty && foot()
         state.search = "coffee"
         let searching = await until(.seconds(5)) { foot() }
         state.search = ""
-        let again = await until(.seconds(5)) { !foot() }
+        let again = await until(.seconds(5)) { foot() }
         state.projects = [Project(path: shop, time: 1)]
         let first = await until(.seconds(5)) { foot() }
-        check(bare && again && searching && first, "Open Folder… is under the list from the first project on, and while a search finds none: \(bare), \(searching), \(again), \(first)")
+        check(bare && again && searching && first, "Open Folder… is under the list without a project, while a search finds none, and with one: \(bare), \(searching), \(again), \(first)")
     }
 
     /// Every sentence of the app's own that a chat's second line can say, in the sidebar as wide as it is at first: whole
@@ -283,7 +283,7 @@ extension Tests {
               "From a chat without a project the next one has none either, and their folder is not among the projects")
         state.terminals.close(loose)
         let bare = PickerState(store: Store(dir.appendingPathComponent("bare")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
-        check(bare.newChatPlace == nil && bare.newChatCommand == (bare.enabled(.looseChat) ? .looseChat : .openFolder), "Before there is anything, it begins a chat without a project or asks for a folder")
+        check(bare.newChatPlace == nil && bare.newChatCommand == .looseChat && bare.enabled(.looseChat), "Before there is anything it is a chat without a project, whatever is missing")
 
         // A sign only where something goes on, and each state's sign has a shape of its own.
         func dots(_ mood: SidebarMood) -> Set<Int> {

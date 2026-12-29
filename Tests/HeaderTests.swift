@@ -765,7 +765,8 @@ extension Tests {
 
     /// A window's state with the engine of the longest name, over a chat with every fact and a long name.
     private static func crowd(_ root: URL, _ folder: String) -> (state: PickerState, chat: OpenChat) {
-        let engine = FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .offline, engine: "Custom Endpoint") })
+        // The chat's own, on another computer: of one that isn't the chat's the bar says nothing.
+        let far = "http://192.168.1.20:11434", engine = EndpointEngine(settings: EndpointSettings(url: far, confirmed: far), key: "", helper: "/opt/Shellstar", live: EndpointLive())
         let state = PickerState(store: Store(root.appendingPathComponent("crowded")), handoff: { _ in }, chats: { _ in [] },
                                 fetch: { _, _ in Catalog(state: .offline, engine: "Custom Endpoint") }, services: inert, engines: { _, _ in engine })
         state.projects = [Project(path: folder, time: 1_700_000_000)]
@@ -774,9 +775,8 @@ extension Tests {
         state.catalog = ready
         let terminals = state.terminals
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
-        let away = OllamaEngine(base: URL(string: "http://192.168.1.20:11434")!, helper: "/opt/Shellstar", folder: root)
         let chat = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running,
-                                  title: "Move the prices to cents everywhere and round once at the very end of the checkout", engine: away)
+                                  title: "Move the prices to cents everywhere and round once at the very end of the checkout", engine: engine)
         terminals.add(chat)
         state.show(chat)
         terminals.keepAwake(chat, true)

@@ -310,8 +310,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var stepsCloser: FirstStepsCloser?
     /// The keyboard was last in the steps' window, not in the main one.
     private var stepsAhead = false
-    /// The main window is on its way out of the Dock, and the steps are to stand over it once it is there.
-    private var (leavesDock, stepsFollow) = (false, false)
+    /// The main window has come out of the Dock for the steps. AppKit puts it in front and gives it the keyboard as it arrives, after the
+    /// steps have had both, and says that it is out long before. So all that is heard of either window has the steps take both again
+    /// (`follow`), until the person presses something once it is there: from then on whichever window is wanted stays in front.
+    private var stepsFollow = false {
+        didSet {
+            if stepsFollow, following == nil {
+                following = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+                    if let self, self.state.onScreen { self.stepsFollow = false }
+                    return event
+                }
+            } else if !stepsFollow, let following {
+                NSEvent.removeMonitor(following)
+                self.following = nil
+            }
+        }
+    }
+    private var following: Any?
     /// The Software Update window, once there was something to show in it.
     private(set) var updateWindow: NSWindow?
     /// The Harness Benchmark window, once it has been asked for. A run goes on while it is closed.
@@ -508,15 +523,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         // The app is running already, so this is not a launch: the window is made, and only asks to come forward.
         if window == nil { present(force: true, launch: false) } else {
-            let ahead = stepsAhead
+            let ahead = stepsAhead, docked = window.map(inDock) == true
             showWindow()
             // The main window would hide them: back from the Terminal app, with a harness that they asked for, one goes on with them.
-            if ahead, steps != nil { frontSteps() }
+            if ahead, let steps { front(steps, false); stepsFollow = docked }
         }
         return true
     }
     /// Hidden or behind another app, a chat that asks is still counted on the Dock icon.
-    func applicationDidResignActive(_ notification: Notification) { state.terminals.away() }
+    func applicationDidResignActive(_ notification: Notification) { stepsFollow = false; state.terminals.away() }
     func applicationDidBecomeActive(_ notification: Notification) {
         renew()
         // A program that had the shortcut may have quit meanwhile.
@@ -634,12 +649,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // is in the Dock, behind other windows, on another space or on a display that sleeps.
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window,
                                                queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.noteOcclusion() }
+            MainActor.assumeIsolated { self?.noteOcclusion(); self?.follow() }
         }
         state.begin()
         giveKeyboard()
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.stepsAhead = false; self?.giveKeyboard() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.stepsFollow { return self.follow() }
+                self.stepsAhead = false
+                self.giveKeyboard()
+            }
         }
         let menuBar = MenuBarItem(state: state, place: menuBarPlace)
         menuBar.actions = MenuBarItem.Actions(
@@ -675,7 +695,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // The app was on its way out and stays. The chats it ended are offered again.
         state.thaw()
         state.attended = true
-        if inDock(window) { leavesDock = true }
         front(window, forward)
         renew()
     }
@@ -723,35 +742,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The window of the First Steps, over the main one, or forward again. Where a main window has the whole screen they come over it.
     private func showSteps() {
         guard let main = window else { return }
-        if steps != nil { return frontSteps() }
-        let closer = FirstStepsCloser(front: { [weak self] in self?.stepsAhead = true }, gone: { [weak self] in
+        if let steps { return front(steps, false) }
+        let closer = FirstStepsCloser(front: { [weak self] in self?.stepsAhead = true }, covered: { [weak self] in self?.follow() }, gone: { [weak self] in
             // Closed by hand it is Later. The window is let go of first, as the steps would close it once more.
             self?.steps = nil
             self?.stepsAhead = false
+            self?.stepsFollow = false
             self?.state.leaveFirstSteps()
         })
         let steps = FirstStepsWindow.make(state: state, frame: stepsFrame(over: main), delegate: closer)
         (self.steps, stepsCloser, stepsAhead) = (steps, closer, true)
-        frontSteps()
+        front(steps, false)
         // As in the main window nothing has the keyboard at first: Return is the blue button's.
         steps.makeFirstResponder(nil)
     }
     private func stepsFrame(over main: NSWindow) -> CGRect {
         LauncherLayout.steps(over: main.frame, within: (main.screen ?? NSScreen.main)?.visibleFrame ?? main.frame)
     }
-    /// In front and with the keyboard, also where the main window is still coming out of the Dock, which takes both as it arrives.
-    private func frontSteps() {
-        guard let steps else { return }
-        stepsFollow = leavesDock
-        front(steps, false)
+    /// The steps in front and with the keyboard again, once the turn is over in which the main window took them.
+    private func follow() {
+        guard stepsFollow else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, stepsFollow, let steps, !(steps.isKeyWindow && steps.occlusionState.contains(.visible)) else { return }
+            front(steps, false)
+        }
     }
-    /// The main window is out of the Dock.
-    func windowDidDeminiaturize(_ notification: Notification) {
-        guard notification.object as? NSWindow === window else { return }
-        let follow = stepsFollow
-        (leavesDock, stepsFollow) = (false, false)
-        // After the turn in which it arrives, whatever AppKit still does with the keyboard in it.
-        if follow { DispatchQueue.main.async { [weak self] in self?.frontSteps() } }
+    func windowDidDeminiaturize(_ notification: Notification) { if notification.object as? NSWindow === window { follow() } }
+    /// Opens the steps, or something in them, over the main window, which comes first, also out of the Dock.
+    private func overMain(_ open: () -> Void) {
+        guard steps == nil else { return open() }
+        let docked = window.map(inDock) == true
+        summon(nil)
+        open()
+        stepsFollow = docked && steps != nil
     }
     /// The main window has gone into full screen, a space of its own, or has come back from it. The steps come along and stand over it, in
     /// its middle again, and the keyboard stays with whom it was.
@@ -916,12 +939,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Help › First Steps…, and Show Again… in Settings: their window comes over the main one, which is brought back where it is closed and
     /// goes on showing what it shows. Open already, theirs comes forward.
     @objc func showFirstSteps(_ sender: Any?) {
-        if steps == nil { summon(nil) }
-        state.openFirstSteps()
+        overMain { state.openFirstSteps() }
     }
     private func repeatFirstSteps() {
-        if steps == nil { summon(nil) }
-        state.repeatFirstSteps()
+        overMain { state.repeatFirstSteps() }
     }
     /// Install and Relaunch, once the new app is ready: the quit that Quit is, with its question about running chats.
     @objc func quitToUpdate() {

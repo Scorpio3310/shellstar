@@ -133,7 +133,7 @@ extension Tests {
     }
     /// A window on engines that answer what a check says. What each was asked is in its log.
     @MainActor private static func firstWindow(_ store: Store, _ answers: Shared<[EngineKind: Catalog]>, ollama: Bool = true) -> (PickerState, [EngineKind: EngineLog]) {
-        let logs: [EngineKind: EngineLog] = [.omlx: EngineLog(), .ollama: EngineLog(), .endpoint: EngineLog()]
+        let logs: [EngineKind: EngineLog] = [.omlx: EngineLog(), .ollama: EngineLog(), .splash: EngineLog(), .endpoint: EngineLog()]
         let fakes = Dictionary(uniqueKeysWithValues: EngineKind.allCases.map { kind in
             (kind, FakeEngine(kind: kind, answer: { _ in answers.get()[kind] ?? Catalog(state: .offline) }, log: logs[kind]!) as any Engine)
         })
@@ -217,6 +217,13 @@ extension Tests {
         endpoint.reload()
         await answered(endpoint)
         check(endpoint.engine.kind == .endpoint && endpoint.catalog.state == .empty && endpoint.firstModel == nil, "A custom endpoint gets none")
+
+        let splashed = store("splash")
+        try splashed.setEngine(.splash)
+        let (splash, _) = firstWindow(splashed, Shared([.splash: empty, .omlx: empty, .ollama: empty]))
+        splash.reload()
+        await answered(splash)
+        check(splash.engine.kind == .splash && splash.catalog.state == .empty && splash.firstModel == nil && ProjectWord.of(splash).act == .source, "Splash has its own suggestions, behind Get a Model…")
 
         // An engine that has stopped since still has what it listed.
         let both = Shared<[EngineKind: Catalog]>([.omlx: Catalog(state: .ready, models: [listed("theirs")]), .ollama: empty]), moved = store("stopped-since")

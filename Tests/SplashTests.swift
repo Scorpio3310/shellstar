@@ -10,7 +10,10 @@ extension Tests {
         try splashPlaces(root)
         splashList()
         splashReads()
+        splashReal()
         splashSays()
+        try await splashDrafts(root)
+        splashRooms()
         try await splashStarts(root)
         try await splashFails(root)
         try await splashForeign(root)
@@ -21,6 +24,7 @@ extension Tests {
         try await splashHelper(root)
         try await splashBar(root)
         try await splashGets(root)
+        try await splashContexts(root)
         try await splashWindow(root)
     }
 
@@ -41,7 +45,7 @@ extension Tests {
         }
         var site: SplashSite { engine.site }
         func list(_ models: String...) throws {
-            try models.map { "\($0)  20.32 GB  0f6074d4fb75\n" }.joined().write(to: dir.appendingPathComponent("list.txt"), atomically: true, encoding: .utf8)
+            try models.map { "\($0)  2.32 GB  0f6074d4fb75\n" }.joined().write(to: dir.appendingPathComponent("list.txt"), atomically: true, encoding: .utf8)
         }
         func behave(_ models: [String: [String: Any]]) throws { try JSONSerialization.data(withJSONObject: models).write(to: dir.appendingPathComponent("behave.json")) }
         var calls: [String] { ((try? String(contentsOf: dir.appendingPathComponent("calls.txt"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
@@ -161,6 +165,16 @@ extension Tests {
         check(SplashEngine.read([], server: nil, said: nil, status: nil, known: [:], tool: "claude").state == .empty, "Without a model there is none to choose")
     }
 
+    /// What a real one said of itself on 30 December 2026: Mistral 5 Nano from a folder, with 50 GB at the most.
+    private static func splashReal() {
+        let said = SplashSaid.read(["id": "mlx-community/NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp", "owned_by": "splash", "max_model_len": 81_905, "context_length": 81_905, "vision": true, "input_modalities": ["text", "image"],
+                                    "reasoning": ["thinks": true, "efforts": ["low", "high", "max"], "default": "high", "off": false] as [String: Any]])
+        check(said?.context == 81_905 && said?.thinks == true && said?.off == false && said?.efforts == ["low", "high", "max"], "A real one's answer is read: \(String(describing: said))")
+        let profile = ModelProfile(id: said?.id ?? "", traits: said?.traits ?? ModelTraits(), context: said?.context)
+        check(profile.thinking.value == .always && profile.thinking.source == .engine && profile.sees && profile.efforts == ["low", "high", "max"], "It always thinks, by its own word, at three efforts")
+        check((Recipe.piModel(profile, context: 81_905)["compat"] as? [String: String])?["thinkingFormat"] == "openai", "Pi asks it by effort, as it has no switch")
+    }
+
     /// `/status` in the words of a chat's turn.
     private static func splashSays() {
         func status(_ active: String, _ weights: String = #""released":false,"restoring":false"#) -> SplashStatus? {
@@ -181,6 +195,70 @@ extension Tests {
         check(EngineTurnActivity.says(SplashEngine(folder: URL(fileURLWithPath: "/nowhere"), helper: "")) && !EngineTurnActivity.says(FakeEngine(kind: .ollama, answer: { _ in Catalog(state: .ready) })), "It is asked for that, as oMLX is")
     }
 
+    /// The draft of a model that lies in oMLX's folder: found where it may be, and said to be missing before anything starts.
+    @MainActor private static func splashDrafts(_ root: URL) async throws {
+        let all = [SplashFamily(name: "Qwen3.8-27B", drafts: ["incoai/Qwen3.8-27B-DFlash2"]), SplashFamily(name: "Qwen4-35B-A3B", drafts: ["incoai/Qwen4-35B-A3B-DFlash2", "RadixArk/Qwen4-35B-A3B-Dflash2"]),
+                   SplashFamily(name: "Qwen3.5-122B-A10B", drafts: ["incoai/Ornith-1.5-122B-DFlash2"]), SplashFamily(name: "Muse-Glimmer-1.5-30B", drafts: ["meta-models/Muse-Glimmer-1.5-30B-assistant"]),
+                   SplashFamily(name: "NemoChonk-Nano-95B-A7B", drafts: ["tlwu/NemoChonk-Nano-95B-A7B-DFlash2"])]
+        let named = ["mlx-community/NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp", "mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit", "ornith-ai/Ornith-1.5-122B-MLX-4bit", next4, "owner/Other-7B"].map { SplashFamily.of($0, among: all)?.name }
+        check(named == ["NemoChonk-Nano-95B-A7B", "Muse-Glimmer-1.5-30B", "Qwen3.5-122B-A10B", "Qwen4-35B-A3B", nil], "A model's family is known by its name: \(named)")
+        let rig = try SplashRig(root, "drafts"), omlx = root.appendingPathComponent("omlx-models"), hub = root.appendingPathComponent("hub")
+        func files(_ folder: URL) throws {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in ["config.json", "model.safetensors"] { try Data(repeating: 1, count: 2_000).write(to: folder.appendingPathComponent(name)) }
+        }
+        let family = all[1]
+        check(family.draft(folders: [omlx], hub: hub.path) == nil, "Without its draft there is none")
+        try files(omlx.appendingPathComponent("RadixArk/Qwen4-35B-A3B-Dflash2"))
+        let old = omlx.appendingPathComponent("RadixArk/Qwen4-35B-A3B-Dflash2").path
+        check(family.draft(folders: [omlx], hub: hub.path) == .folder(old), "One it had before stands in, where it lies in oMLX's folder")
+        let cached = hub.appendingPathComponent("models--incoai--Qwen4-35B-A3B-DFlash2")
+        try files(cached.appendingPathComponent("snapshots/abc123"))
+        check(family.draft(folders: [omlx], hub: hub.path) == .folder(old), "Files that nothing names are none")
+        try fm.createDirectory(at: cached.appendingPathComponent("refs"), withIntermediateDirectories: true)
+        try "abc123".write(to: cached.appendingPathComponent("refs/main"), atomically: true, encoding: .utf8)
+        check(family.draft(folders: [omlx], hub: hub.path) == .hub, "Its own goes before, where Hugging Face's programs keep it")
+
+        // As the installed Splash says it itself.
+        try splashParts(rig, "\(qwen)\tQwen3.8-27B\t36\t22\tStrongest at this size, slower\n\(next4)\tQwen4-35B-A3B\t24\t33\tNewest\n")
+        try rig.list()
+        try files(omlx.appendingPathComponent(qwen))
+        try files(omlx.appendingPathComponent(next4))
+        let found = await SplashShelf.shared.models(rig.site, folders: [omlx])
+        check(found.map(\.id) == [qwen, next4] && found.allSatisfy { $0.folder == omlx.appendingPathComponent($0.id).path }, "Models of oMLX's folder that Splash suggests are there to choose: \(found)")
+        check(found[0].lacks == "incoai/Qwen3.8-27B-DFlash2" && found[1].lacks == nil && found[1].draft == old, "of one the draft is missing, of the other it is in oMLX's folder too: \(found.map { $0.lacks ?? $0.draft ?? "-" })")
+        check(SplashRoom.of(found[0], beside: []) == .draft("incoai/Qwen3.8-27B-DFlash2") && !rig.calls.contains { $0.hasPrefix("serve") }, "That is known before anything starts")
+        check(await SplashServer.bring(found[1], rig.site) == .done && rig.calls.last?.contains("--model-dir \(omlx.appendingPathComponent(next4).path) --draft-model \(old) --port") == true, "The other starts with both folders: \(rig.calls.last ?? "-")")
+        _ = await SplashStarts.shared.stop(rig.site)
+        check(rig.server() == nil, "and is stopped again")
+    }
+    private static let next4 = "mlx-community/Qwen4-35B-A3B-4bit"
+    /// Splash's parts beside the stand-in: its installer, the families it knows, what it suggests, and a Python.
+    private static func splashParts(_ rig: SplashRig, _ suggested: String) throws {
+        let install = rig.dir.appendingPathComponent("install"), python = rig.dir.appendingPathComponent("python/bin")
+        for folder in [install, python, rig.dir.appendingPathComponent("models")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/engines/splash-models-stand-in.py"), to: install.appendingPathComponent("models.py"))
+        try """
+            from types import SimpleNamespace as Family
+            FAMILIES = (Family(name="Qwen3.8-27B", draft_repo="incoai/Qwen3.8-27B-DFlash2", former_drafts=()),
+                        Family(name="Qwen4-35B-A3B", draft_repo="incoai/Qwen4-35B-A3B-DFlash2", former_drafts=("RadixArk/Qwen4-35B-A3B-Dflash2",)))
+            """.write(to: install.appendingPathComponent("families.py"), atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n".write(to: python.appendingPathComponent("python3"), atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.appendingPathComponent("python3").path)
+        try suggested.write(to: install.appendingPathComponent("suggested-models.tsv"), atomically: true, encoding: .utf8)
+    }
+
+    /// The memory for a start beside what other engines hold, on a Mac that can give 72 GB to models.
+    private static func splashRooms() {
+        let gigabyte = 1 << 30, mac = UInt64(72 * gigabyte), held = [SplashRoom.Held(kind: .omlx, model: "Big-30B", bytes: 39 * gigabyte / 2)]
+        func room(_ gigabytes: Int?, _ held: [SplashRoom.Held]) -> SplashRoom { SplashRoom.of(SplashModel(id: qwen, bytes: gigabytes.map { $0 * 1_000_000_000 }), beside: held, mac: mac) }
+        check(room(58, []) == .free(nil), "Alone Splash takes what it plans for itself")
+        check(room(20, held) == .free(52), "Beside another engine's model it gets what is left, as it plans for the whole Mac otherwise: \(room(20, held))")
+        check(room(58, held) == .full(held), "Where both don't fit, that one has to go first: nothing starts")
+        check(room(nil, held) == .free(52), "Of a model whose size nobody knows Splash says itself whether it fits")
+        check(SplashRoom.words(qwen, held) == "There isn’t enough memory for \(qwen) beside what other engines hold. Unloading Big-30B in oMLX frees 19.5 GB.", "It is said in one sentence, with what frees how much: \(SplashRoom.words(qwen, held))")
+    }
+
     // MARK: Starting
 
     @MainActor private static func splashStarts(_ root: URL) async throws {
@@ -188,7 +266,7 @@ extension Tests {
         try rig.list(qwen, gguf)
         try rig.behave([qwen: ["load": 0.6], gguf: ["load": 0.3]])
         let before = await rig.engine.catalog(for: "claude")
-        check(before.state == .ready && before.models.map(\.id) == [qwen, gguf] && before.models[0].size == 20_320_000_000 && rig.calls == ["list"], "Its models are listed without a server: \(before.models.map(\.id)), \(rig.calls)")
+        check(before.state == .ready && before.models.map(\.id) == [qwen, gguf] && before.models[0].size == 2_320_000_000 && rig.calls == ["list"], "Its models are listed without a server: \(before.models.map(\.id)), \(rig.calls)")
         _ = await rig.engine.catalog(for: "claude")
         check(rig.calls == ["list"], "Splash is asked for them once: \(rig.calls)")
         let model = rig.dir.appendingPathComponent("models/owner", isDirectory: true)
@@ -384,6 +462,7 @@ extension Tests {
         let list = await engine.catalog(for: "claude"), model = list.models.first
         check(model?.loaded == true && model?.served == false && model?.limit == 131_072 && model?.footprint == 21_474_836_480 && model?.traits.efforts == ["low", "high", "xhigh"], "Its model says what it can do and what it takes: \(String(describing: model))")
         check(engine.target?.splash == true && engine.target?.name == "Splash" && EngineTurnActivity.says(engine), "Harnesses get the same recipes, and chats the same words")
+        check(await SplashSaid.window(engine) == 131_072, "and its window is asked for before a message, as the person may start it again with another")
         let active = await engine.activity(), gone = await engine.change(.unload, qwen), rests = await engine.holds([qwen]), back = await engine.change(.load, qwen), holds = await engine.holds([qwen])
         check(active == 0 && gone == .done && rests == false && back == .done && holds == true && theirs.isRunning, "It gives its memory back and takes it again: \(gone) \(back)")
     }
@@ -508,16 +587,12 @@ extension Tests {
 
     /// Models got and deleted by Splash's own installer, on a stand-in for that too.
     @MainActor private static func splashGets(_ root: URL) async throws {
-        let rig = try SplashRig(root, "gets"), install = rig.dir.appendingPathComponent("install"), python = rig.dir.appendingPathComponent("python/bin")
-        for folder in [install, python, rig.dir.appendingPathComponent("models")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
-        try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/engines/splash-models-stand-in.py"), to: install.appendingPathComponent("models.py"))
-        try "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n".write(to: python.appendingPathComponent("python3"), atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.appendingPathComponent("python3").path)
-        try """
+        let rig = try SplashRig(root, "gets"), install = rig.dir.appendingPathComponent("install")
+        try splashParts(rig, """
             \(qwen)\tQwen3.8-27B\t36\t22\tStrongest at this size, slower
             unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS\tQwen3.8-27B\t24\t16\tStrongest at this size, slower
             \(gguf)\tQwen4-35B-A3B\t24\t37\tNewest, 1M-token context
-            """.write(to: install.appendingPathComponent("suggested-models.tsv"), atomically: true, encoding: .utf8)
+            """)
         func goes(_ behave: [String: Any]) throws { try JSONSerialization.data(withJSONObject: behave).write(to: rig.dir.appendingPathComponent("installer.json")) }
         func desk() -> SplashDesk {
             let desk = SplashDesk(rig.folder)
@@ -570,11 +645,15 @@ extension Tests {
 
         // The draft that a model of oMLX's folder lacks.
         let theirs = SplashModel(id: qwen, bytes: 20_000_000_000, folder: "/omlx/" + qwen)
-        third.lacks("incoai/Qwen3.8-27B-DFlash2", for: theirs)
+        third.lacks("incoai/Qwen3.8-27B-DFlash2", for: theirs, asker: .main)
+        check(third.wanting?.words == "Splash writes this model with a small second one, its draft, which isn’t on this Mac: incoai/Qwen3.8-27B-DFlash2, about 2 GB, from Hugging Face. Splash starts once it is here.", "The draft is asked about before a start: \(third.wanting?.words ?? "-")")
         let line = SplashModelsSheet.lines(third, memory: 48, here: []).first
         check(line?.id == "incoai/Qwen3.8-27B-DFlash2" && line?.size == 2_000_000_000 && line?.draftFor == qwen, "A draft that is missing stands first, with about its size: \(String(describing: line))")
-        third.get("incoai/Qwen3.8-27B-DFlash2", size: 2_000_000_000, draftFor: qwen)
+        let arrived = Shared<[String]>([])
+        third.arrived = { id in arrived.update { $0.append(id) } }
+        if let wanting = third.wanting { third.fetch(wanting) }
         check(await splashSoon { third.loads.isEmpty && third.missing.isEmpty } && rig.calls.last == "models component --kind draft --repo incoai/Qwen3.8-27B-DFlash2", "It is got alone: \(rig.calls.last ?? "-")")
+        check(arrived.get() == [qwen] && third.wanting == nil, "and then its model starts: \(arrived.get())")
 
         // Deleted, after one question.
         let model = SplashModel(id: qwen, bytes: 20_320_000_000)
@@ -592,6 +671,70 @@ extension Tests {
         check(gone == nil && left == [gguf], "Deleted, it is off the list: \(gone ?? "") \(left)")
     }
 
+    /// A context window chosen for a model: given as it starts, and the longest that fits offered where it is too long.
+    @MainActor private static func splashContexts(_ root: URL) async throws {
+        func offers(_ window: Int?) -> [String] { SplashModel(id: qwen, window: window).contexts.map(Catalog.size) }
+        check(offers(1_048_576) == ["128K", "256K", "1M"] && offers(262_144) == ["128K", "256K"] && offers(nil) == ["128K", "256K"] && offers(40_960).isEmpty, "Two that an agent can work with, and the whole one where it is longer: \(offers(1_048_576))")
+        let rig = try SplashRig(root, "contexts"), folder = root.appendingPathComponent("contexts/coffee-store").path, card = rig.dir.appendingPathComponent("models/" + qwen)
+        for each in [folder, card.path] { try fm.createDirectory(atPath: each, withIntermediateDirectories: true) }
+        try #"{"text_config":{"max_position_embeddings":1048576}}"#.write(to: card.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        try rig.list(qwen)
+        try rig.behave([qwen: ["most": 98_400, "model": ["max_model_len": 81_905, "context_length": 81_905]]])
+        var services = inert
+        services.activity = { await $0.activity() }
+        let state = PickerState(store: Store(root.appendingPathComponent("contexts-config")), handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services,
+                                engines: { kind, _ in kind == .splash ? rig.engine as any Engine : FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline) }) })
+        state.projects = [Project(path: folder)]
+        state.path = folder
+        state.take(.splash, model: qwen)
+        await state.settled()
+        check(await splashSoon { rig.server()?.phase == .ready && state.changesElsewhere.isEmpty }, "It runs with what Splash gave it")
+        await state.refresh()
+        func row() -> ModelChoices.Row? { ModelChoices(state, conversation: nil).rows.first { $0.model == qwen } }
+        check(row()?.contexts == [131_072, 262_144, 1_048_576] && row()?.context == nil && state.catalog.model(qwen)?.limit == 81_905, "Its row has the windows to choose from, and Splash's own choice stands: \(String(describing: row()?.contexts))")
+        state.choose(context: 262_144, for: qwen)
+        check(await splashSoon { state.splashDesk.narrow != nil }, "One that is too long is refused")
+        check(state.splashDesk.narrow == .init(model: qwen, asked: 262_144, fits: 98_304, asker: .main) && rig.calls.last?.hasSuffix("--max-context 262144 --port \(rig.engine.port() ?? 0) --offline") == true,
+              "with the longest that fits, in whole K, to choose instead: \(String(describing: state.splashDesk.narrow)) \(rig.calls.last ?? "-")")
+        check(state.notice == "There is memory for a context window of 96K at the most for \(qwen) now.", "and it is said: \(state.notice)")
+        state.choose(context: 98_304, for: qwen)
+        check(await splashSoon { rig.server()?.phase == .ready && state.changesElsewhere.isEmpty } && rig.calls.last?.contains("--max-context 98304") == true, "That one starts")
+        await state.refresh()
+        check(state.catalog.model(qwen)?.limit == 98_304 && row()?.context == 98_304, "and is what the harnesses are told: \(state.catalog.model(qwen)?.limit ?? 0)")
+        // A chat whose harness was told the window of before: the bar says that one, and before its next message the harness starts again.
+        let made = Shared(0), vibe = OpenChat.still(folder: folder, model: qwen, tool: "vibe", phase: .running, engine: rig.engine)
+        state.terminals.add(vibe)
+        state.network.set(vibe.id, NetSwitches())
+        let talk = ChatSessionController(harness: "vibe", folder: folder, model: qwen) { _ in made.update { $0 += 1 }; return FakeChatEngine() }
+        vibe.enterChat(talk, resting: false)
+        talk.begin()
+        check(await splashSoon { talk.running } && vibe.told == 98_304 && made.get() == 1, "Its harness is told the window as it starts: \(vibe.told ?? 0)")
+        state.choose(context: nil, for: qwen)
+        check(await splashSoon { rig.calls.last?.contains("--max-context") == false && rig.server()?.phase == .ready && state.changesElsewhere.isEmpty }, "Splash starts again with another")
+        await state.refresh()
+        check(state.catalog.model(qwen)?.limit == 81_905 && state.harnessWindow(vibe)?.size == 98_304 && state.listedWindow(vibe) == 98_304 && made.get() == 1, "The bar goes on saying what the harness goes by: \(state.harnessWindow(vibe)?.size ?? 0)")
+        try await talk.send("Round the total once")
+        check(made.get() == 2 && vibe.told == 81_905 && state.harnessWindow(vibe)?.size == 81_905, "Before its next message the harness has started again, and knows the new one: \(made.get()) \(vibe.told ?? 0)")
+        try? await talk.send("And say so")
+        check(made.get() == 2, "Once is enough")
+        state.terminals.close(vibe)
+        state.choose(context: 98_304, for: qwen)
+        check(await splashSoon { rig.calls.last?.contains("--max-context 98304") == true && rig.server()?.phase == .ready && state.changesElsewhere.isEmpty }, "The window from before again")
+        // With a chat at work the person is asked.
+        let chat = OpenChat.still(folder: folder, model: qwen, tool: "claude", phase: .running, engine: rig.engine)
+        state.terminals.add(chat)
+        state.network.set(chat.id, NetSwitches())
+        chat.loads = true
+        let pid = rig.server()?.pid
+        state.choose(context: nil, for: qwen)
+        check(await splashSoon { state.unloadRequest != nil } && state.unloadRequest?.title == "Start \(qwen) again?" && state.unloadRequest?.act == "Start Again" && rig.server()?.pid == pid, "With a chat at work it asks before it starts again: \(state.unloadRequest?.message ?? "-")")
+        chat.loads = false
+        state.confirmUnload()
+        check(await splashSoon { rig.server().map { $0.pid != pid && $0.phase == .ready } == true && state.changesElsewhere.isEmpty } && rig.calls.last?.contains("--max-context") == false, "Automatic is Splash's own choice again: \(rig.calls.last ?? "-")")
+        state.terminals.close(chat)
+        _ = await rig.engine.change(.unload, qwen)
+    }
+
     // MARK: The window
 
     @MainActor private static func splashWindow(_ root: URL) async throws {
@@ -599,7 +742,7 @@ extension Tests {
         for each in [folder, docs] { try fm.createDirectory(atPath: each, withIntermediateDirectories: true) }
         try rig.list(qwen, gguf)
         try rig.behave([qwen: ["load": 0.6], gguf: ["load": 0.6]])
-        let big = EngineLog(), held = Catalog(state: .ready, models: [Model(id: "Big-30B", alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 30 << 30)], engine: "oMLX")
+        let big = EngineLog(), holds = Shared(0), held = Catalog(state: .ready, models: [Model(id: "Big-30B", alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 30 << 30)], engine: "oMLX")
         var services = inert
         services.present = { $0.present() }
         services.load = { await $0.change(.load, $1) }
@@ -609,7 +752,7 @@ extension Tests {
                                 engines: { kind, _ in kind == .splash ? rig.engine as any Engine : FakeEngine(kind: kind, answer: { _ in
                                     guard kind == .omlx else { return Catalog(state: .offline) }
                                     var now = held
-                                    if big.all.contains("unload Big-30B") { now.models[0].loaded = false }
+                                    (now.models[0].loaded, now.models[0].size) = (holds.get() > 0 && !big.all.contains("unload Big-30B"), max(1, holds.get()) << 30)
                                     return now
                                 }, log: big) })
         state.projects = [Project(path: folder), Project(path: docs)]
@@ -678,14 +821,23 @@ extension Tests {
         check(idle == nil && rig.calls.count == count, "and the next one at once")
         check(state.splash(OpenChat.still(folder: folder, model: "Big-30B", phase: .running, engine: state.engines(.omlx, state.store))) == nil, "A chat on another engine is let be")
 
-        // No memory, which oMLX has.
+        // Too little memory, by Splash's own word.
         try rig.behave([gguf: ["failure": ["kind": "host_memory", "message": "x"]]])
-        await state.list(state.engines(.omlx, state.store), for: "claude")
-        let lacks = await state.splash(next)?()
-        check(lacks?.hasSuffix("Unloading Big-30B in oMLX frees memory.") == true, "Whose models hold the memory is said, and nothing is unloaded: \(lacks ?? "-")")
-        check(state.splashDesk.lacking == .init(model: gguf, held: [.init(kind: .omlx, model: "Big-30B")], asker: .main), "and a button offers to: \(String(describing: state.splashDesk.lacking))")
+        let short = await state.splash(next)?()
+        check(short?.hasSuffix("Quitting apps you do not need frees memory.") == true && state.splashDesk.lacking == nil, "Where no other engine holds a model, other apps do: \(short ?? "-")")
+        // oMLX has a model, and both don't fit: that is said before anything starts.
+        try rig.behave([:])
+        holds.set(4_000)
+        let before = rig.calls.count, lacks = await state.splash(next)?()
+        check(lacks?.hasSuffix("Unloading Big-30B in oMLX frees 4000 GB.") == true && rig.calls.count == before, "Whose models hold the memory is said, nothing is started, and nothing unloaded: \(lacks ?? "-")")
+        check(state.splashDesk.lacking == .init(model: gguf, held: [.init(kind: .omlx, model: "Big-30B", bytes: 4_000 << 30)], asker: .main), "and a button offers to: \(String(describing: state.splashDesk.lacking))")
+        // One that leaves room enough: Splash is told how much.
+        holds.set(1)
+        let fits = await state.splash(next)?(), room = Int(clamping: OllamaEngine.graphicsMemory >> 30) - 1
+        check(fits == nil && rig.calls.last?.contains("--max-memory \(room)G") == true, "Beside a small one it starts, with a limit: \(fits ?? "") \(rig.calls.last ?? "-")")
+        holds.set(4_000)
         for chat in state.terminals.chats { state.terminals.close(chat) }
-        _ = await rig.engine.change(.unload, qwen)
+        _ = await rig.engine.change(.unload, gguf)
         // The person takes it: oMLX's goes, and then Splash starts.
         try rig.behave([:])
         if let lacking = state.splashDesk.lacking { state.makeRoom(lacking) }

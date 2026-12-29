@@ -5,7 +5,7 @@ Beside it lie `list.txt`, which `list` prints, `behave.json`, which says how a m
 `runtime`, the folder of locks and records (install/launcher.py, `serve`; server/serve_record.py). A server holds its port's lock for as long
 as it runs, writes its record in phases, answers what server/server.py answers, and ends with SIGINT, SIGTERM, or the process that
 SPLASH_APP_PID names. `behave.json` has for a model any of: "load", the seconds until it is ready; "failure", the record's failure; "quit",
-an exit status without a word; "deaf", which ignores the end of that process; "status", what /status adds. So does `status.json`, at once.
+an exit status without a word; "deaf", which ignores the end of that process; "most", the longest context window that fits; "status", what /status adds. So does `status.json`, at once.
 """
 import fcntl, json, os, select, signal, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -132,6 +132,12 @@ record("starting")
 if "quit" in behave:
     os._exit(behave["quit"])
 time.sleep(behave.get("load", 0) / 3)
+wanted = int(named("--max-context") or 0)
+if "most" in behave and wanted > behave["most"]:
+    record("failed", failure={"kind": "context_budget", "bound": "device_memory", "required_bytes": 0, "budget_bytes": 0, "plan_context_tokens": behave["most"], "message": "the context does not fit"})
+    os._exit(1)
+if wanted:
+    behave["model"] = {**behave.get("model", {}), "max_model_len": wanted, "context_length": wanted}
 if "failure" in behave:
     record("failed", failure=behave["failure"])
     os._exit(1)

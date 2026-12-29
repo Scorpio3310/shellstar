@@ -232,7 +232,9 @@ enum ChatProse {
             let used = letters(font, look.strong)
             var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: strong ? look.title ?? colour : colour]
             bold = strong ? bold ?? out.length : nil
-            if look.marker != nil, let bold { attributes[.chatStrong] = bold }
+            // Marker's ground is for what begins an item, a paragraph or a line of it. Small models set half their words in bold, and a
+            // ground behind them all is patches.
+            if look.marker != nil, let bold, bold == 0 || out.mutableString.character(at: bold - 1) == 10 { attributes[.chatStrong] = bold }
             if !coded, other != nil || strong && look.wide != nil, !text.isEmpty { attributes[.kern] = room(text, used, as: letters(other ?? font, look.wide ?? look.strong)) }
             if coded {
                 if let ink = look.code.ink { attributes[.foregroundColor] = ink }

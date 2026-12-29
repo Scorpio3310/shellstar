@@ -423,7 +423,7 @@ extension Tests {
 
     /// What the styles draw besides letters is where it belongs, and find's marks and a selection are the same over it as on the page.
     @MainActor private static func readingGrounds() {
-        let text = "### Head\n\nSome **bold words** and `code` here\n\nMore"
+        let text = "### Head\n\n**bold words** and `code` here\n\nMore **than these** there"
         func at(_ rep: NSBitmapImageRep, _ view: NSView, _ x: CGFloat, _ y: CGFloat) -> [Int] {
             let scale = CGFloat(rep.pixelsWide) / view.bounds.width, found = rep.colorAt(x: Int(x * scale), y: Int(y * scale))
             return [found?.redComponent, found?.greenComponent, found?.blueComponent, found?.alphaComponent].map { Int((($0 ?? 0) * 255).rounded()) }
@@ -441,20 +441,21 @@ extension Tests {
                 guard let view = parts(host, ChatProseTextView.self).first, let layout = view.layoutManager, let container = view.textContainer else { return [:] }
                 func box(_ words: String) -> NSRect { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: (view.string as NSString).range(of: words), actualCharacterRange: nil), in: container) }
                 let bold = box("bold words"), code = box("code"), head = box("Head"), left = container.lineFragmentPadding
-                if selected { view.setSelectedRange((view.string as NSString).range(of: "Some bold words and")) }
+                if selected { view.setSelectedRange((view.string as NSString).range(of: "bold words and")) }
                 guard let rep = drawn(view, dark) else { return [:] }
                 let letter = layout.glyphIndexForCharacter(at: (view.string as NSString).range(of: "code").location), font = view.textStorage?.attribute(.font, at: (view.string as NSString).range(of: "code").location, effectiveRange: nil) as? NSFont
                 // Where the ground of code begins.
                 let top = layout.lineFragmentRect(forGlyphAt: letter, effectiveRange: nil).minY + layout.location(forGlyphAt: letter).y - (font?.ascender ?? 0) - 2
                 // Between the two words, over the small letters.
-                let middle = box("bold").maxX + 2
-                return ["ground": at(rep, view, middle, bold.minY + 3), "before": at(rep, view, bold.minX - 5, bold.minY + 3), "edge": at(rep, view, bold.minX - 1.5, bold.minY + 3),
+                let middle = box("bold").maxX + 2, later = box("than these")
+                return ["ground": at(rep, view, middle, bold.minY + 3), "later": at(rep, view, box("than").maxX + 2, later.minY + 3), "before": at(rep, view, bold.minX - 5, bold.minY + 3), "edge": at(rep, view, bold.minX - 1.5, bold.minY + 3),
                         "bar": left >= 12 ? at(rep, view, left - 10, head.minY + 10) : [0, 0, 0, 0], "rule": at(rep, view, 300, head.minY + 24.4), "frame": at(rep, view, code.midX, top + 0.6)]
             }
             let all = Dictionary(uniqueKeysWithValues: ChatReading.allCases.map { ($0, colours($0)) }), none = [0, 0, 0, 0]
             for (reading, found) in all {
                 let look = reading.look
                 check((found["ground"] != none) == (look.line.marker != nil) && (found["edge"] != none) == (look.line.marker != nil) && found["before"] == none, "Bold words stand on a ground in Marker, a little wider than they are, \(reading.name): \(found)")
+                check(found["later"] == none, "but not those within a line: a small model has many, \(reading.name): \(found["later"] ?? [])")
                 check((found["bar"] != none) == look.barred && (found["rule"] != none) == (reading == .ink), "A bar beside a heading in Marker, a rule under it in Ink, \(reading.name)")
             }
             check(all[.ink]?["frame"] != none && all[.ink]?["frame"] != all[.plain]?["frame"], "Code in Ink has a frame: \(all[.ink] ?? [:])")

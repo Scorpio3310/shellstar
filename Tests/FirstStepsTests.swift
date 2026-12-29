@@ -26,6 +26,7 @@ extension Tests {
         try await firstStepsRepeat(temp)
         try await firstStepsWords(temp)
         try await firstStepsWindow(temp)
+        try await firstStepsWide(temp)
     }
 
     // MARK: What they stand on
@@ -698,6 +699,35 @@ extension Tests {
         check(await soon { has("Go On") } && press("Put First Steps away") && state.firstStepsCard == nil, "whose × puts it away")
         check(await soon { !has("Go On") } && press("First Steps…") && state.firstStep == .model && state.firstSteps.again, "After that it shows them again")
     }
+    /// In a wide window the example stands in the column that a chat has, not from edge to edge.
+    @MainActor private static func firstStepsWide(_ temp: URL) async throws {
+        let mac = StepsMac(temp.appendingPathComponent("first-steps/wide")), state = mac.state
+        await mac.begin()
+        state.setNewChats(.chat)
+        let size = CGSize(width: 1700, height: 900), window = LauncherWindow.make(root: MainView(state: state), size: size)
+        defer { window.contentViewController = nil; window.close() }
+        func asked(_ on: Bool) { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface") }
+        asked(true)
+        defer { asked(false) }
+        func place(_ words: String) async -> NSRect? {
+            for _ in 0 ..< 200 {
+                if let node = stepsSaid(window).first(where: { $0.words.hasPrefix(words) })?.node, let frame = node.accessibilityFrame?(), frame.width > 0 { return frame.offsetBy(dx: -window.frame.minX, dy: 0) }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            return nil
+        }
+        let left = FirstStepsView.column(size.width) + 1, middle = (left + size.width) / 2, half = ChatColumn.width / 2 + 1
+        let first = await place("The total is a cent too high. Find out why and fix it."), says = await place("I’ll look at how the cart adds up.")
+        check(first.map { abs($0.maxX - (middle + ChatColumn.width / 2)) < 16 } == true && says.map { abs($0.minX - (middle - ChatColumn.width / 2)) < 3 } == true,
+              "The example's words begin and end where a chat's do: \(first ?? .zero) \(says ?? .zero), the middle is \(middle)")
+        state.nextFirstStep()
+        state.nextFirstStep()
+        let asks = await place("What was it?")
+        check(state.firstStep == .look && asks.map { $0.maxX <= middle + half && $0.maxX > middle } == true, "So does the reply beside the look: \(asks ?? .zero)")
+        state.nextFirstStep()
+        let site = await place("registry.npmjs.org")
+        check(state.firstStep == .network && site.map { $0.minX >= middle - half } == true, "and the Network page isn't wider either: \(site ?? .zero)")
+    }
     /// Every element of a window as VoiceOver has it: what it is called, and how it is pressed.
     @MainActor private static func stepsSaid(_ window: NSWindow) -> [(node: StepsAccessibility, words: String)] {
         func walk(_ object: NSObject, _ depth: Int = 0) -> [(node: StepsAccessibility, words: String)] {
@@ -747,6 +777,7 @@ extension Tests {
         for (size, word) in [(whole, ""), (narrow, "-778"), (least, "-least")] {
             for step in FirstStep.allCases { all.append(("\(step.rawValue)\(word)", size, usual.state, at(step))) }
         }
+        for step in [FirstStep.model, .look, .network, .begin] { all.append(("\(step.rawValue)-wide", CGSize(width: 1710, height: 1000), usual.state, at(step))) }
         all.append(("2-terminal", whole, usual.state, at(.place) { $0.setNewChats(.terminal) }))
         all.append(("3-colour", whole, usual.state, at(.look) { $0.setReading(.colour); $0.firstSteps.acts = .reads }))
         all.append(("4-blocked", whole, usual.state, at(.network) { $0.setReading(.plain); $0.network.policy.blockNewChats = true }))
@@ -808,4 +839,5 @@ extension Tests {
     @objc optional func accessibilityLabel() -> String?
     @objc optional func accessibilityValue() -> Any?
     @objc optional func accessibilityPerformPress() -> Bool
+    @objc optional func accessibilityFrame() -> NSRect
 }

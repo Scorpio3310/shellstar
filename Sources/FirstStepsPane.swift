@@ -18,6 +18,14 @@ struct FirstStepsPane: View {
     }
 }
 
+private extension View {
+    /// In the column that a chat has in the app: no wider than there, in the middle, with the same room at its sides. In a wide window or
+    /// in full screen the example would else go from one edge to the other, as no chat does.
+    func firstColumn(margin: CGFloat = ChatColumn.margin) -> some View {
+        frame(maxWidth: ChatColumn.width, alignment: .leading).padding(.horizontal, margin).frame(maxWidth: .infinity)
+    }
+}
+
 /// The names that the example has in its field: what is chosen, or while that is missing what is suggested.
 @MainActor struct FirstNames {
     var harness: String, model: String
@@ -97,7 +105,6 @@ private struct FirstField: View {
             .font(.system(size: 12.5)).padding(.leading, 14).padding(.trailing, 9).padding(.bottom, 9)
         }
         .lineLimit(1).chatLifted(radius: ChatRadius.composer)
-        .padding(.horizontal, 16).padding(.bottom, 16)
         .accessibilityHidden(true)
     }
 }
@@ -108,7 +115,7 @@ private struct FirstStar: View {
     let scene: AsterScene
     var body: some View {
         FirstAster(scene: scene, moves: state.asterMoves).frame(width: CGFloat(AsterArt.wide), height: CGFloat(AsterArt.high))
-            .opacity(state.aster ? 1 : 0).padding(.trailing, 30).frame(maxWidth: .infinity, alignment: .trailing).accessibilityHidden(true)
+            .opacity(state.aster ? 1 : 0).padding(.trailing, AsterPlace.end).frame(maxWidth: .infinity, alignment: .trailing).firstColumn().accessibilityHidden(true)
     }
 }
 
@@ -173,11 +180,11 @@ struct FirstExample: View {
                         say("The total is rounded once now, and all 14 tests pass.")
                     }
                 }
-                .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 10)
+                .firstColumn().padding(.top, ChatColumn.over).padding(.bottom, 10)
             }
             .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top).clipped()
             FirstStar(state: state, scene: [.reads: .reads, .edits: .edits, .asks: .asks, .denied: .rest, .runs: .runs, .done: .done][phase] ?? .rest)
-            FirstField(names: names, hint: phase == .asks ? "Tell \(names.harness) what to do instead…" : "Add a message for \(names.harness)…", works: phase != .denied && phase != .done)
+            FirstField(names: names, hint: phase == .asks ? "Tell \(names.harness) what to do instead…" : "Add a message for \(names.harness)…", works: phase != .denied && phase != .done).firstColumn().padding(.bottom, 14)
         }
     }
     private func say(_ words: String) -> some View { Text(words).font(type.wordsFont).lineSpacing(4).fixedSize(horizontal: false, vertical: true) }
@@ -259,11 +266,11 @@ private struct FirstReply: View {
                         .background(ChatColumn.bubble, in: RoundedRectangle(cornerRadius: ChatRadius.bubble)).frame(maxWidth: .infinity, alignment: .trailing)
                     ChatMarkdownView(text: ReadingSettings.sample).environment(\.chatPictured, true)
                 }
-                .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 10)
+                .firstColumn().padding(.top, ChatColumn.over).padding(.bottom, 10)
             }
             .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top).clipped()
             FirstStar(state: state, scene: state.firstSteps.acts)
-            FirstField(names: names, hint: "Add a message for \(names.harness)…")
+            FirstField(names: names, hint: "Add a message for \(names.harness)…").firstColumn().padding(.bottom, 14)
         }
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a reply")
     }
@@ -324,7 +331,7 @@ private struct FirstNetworkPage: View {
                         .networkGroup()
                     }
                 }
-                .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 14)
+                .font(.system(size: 13)).firstColumn(margin: 18).padding(.vertical, 14)
             }
             .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top).clipped()
         }
@@ -408,7 +415,7 @@ private struct FirstWindow: View {
             VStack(alignment: .leading, spacing: 0) {
                 Spacer().frame(height: 130)
                 Text(folder ? "New chat in coffee-store" : "What would you like to do?").font(.system(size: 22, weight: .semibold)).frame(maxWidth: .infinity, alignment: folder ? .center : .leading).padding(.horizontal, 22).padding(.bottom, 14)
-                FirstField(names: names, hint: hint)
+                FirstField(names: names, hint: hint).padding(.horizontal, 16).padding(.bottom, 16)
                 if !folder { Text("Or work in a folder").fontWeight(.semibold).padding(.horizontal, 30).padding(.top, 10) }
                 Spacer()
             }

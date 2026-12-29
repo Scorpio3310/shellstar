@@ -545,8 +545,8 @@ extension Tests {
         }
         func away() async { state.select(Project(path: mac.path("shop"))); await state.settled() }
         await comes("New Chat Without a Project") { state.perform(.looseChat) }
-        check(state.tool == "pi" && state.chosen?.id == large && state.store.harnesses()[mac.folder] == "pi" && state.store.assignments()[mac.folder] == large,
-              "From a project with Claude Code it names Pi and the loaded model: \(state.tool) \(state.chosen?.id ?? "-")")
+        check(state.tool == "pi" && state.chosen?.id == large && state.store.harnesses().isEmpty && state.store.assignments().isEmpty && !fm.fileExists(atPath: mac.folder),
+              "From a project with Claude Code it names Pi and the loaded model, and writes nothing down before the first chat: \(state.tool) \(state.chosen?.id ?? "-")")
         await away()
         await comes("New Chat Without a Project") { state.chatWithoutProject() }
         await comes("The same on the page itself") { state.chatWithoutProject() }
@@ -1196,10 +1196,11 @@ extension Tests {
         mac.state.reload()
         await mac.ready()
         func listed() -> [String] { mac.state.sidebar.map(\.project.name) }
-        let without = listed()
-        check(without.first == "project-1" && without.count == 1 + PickerState.idleProjects && !without.contains("Chats"), "Before the first chat the sidebar has no Chats: \(without)")
+        let without = Array(listed().dropFirst())
+        check(listed().first == "Chats" && without.first == "project-1" && without.count == 1 + PickerState.idleProjects && !mac.state.projects.contains { LooseChats.is($0.path) },
+              "Before the first chat the sidebar has Chats already, above the pinned project, and the list of projects doesn't: \(listed())")
         let chat = await mac.say()
-        check(listed() == ["Chats"] + without, "Chats comes first, above the pinned project, and takes no other's place: \(listed())")
+        check(listed() == ["Chats"] + without, "With the first chat it is where it was, and takes no other's place: \(listed())")
         if let chat { mac.state.requestClose(chat); mac.state.confirmClose() }
         await mac.end()
         for chat in mac.state.terminals.chats { mac.state.requestClose(chat); mac.state.confirmClose() }

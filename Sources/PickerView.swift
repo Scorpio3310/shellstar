@@ -32,7 +32,7 @@ struct PickerView: View {
             }
             if let task = state.later.list.waiting.first(where: { SidebarRow.tag(later: $0.id) == tag }) { return state.show(task) }
             // A search finds a project by its chats too, so the project is looked up among all of them.
-            guard let item = state.projects.first(where: { $0.path == tag }) ?? state.selected.flatMap({ $0.path == tag ? $0 : nil }) else { return }
+            guard let item = state.projects.first(where: { $0.path == tag }) ?? tag.flatMap({ LooseChats.is($0) ? Project(path: $0) : nil }) else { return }
             // The list moves its own selection with the arrow keys while it has the keyboard, and they go on through it. A
             // click on a project is to write there.
             let click = [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type)

@@ -5,9 +5,11 @@ import SwiftUI
 // under the field, as on every page (ProjectWord.swift). Under it is the way to a folder, and at the foot what helps a first start.
 
 extension PickerState {
-    /// The page stands for a window without a project: Chats is not in the list, and nothing of it is on the disk before its first
-    /// chat begins (`beginChats`).
-    var starts: Bool { !path.isEmpty && LooseChats.is(path) && !projects.contains { $0.path == path } }
+    /// The page of the chats without a project is shown before there are any: Chats is not in the list, and nothing of it is on the
+    /// disk before its first chat begins (`beginChats`). Its row stands in the sidebar all the same.
+    var unmade: Bool { !path.isEmpty && LooseChats.is(path) && !projects.contains { $0.path == path } }
+    /// That page stands for a window without a project.
+    var starts: Bool { unmade && projects.isEmpty }
     /// No project is chosen: there is none, or the chosen one has gone. The page is there to write on.
     func standAtStart() {
         guard selected == nil, filter.isEmpty else { return }

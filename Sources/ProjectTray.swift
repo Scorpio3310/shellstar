@@ -116,7 +116,7 @@ struct ProjectTrayLine: View {
 
     var body: some View {
         let settings = given ?? ProjectSetting.all(state), loose = LooseChats.is(state.path), repository = loose ? nil : state.repository
-        let end = repository.map { (ProjectPlaceMenu.said(state, $0).width, ProjectPlaceMenu.said(state, $0, short: true).width) } ?? (loose && !state.starts ? (Self.finder, Self.finder) : (0, 0))
+        let end = repository.map { (ProjectPlaceMenu.said(state, $0).width, ProjectPlaceMenu.said(state, $0, short: true).width) } ?? (loose && !state.unmade ? (Self.finder, Self.finder) : (0, 0))
         let room = ProjectTrayRoom.of(width, settings, end: end)
         let first = settings.filter { ProjectTrayRoom.reach.contains($0.kind) }, rest = settings.filter { !ProjectTrayRoom.reach.contains($0.kind) }
         ProjectTrayRows(first: room.rows == 1 ? nil : first.count, ends: end.0 > 0) {
@@ -125,7 +125,7 @@ struct ProjectTrayLine: View {
             ForEach(rest) { place($0, room) }
             if let repository { ProjectPlaceMenu(state: state, repository: repository, short: !room.named) }
             // What these chats write is in a folder of the app's that nobody would look for. It is there from the first chat on.
-            if loose, !state.starts { finder }
+            if loose, !state.unmade { finder }
         }
         .padding(.horizontal, ProjectTrayRoom.side).padding(.vertical, ProjectTrayRoom.above)
     }

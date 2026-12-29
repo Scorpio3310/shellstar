@@ -638,7 +638,7 @@ struct Tests {
             if name.hasPrefix("Projects") {
                 let toolbar = window.toolbar?.items ?? []
                 if let list = controls.compactMap({ $0 as? NSOutlineView }).first {
-                    check(list.selectedRow == 0 && list.numberOfRows == 4, "One list of the projects, the pinned one first, without headings · " + name)
+                    check(list.selectedRow == 1 && list.numberOfRows == 5, "One list, Chats first and then the projects, the pinned one before the others, without headings · " + name)
                 }
                 // The title is the selected project, not the app's name.
                 check(!toolbar.isEmpty && window.title == "shellstar", "Window titled with its project, and a native toolbar · " + name)
@@ -774,8 +774,8 @@ struct Tests {
                       "Native sidebar and window title follow project search · " + name)
                 check(children(output).first { $0 is NSSearchField } === searchField, "Sidebar search stays mounted · " + name)
                 state.search = ""
-                settle(0.1) { visibleRows() == 4 }
-                check(visibleRows() == 4, "Clearing search lists every project again · " + name)
+                settle(0.1) { visibleRows() == 5 }
+                check(visibleRows() == 5, "Clearing search lists every project again · " + name)
                 state.path = state.projects[0].path
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
             }
@@ -892,6 +892,13 @@ struct Tests {
                 try render(PickerView(state: state), "Projects-" + suffix + "-NoModel", LauncherLayout.standard, appearance)
                 state.catalog = kept.2
                 try render(PickerView(state: state), "Projects-" + suffix + "-Wide", CGSize(width: 1300, height: 600), appearance)
+                // Beside projects Chats is first, quiet while nobody has used it, and its page is as any other.
+                try render(PickerView(state: state), "Sidebar-Unused-" + suffix, LauncherLayout.standard, appearance)
+                state.path = LooseChats.folder
+                state.settleDraft()
+                try render(PickerView(state: state), "Sidebar-Unused-Page-" + suffix, LauncherLayout.standard, appearance)
+                check(state.unmade && !state.starts && !fm.fileExists(atPath: LooseChats.folder), "The page of the chats that nobody has begun yet, beside projects · " + suffix)
+                state.path = kept.1
                 state.notificationLeave = keptLeave
                 check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
             }
@@ -1867,7 +1874,7 @@ struct Tests {
         picker.open([project, other])
         check(picker.matches.prefix(2).map(\.path) == [project.path, other.path] && picker.path == project.path, "Two folders are listed in the order given")
         // The digit is the project's place in the sidebar, where the folders opened went to the top in the order given.
-        let listed = picker.sidebar.filter { !$0.unlisted }
+        let listed = picker.ownSidebar.filter { !$0.unlisted }
         let place = (listed.firstIndex { $0.project.path == other.path } ?? 9) + 1
         await send(String(place))
         check(listed.filter { !$0.project.pinned }.prefix(2).map(\.project.path) == [project.path, other.path] && place > 1

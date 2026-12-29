@@ -382,8 +382,9 @@ extension PickerState {
     /// The sidebar's projects in their order, each with its chats, as the list shows them now.
     var sidebar: [SidebarGroup] {
         let query = filter, shownID = terminals.shownID
-        // In a window without a project the row of the chats without one is there already: its page is shown.
-        let projects = starts ? [Project(path: path)] + projects : projects
+        // The chats without a project have their row before there are any. A search finds it once there are, or while its page shows.
+        let made = projects.contains { LooseChats.is($0.path) }
+        let projects = made || !query.isEmpty && !unmade ? projects : [Project(path: LooseChats.folder)] + projects
         let listed = Set(projects.map(\.path))
         // The chats under each place, newest first, and the places of chats whose folder is not listed.
         var under: [String: [OpenChat]] = [:], unlisted: [Project] = []
@@ -398,7 +399,7 @@ extension PickerState {
             if !listed.contains(place) && under[place] == nil && later[place] == nil { unlisted.append(Project(path: place)) }
             later[place, default: []].append(task)
         }
-        // The chats without a project first, above the pinned projects, once there are any.
+        // The chats without a project first, above the pinned projects.
         let loose = (projects + unlisted).filter { LooseChats.is($0.path) }, first = Set(loose.map(\.path))
         let order = loose + projects.filter { $0.pinned && !first.contains($0.path) }
             + ranked((projects.filter { !$0.pinned } + unlisted).filter { !first.contains($0.path) })

@@ -91,6 +91,7 @@ extension Tests {
         try await startWords(root, ready)
         try await startEarly(root, ready)
         await startShows(root, ready)
+        try await startRow(root, ready)
     }
 
     /// The page of the chats without a project, before they are one.
@@ -123,7 +124,7 @@ extension Tests {
         try fm.createDirectory(at: shop, withIntermediateDirectories: true)
         state.choose(shop.path)
         await state.settled()
-        check(!state.starts && state.selected?.path == shop.path && state.sidebar.map(\.project.name) == ["shop"], "With a folder open the row of the chats without a project has gone until there are some")
+        check(!state.starts && state.selected?.path == shop.path && state.sidebar.map(\.project.name) == ["Chats", "shop"], "With a folder open the row of the chats without a project stays first")
         state.standAtStart()
         check(state.path == shop.path, "The page doesn't come while a project is chosen")
         state.search = "nothing like it"
@@ -131,7 +132,10 @@ extension Tests {
         check(!state.starts && state.selected == nil, "nor while a search finds none: \(state.path)")
         state.search = ""
         await state.settled()
-        check(state.selected?.path == shop.path, "whose end brings the project back")
+        check(state.selected?.path == shop.path, "whose end brings the project back, not Chats")
+        _ = state.key(StartWords.arrow(18, "1"), focus: .window)
+        await state.settled()
+        check(state.path == shop.path, "A digit goes by the projects")
     }
 
     /// Nothing is made and nobody is asked before the first chat.
@@ -186,7 +190,15 @@ extension Tests {
         let own = StartMac(root, "own", installed: ["claude", "pi"], answers: [.omlx: ready])
         await own.open()
         own.state.reload()
-        check(own.state.tool == "pi" && own.state.chosen?.id == large, "What the app took stands when the settings are read again: \(own.state.tool) \(own.state.chosen?.id ?? "-")")
+        check(own.state.tool == "pi" && own.state.chosen?.id == large, "and stands when the settings are read again: \(own.state.tool) \(own.state.chosen?.id ?? "-")")
+        let said = StartMac(root, "said", installed: ["claude", "pi"], answers: [.omlx: Catalog(state: .offline)])
+        await said.open()
+        said.state.pick(harness: "claude")
+        await said.state.settled()
+        said.answers.set([.omlx: ready])
+        await said.look()
+        if said.state.looseUnsettled { await said.state.settleLoose() }
+        check(said.state.tool == "claude" && said.store.harnesses() == [said.folder: "claude"], "A harness the person chose there stays, also the one the field had already: \(said.state.tool)")
         check(own.state.tool == "pi" && own.store.tool == "claude" && own.store.harnesses().isEmpty, "What the app takes by itself stays with these chats: \(own.state.tool) \(own.store.tool)")
     }
 
@@ -262,6 +274,64 @@ extension Tests {
         check(!mac.state.claudeOverrides.isEmpty && mac.word.act != .overrides, "The line under the field doesn't say it a second time")
     }
 
+    /// Chats stands first in the sidebar beside projects, before a chat without one was ever begun.
+    @MainActor private static func startRow(_ root: URL, _ ready: Catalog) async throws {
+        let mac = StartMac(root, "row", answers: [.omlx: ready])
+        let shop = root.appendingPathComponent("row/shop").path, site = root.appendingPathComponent("row/site").path
+        for path in [shop, site] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true); try mac.store.record(path, time: 100, limit: 20) }
+        let before = try mac.store.projects().map(\.path)
+        await mac.open()
+        let state = mac.state, row = state.sidebar[0]
+        check(state.sidebar.map(\.project.path).first == mac.folder && state.sidebar.count == 3 && row.loose && row.empty && !row.unlisted && !row.folded && state.path != mac.folder && !mac.made, "The row is first beside two projects, quiet, and no folder is made for it")
+        check(state.projects.count == 2 && state.recentFolders.count == 2, "It is no project yet: Open Recent and Go To have two")
+        state.search = "chat"
+        check(!state.sidebar.contains(where: \.loose), "A search finds it once there are such chats, as before")
+        state.search = ""
+        await state.settled()
+
+        // The keys go through it, and its page is an ordinary one.
+        let rows = state.sidebarRows.filter(\.selectable).map(\.id)
+        check(rows.first == mac.folder && rows.count == 3, "The arrows have it among their rows: \(rows.count)")
+        _ = state.key(StartWords.arrow(126), focus: .window)
+        _ = state.key(StartWords.arrow(126), focus: .window)
+        await state.settled()
+        check(state.path == mac.folder && state.unmade && !state.starts && state.sidebarSelection == mac.folder && !state.asksForKeyboard(mac.folder), "Up goes to it, and it keeps the keyboard in the list: \(state.path)")
+        if state.looseUnsettled { await state.settleLoose() }
+        state.settleDraft()
+        check(state.tool == "claude" && state.chosen?.id == large && mac.store.harnesses().isEmpty && mac.store.assignments().isEmpty && !mac.made, "Its page names a harness and a model, and a look at it writes nothing down")
+        check(ProjectWord.of(state).isEmpty && !state.enabled(.remove) && !state.enabled(.pin) && !state.enabled(.showInFinder) && state.enabled(.newChat), "It can't be removed or pinned")
+        check(state.sidebar[0].loose, "and stays")
+        _ = state.key(StartWords.arrow(125), focus: .window)
+        await state.settled()
+        check(state.path != mac.folder && state.selected != nil, "Down leaves it again")
+
+        // Its +, and what is written then.
+        state.newChat(in: row.project)
+        await state.settled()
+        check(state.path == mac.folder && state.drafts.focus == mac.folder && !mac.made, "Its + brings the page, to write on")
+        if state.looseUnsettled { await state.settleLoose() }
+        state.settleDraft()
+        state.pick(harness: "codex")
+        await state.settled()
+        check(state.tool == "codex" && mac.store.tool == "claude" && HarnessPanel.holds(state.path, starts: state.starts) != "New projects begin with it too.", "With projects there a choice is that of these chats alone")
+        state.settleDraft()
+        mac.write("Which beans?")
+        let chat = await mac.enter()
+        check(chat?.folder == mac.folder && chat?.tool == "codex" && mac.made && !state.unmade && state.projects.count == 3, "The first chat makes the folder, and Chats a project like any other")
+        check(state.sidebar.map(\.project.path).first == mac.folder && state.sidebar[0].chats.count == 1 && state.sidebar.count == 3, "in the same row")
+        await mac.end()
+        check(try Set(mac.store.projects().map(\.path)).isSuperset(of: before), "The projects stay in the history")
+
+        // The folders stand a little apart from it, and nothing else does.
+        let window = LauncherWindow.make(root: PickerView(state: state), size: LauncherLayout.standard, appearance: NSAppearance(named: .darkAqua))
+        defer { window.contentViewController = nil; window.close() }
+        // The bubble makes its row a point taller than a folder's in a small sidebar on macOS 27.
+        func apart(_ tall: [CGFloat]) -> Bool { tall.count == 3 && abs(tall[1] - tall[2] - SidebarList.gap) < 1 && abs(tall[0] - tall[2]) <= 1 }
+        for _ in 0 ..< 80 where !apart(StartWords.rows(of: window)) { try? await Task.sleep(for: .milliseconds(25)) }
+        let tall = StartWords.rows(of: window)
+        check(apart(tall), "Between Chats and the first folder are \(SidebarList.gap) points, in that folder's row: \(tall)")
+    }
+
     /// The window is there before the projects are read.
     @MainActor private static func startEarly(_ root: URL, _ ready: Catalog) async throws {
         let shop = root.appendingPathComponent("early/shop").path, site = root.appendingPathComponent("early/site").path
@@ -275,6 +345,9 @@ extension Tests {
         state.reload()
         await state.settled()
         check([shop, site].contains(state.path) && state.drafts.focus != late.folder, "and once they are it opens where the person was last, not on Chats: \(state.path)")
+        for _ in 0 ..< 60 { _ = StartWords.rows(of: window); try? await Task.sleep(for: .milliseconds(25)) }
+        let grown = StartWords.rows(of: window)
+        check(grown.count == 3 && abs(grown[1] - grown[2] - SidebarList.gap) < 1, "The first folder is as tall as the others but for the gap, also when it came after the window: \(grown)")
         let words = mac()
         words.state.standAtStart()
         words.state.settleDraft()
@@ -319,12 +392,20 @@ extension Tests {
         // A project's page has none of it.
         state.projects = [Project(path: root.path)]
         state.path = root.path
-        check(await soon { !said().contains(StartTitle.words) && !said().contains(CheckSetupWindow.menuTitle) && StartWords.rows(of: window).count == 1 }, "A project's page has none of it, and the sidebar only its row: \(StartWords.rows(of: window))")
+        check(await soon { !said().contains(StartTitle.words) && !said().contains(CheckSetupWindow.menuTitle) && StartWords.rows(of: window).count == 2 }, "A project's page has none of it, and the sidebar Chats and its row: \(StartWords.rows(of: window))")
     }
+}
+
+extension PickerState {
+    /// The sidebar without the row of the chats without a project, where there are none yet: what the checks of projects are about.
+    var ownSidebar: [SidebarGroup] { sidebar.filter { group in !group.loose || !group.empty || projects.contains { $0.path == group.project.path } } }
 }
 
 /// Every element of a window as VoiceOver has it, by what it is called.
 @MainActor private enum StartWords {
+    static func arrow(_ code: UInt16, _ letter: String = "") -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: letter.isEmpty ? [.function, .numericPad] : [], timestamp: 0, windowNumber: 0, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code)!
+    }
     /// How tall each row of the window's sidebar is.
     static func rows(of window: NSWindow) -> [CGFloat] {
         func table(_ view: NSView) -> NSTableView? { (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first }

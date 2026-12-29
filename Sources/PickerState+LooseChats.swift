@@ -59,8 +59,8 @@ extension PickerState {
         guard !desk.starting, desk.going == nil, !launchPending, closeRequest == nil, screen == .projects else { return }
         desk.starting = true
         defer { desk.starting = false }
-        // Before there is a project the window is that page already. Nothing is made before its first chat begins.
-        if projects.isEmpty {
+        // Nothing is made before the first chat there begins, only its page shown.
+        if !projects.contains(where: { LooseChats.is($0.path) }) {
             desk.refusal = nil
             visit(Project(path: LooseChats.folder), click: true)
             desk.starting = false
@@ -203,7 +203,7 @@ extension PickerState {
     /// The harness and the model of the folder's first chat, kept as its page keeps a choice. Nothing changes where there
     /// is a choice already.
     private func settle(_ folder: String) async {
-        if starts { return settleStart(folder) }
+        if unmade { return settleStart(folder) }
         if uses[folder] == nil, let listed, let harness = looseHarness(of: listed) {
             if harness == tool {
                 // Also when it is the one of new projects: the folder keeps its own when that one changes.

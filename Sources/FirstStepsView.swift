@@ -104,6 +104,8 @@ struct FirstStepsView: View {
                 .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 12)
             }
             .scrollBounceBehavior(.basedOnSize)
+            // macOS blurs what stands under the window's bar, and here that is the count of the steps.
+            .scrollEdgeEffectHidden(true, for: .top)
             // Each step begins at its top.
             .id(step)
             foot(step)
@@ -257,13 +259,17 @@ struct FirstKeys: ViewModifier {
     let ids: [String], chosen: String?
     let choose: (String) -> Void
     @FocusState private var keyed: Bool
+    /// The keys came with Tab. After a click the ring would only say where the pointer was.
+    @State private var ringed = false
 
     func body(content: Content) -> some View {
         content
             .focusable(ids.count > 1, interactions: .edit).focused($keyed).focusEffectDisabled()
-            .overlay { if keyed { RoundedRectangle(cornerRadius: 12, style: .continuous).inset(by: -3).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
+            .onChange(of: keyed) { _, now in ringed = now && NSApp.currentEvent?.type == .keyDown }
+            .overlay { if keyed, ringed { RoundedRectangle(cornerRadius: 12, style: .continuous).inset(by: -3).stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3) } }
             .onKeyPress(phases: [.down, .repeat]) { press in
                 guard let next = Self.next(press.key, ids, chosen) else { return .ignored }
+                ringed = true
                 choose(next)
                 return .handled
             }

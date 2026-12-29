@@ -21,9 +21,12 @@ struct FirstStepsPane: View {
 /// The names that the example has in its field: what is chosen, or while that is missing what is suggested.
 @MainActor struct FirstNames {
     var harness: String, model: String
+    /// In memory, as the sign before its name says it in every field.
+    var loaded = true
     init(_ state: PickerState) {
         harness = state.harness.name
         let chosen = state.chosen.flatMap { $0.blocked ? nil : $0.id }
+        if chosen != nil { loaded = state.chosen?.loaded == true || state.chosen?.served == true }
         model = LooseChats.short(chosen ?? state.firstModel?.model?.name ?? FirstStepsLists.own(state.catalog)?.id ?? "Gemma-4-12B")
     }
 }
@@ -72,6 +75,7 @@ private struct FirstCapsule: View {
 private struct FirstField: View {
     let names: FirstNames
     var hint: String, works = false
+    @ViewBuilder private var sign: some View { if names.loaded { Circle().fill(.green) } else { Circle().strokeBorder(ChatInk.secondary, lineWidth: 1.2) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -79,7 +83,7 @@ private struct FirstField: View {
             HStack(spacing: 13) {
                 Image(systemName: "plus")
                 HStack(spacing: 5) { Image(systemName: "terminal").foregroundStyle(ChatInk.secondary); Text(names.harness) }
-                HStack(spacing: 6) { Circle().fill(.green).frame(width: 7, height: 7); Text(names.model).truncationMode(.middle) }
+                HStack(spacing: 6) { sign.frame(width: 7, height: 7); Text(names.model).truncationMode(.middle) }
                 Spacer(minLength: 0)
                 Image(systemName: works ? "stop.fill" : "arrow.up").font(.system(size: works ? 9 : 13, weight: .bold))
                     .foregroundStyle(works ? AnyShapeStyle(ChatColumn.page) : AnyShapeStyle(.tertiary)).frame(width: 26, height: 26)
@@ -166,7 +170,7 @@ struct FirstExample: View {
                 }
                 .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 10)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
             FirstStar(state: state, scene: [.reads: .reads, .edits: .edits, .asks: .asks, .denied: .rest, .runs: .runs, .done: .done][phase] ?? .rest)
             FirstField(names: names, hint: phase == .asks ? "Tell \(names.harness) what to do instead…" : "Add a message for \(names.harness)…", works: phase != .denied && phase != .done)
         }
@@ -227,7 +231,7 @@ struct FirstTerminal: View {
             .font(.system(size: 12.5, design: .monospaced))
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 15)
         }
-        .scrollBounceBehavior(.basedOnSize)
+        .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
         // Not under the bar over it.
         .background(Color(nsColor: TerminalTheme.color(theme.background)), ignoresSafeAreaEdges: [])
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a chat in its terminal")
@@ -252,7 +256,7 @@ private struct FirstReply: View {
                 }
                 .padding(.horizontal, 20).padding(.top, 17).padding(.bottom, 10)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
             FirstStar(state: state, scene: state.firstSteps.acts)
             FirstField(names: names, hint: "Add a message for \(names.harness)…")
         }
@@ -313,7 +317,7 @@ private struct FirstNetworkPage: View {
                 }
                 .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 14)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .scrollBounceBehavior(.basedOnSize).scrollEdgeEffectHidden(true, for: .top)
         }
         .onChange(of: blocked) { allowed = false }
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a chat’s Network page")

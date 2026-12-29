@@ -2999,7 +2999,7 @@ final class PickerState {
         }
         guard registry else { return }
         let stamp = Int(now.timeIntervalSince1970)
-        guard updateChecks, !harness.package.isEmpty, installedVersions[id] != nil,
+        guard updateChecks, asked != nil || !updates.held, !harness.package.isEmpty, installedVersions[id] != nil,
               stamp - (newestAsked[id] ?? 0) >= 24 * 3600 else { return }
         newestAsked[id] = stamp
         guard let newest = await services.newest(harness.package(for: installedVersions[id])) else {

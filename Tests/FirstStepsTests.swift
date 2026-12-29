@@ -175,6 +175,8 @@ extension Tests {
         check(state.stepModels.rows.count == 3 && state.stepModels.more == 2, "and three models")
         await state.lookForFirstSteps()
         check(state.installedVersions["claude"] == "2.1.346" && mac.npm.get() == 0, "The harnesses say their versions, and npm is asked nothing")
+        await state.checkVersion()
+        check(mac.npm.get() == 0, "nor while the page behind them has a harness")
         // A click on a row, and one in the panel.
         state.pickModel("Gemma-4-12B-oQ8e")
         await mac.answer()
@@ -277,6 +279,11 @@ extension Tests {
         mac.answers.update { $0[.omlx] = { Tests.stepCatalog(tool: $0) } }
         await mac.answer()
         check(FirstBeginStep.lacks(state) == nil && state.chosen?.id == "Qwen4-35B-A3B-oQ6e-mtp", "The first model is chosen as it comes: \(state.modelID)")
+        state.firstSteps.awaited = "codex"
+        mac.here.set(["opencode", "codex"])
+        await state.lookForFirstSteps()
+        await mac.answer()
+        check(state.tool == "codex" && state.firstSteps.awaited == nil, "also beside one that is here already: \(state.tool)")
         // One goes that isn't chosen, then the chosen one.
         state.pickModel("Gemma-4-12B-oQ8e")
         await mac.answer()

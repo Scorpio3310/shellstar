@@ -358,6 +358,9 @@ struct Tests {
         EndpointKeys.current = MemoryKeys()
         // "Start oMLX" runs this. A check puts a stand-in there.
         setenv("SHELLSTAR_OMLX_CLI", temp.appendingPathComponent("omlx-cli").path, 1)
+        // Nobody's Splash is looked for, nor what it keeps in their home folder.
+        setenv("SHELLSTAR_SPLASH", temp.appendingPathComponent("no-splash").path, 1)
+        setenv("SHELLSTAR_SPLASH_HOME", temp.appendingPathComponent("no-splash-home").path, 1)
         // Claude Code's folder, with its transcripts and settings, and an administrator's settings: a check that falls
         // through to the real readers finds empty folders of its own, never this Mac's, which can hold tokens.
         setenv("CLAUDE_CONFIG_DIR", temp.appendingPathComponent("claude-config").path, 1)
@@ -460,6 +463,8 @@ struct Tests {
         if only == "undo" { try renderUndo(); return }
         // SHELLSTAR_RENDER_ONLY=update draws the Software Update window as it offers a new version, into build/update.
         if only == "update" { try renderUpdateWindow(store); return }
+        // SHELLSTAR_RENDER_ONLY=splash draws Splash in the model's panel, its models to get and Settings › Engine, into build/splash.
+        if only == "splash" { try renderSplash(store.dir.appendingPathComponent("splash-pictures")); return }
         // SHELLSTAR_RENDER_ONLY=aster draws the star over the composer in every act, into build/aster.
         if only == "aster" { try renderAster(); try renderAsterPlace(store); return }
         if only == "commands" { try renderCommands(); return }
@@ -1270,6 +1275,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkplaces" { try await networkPlaces(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkpage" { try await networkViews(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "enginedoor" { try await engineDoor(temp); return }
+        // Splash as an engine of its own, on a stand-in for its program.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "splash" { try await splash(temp); return }
         // A door to an engine that runs, for measuring by hand: SHELLSTAR_DOOR_ENGINE=<port> and SHELLSTAR_DOOR_KEY. Until its input ends.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "doorstands" { try engineDoorStands(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networksites" { try await networkSites(temp); return }

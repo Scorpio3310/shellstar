@@ -140,7 +140,7 @@ extension Tests {
         var services = inert
         services.ollama = { _ in ollama }
         services.harnesses = { _, _ in nil }
-        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services, engines: { kind, _ in fakes[kind]! })
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services, engines: { kind, _ in fakes[kind] ?? FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline, engine: kind.name) }) })
         (state.firstModels.memory, state.firstModels.chip, state.firstModels.table) = (32, "Apple M4 Pro", rows)
         state.firstModels.now = { now12 }
         state.firstModels.open = { _ in check(false, "No address is opened without a click") }

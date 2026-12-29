@@ -26,7 +26,7 @@ extension Tests {
             // One with an address, and one without.
             if harness == "copilot" { try? store.saveEndpoint(EndpointSettings(url: "http://127.0.0.1:1")) }
             let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] },
-                                    fetch: { engine, tool in asked.update { $0.append(engine.kind.rawValue) }; return await engine.catalog(for: tool) }, services: services, engines: { kind, _ in fakes[kind]! })
+                                    fetch: { engine, tool in asked.update { $0.append(engine.kind.rawValue) }; return await engine.catalog(for: tool) }, services: services, engines: { kind, _ in fakes[kind] ?? FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline, engine: kind.name) }) })
             state.catalog = fakes[.omlx]!.answer(harness)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             let chat = OpenChat.still(folder: folder.path, model: shared, tool: harness, phase: .running, engine: fakes[.omlx]!), made = Shared(0)
@@ -60,7 +60,7 @@ extension Tests {
         check(own.part(.ollama)?.busy == true && own.part(.ollama)?.state == "asking…" && own.part(.endpoint)?.state == "no address yet" && own.part(.endpoint)?.act == .setUp && own.parts.allSatisfy { !$0.takes },
               "Another engine is asked for its models, and one without an address says so: \(own.parts)")
         for kind in EngineKind.allCases { await state.askForList(kind, chat, talk.panels) }
-        check(asked.get() == ["ollama"], "Opened, it asks the engines that can be, once each, not the chat's own, which its composer asks, and no endpoint that has no address: \(asked.get())")
+        check(asked.get() == ["ollama", "splash"], "Opened, it asks the engines that can be, once each, not the chat's own, which its composer asks, and no endpoint that has no address: \(asked.get())")
 
         // All of them are in one list, and a look at it changes nothing.
         let there = panel(), ollama = there.part(.ollama)
@@ -97,7 +97,7 @@ extension Tests {
               "The other one says now that it starts again there, also of what it has in memory: \(panel().rows.map(\.about))")
         asked.set([])
         for kind in EngineKind.allCases { await state.askForList(kind, chat, talk.panels) }
-        check(asked.get().isEmpty, "The panel asks neither the chat's own engine, whose list its composer keeps, nor the window's: \(asked.get())")
+        check(asked.get() == ["splash"], "The panel asks neither the chat's own engine, whose list its composer keeps, nor the window's, but the third: \(asked.get())")
         // Its start says so to the launcher script, which goes by the folder's engine otherwise, and so does what a quit keeps.
         var setup = ChatSetup()
         setup.script = { "/usr/bin/true" }
@@ -177,7 +177,7 @@ extension Tests {
                                     asked.update { $0.append(engine.kind.rawValue) }
                                     return engine.kind == .endpoint ? silent.get() ? Catalog(state: .empty, engine: engine.name) : Catalog(state: .ready, models: third) : await engine.catalog(for: tool)
                                 },
-                                services: services, engines: { kind, _ in fakes[kind]! })
+                                services: services, engines: { kind, _ in fakes[kind] ?? FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline, engine: kind.name) }) })
         state.projects = [Project(path: folder.path)]
         state.path = folder.path
         state.catalog = Catalog(state: .ready, models: first)
@@ -195,7 +195,7 @@ extension Tests {
         state.readEngines()
         panels.open = .model
         await look()
-        check(asked.get() == ["ollama"] && choices().part(.endpoint)?.act == .allow && choices().part(.endpoint)?.state == "address not confirmed", "An address that isn't confirmed isn't asked: \(asked.get()) \(String(describing: choices().part(.endpoint)))")
+        check(asked.get() == ["ollama", "splash"] && choices().part(.endpoint)?.act == .allow && choices().part(.endpoint)?.state == "address not confirmed", "An address that isn't confirmed isn't asked: \(asked.get()) \(String(describing: choices().part(.endpoint)))")
         panels.asked = [.endpoint]
         await look()
         check(!asked.get().contains("endpoint"), "also not where the person had it asked: \(asked.get())")
@@ -210,7 +210,7 @@ extension Tests {
         asked.set([])
         await look()
         let quiet = choices().part(.endpoint)
-        check(asked.get() == ["ollama"] && quiet?.act == .ask && quiet?.state == "on another computer" && quiet?.rows.isEmpty == true && !state.asksItself(.endpoint, under: nil), "One that is confirmed, and not on this Mac, isn't asked by itself either: \(asked.get()) \(String(describing: quiet))")
+        check(asked.get() == ["ollama", "splash"] && quiet?.act == .ask && quiet?.state == "on another computer" && quiet?.rows.isEmpty == true && !state.asksItself(.endpoint, under: nil), "One that is confirmed, and not on this Mac, isn't asked by itself either: \(asked.get()) \(String(describing: quiet))")
 
         // The project keeps its engine and its model while one looks, and after Escape.
         let looked = choices(), others = looked.part(.ollama)

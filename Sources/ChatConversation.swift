@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import AppKit
 
 // What the Chat view makes of a conversation before it draws it: the blocks in the reading column, which of them are
@@ -1555,7 +1556,8 @@ enum ChatEffort {
     /// What each harness last said its own effort is, for each model. Claude Code's records, Pi's and an agent's have the level
     /// of each reply and not whether it was chosen, and none of them says its own in a chat that goes on at a level: without
     /// this every chat from last time would read as one where an effort was chosen. The app keeps it; the checks don't.
-    @MainActor final class Owns {
+    /// Observed: a page that stands open learns of it as a chat elsewhere hears it.
+    @MainActor @Observable final class Owns {
         static let shared = Owns()
         static let key = "ChatOwnEfforts", levelsKey = "ChatEffortLevels", splitsKey = "ChatUltracode"
         /// Nil: for as long as the app runs.
@@ -1626,6 +1628,8 @@ enum ChatEffort {
             guard !model.isEmpty, !lacks(harness, model, thinks: thinks) else { return nil }
             return known(offered, harness, model, thinks: thinks).flatMap { $0.isEmpty ? nil : $0 }
         }
+        /// Whether a first chat with any model like this one says it for this one too.
+        static func anyTells(_ harness: String, _ model: String, thinks: Bool?) -> Bool { alike(harness, model, thinks: thinks) }
         /// Whether it is known that the harness has none for this model: it ran with it and offered none. Pi says so of every
         /// model that is registered as one that doesn't think.
         func lacks(_ harness: String, _ model: String, thinks: Bool? = nil) -> Bool {

@@ -197,7 +197,11 @@ struct ChatChoices: View {
         .buttonStyle(ProjectChoiceStyle())
         .fixedSize(horizontal: false, vertical: true)
         .disabled(said.fixed)
-        .panel(isPresented: panels.shows(.model), arrowEdge: page == nil ? .top : .bottom) { ModelPanel(state: state, chat: page == nil ? chat : nil, conversation: conversation, panels: panels) }
+        // It hangs on the button's beginning, which stays: the end moves with what the button says while a model loads.
+        .background(alignment: .leading) {
+            Color.clear.frame(width: 140)
+                .panel(isPresented: panels.shows(.model), arrowEdge: page == nil ? .top : .bottom) { ModelPanel(state: state, chat: page == nil ? chat : nil, conversation: conversation, panels: panels) }
+        }
         .help(Self.help(said))
         .accessibilityLabel("Model").accessibilityValue([words, said.word.spoken, "on " + said.engine].filter { !$0.isEmpty }.joined(separator: ", "))
         .task(id: chat.flatMap { state.listing($0) }) { if let chat { await state.keepList(for: chat) } }

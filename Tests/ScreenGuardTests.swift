@@ -23,10 +23,12 @@ enum ScreenGuard {
         for panel in [NSSavePanel.self, NSOpenPanel.self] {
             stop(panel, "runModal", "beginWithCompletionHandler:", "beginSheetModalForWindow:completionHandler:")
         }
-        stop(NSAlert.self, "runModal", "beginSheetModalForWindow:completionHandler:")
+        stop(NSAlert.self, "runModal")
+        hang(NSAlert.self, "beginSheetModalForWindow:completionHandler:") { _, window in window }
         stop(NSApplication.self, "runModalForWindow:", "beginModalSessionForWindow:", "orderFrontStandardAboutPanelWithOptions:", "activate", "activateIgnoringOtherApps:")
         stop(NSRunningApplication.self, "activateWithOptions:", "activateFromApplication:options:")
-        stop(NSWindow.self, "orderFront:", "orderBack:", "orderFrontRegardless", "makeKeyAndOrderFront:", "beginSheet:completionHandler:", "beginCriticalSheet:completionHandler:")
+        stop(NSWindow.self, "orderFront:", "orderBack:", "orderFrontRegardless", "makeKeyAndOrderFront:")
+        for sheet in ["beginSheet:completionHandler:", "beginCriticalSheet:completionHandler:"] { hang(NSWindow.self, sheet) { window, _ in window } }
         stop(NSPopover.self, "showRelativeToRect:ofView:preferredEdge:")
         stop(NSMenu.self, "popUpMenuPositioningItem:atLocation:inView:")
         stop(object_getClass(NSMenu.self)!, "popUpContextMenu:withEvent:forView:", "popUpContextMenu:withEvent:forView:withFont:")
@@ -55,6 +57,16 @@ enum ScreenGuard {
         try work()
         return noted.withLock { $0 ?? [] }
     }
+
+    /// The windows over which alerts and sheets would have come while `work` went on, in their order. Nothing of it is shown.
+    @MainActor static func hanging(_ work: @MainActor () async throws -> Void) async rethrows -> [NSWindow] {
+        noted.withLock { $0 = [] }
+        hung = []
+        defer { noted.withLock { $0 = nil }; hung = [] }
+        try await work()
+        return hung
+    }
+    @MainActor private(set) static var hung: [NSWindow] = []
 
     // MARK: How
 
@@ -91,6 +103,16 @@ enum ScreenGuard {
             let own: @convention(block) (AnyObject) -> Int = { met("\(($0 as? AnyClass) ?? type(of: $0)) (\(name))"); return 0 }
             _ = put(imp_implementationWithBlock(own), in: owner, name)
         }
+    }
+    /// One that comes up over a window, which is written down with it.
+    private static func hang(_ owner: AnyClass, _ name: String, over: @escaping (AnyObject, AnyObject?) -> AnyObject?) {
+        let own: @convention(block) (AnyObject, AnyObject?, UnsafeRawPointer?) -> Int = { one, other, _ in
+            nonisolated(unsafe) let window = over(one, other)
+            MainActor.assumeIsolated { if let window = window as? NSWindow { hung.append(window) } }
+            met("\(type(of: one)) (\(name))")
+            return 0
+        }
+        _ = put(imp_implementationWithBlock(own), in: owner, name)
     }
     /// A window is ordered out through the same method, and that is always right.
     private static func order() {

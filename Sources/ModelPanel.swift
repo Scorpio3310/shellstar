@@ -84,10 +84,11 @@ struct ModelChoices: Equatable {
     /// What is searched for, and nothing has it in its name.
     var missed: String?
 
-    /// On a project's page, or in a chat with its conversation. `last`: the model the project had last on each engine.
-    @MainActor init(_ state: PickerState, chat: OpenChat? = nil, conversation: ChatSessionController?, find: String = "", asked: Set<EngineKind> = [], last: [EngineKind: String] = [:]) {
-        let own = chat?.engine ?? state.engine, tool = chat?.tool ?? state.tool, harness = state.harness(tool)
-        let current = chat == nil ? state.chosen?.id ?? state.modelID : conversation?.model ?? chat?.model ?? ""
+    /// On a project's page or in the First Steps (`place`), or in a chat with its conversation. `last`: the model the project had last on
+    /// each engine.
+    @MainActor init(_ state: PickerState, chat: OpenChat? = nil, conversation: ChatSessionController?, place: ChoicePlace? = nil, find: String = "", asked: Set<EngineKind> = [], last: [EngineKind: String] = [:]) {
+        let place = place ?? state.page, own = chat?.engine ?? place.engine, tool = chat?.tool ?? place.tool, harness = chat == nil ? place.harness : state.harness(tool)
+        let current = chat == nil ? place.chosen?.id ?? place.modelID : conversation?.model ?? chat?.model ?? ""
         let words = find.split(whereSeparator: \.isWhitespace).map(String.init)
         func hit(_ row: Row) -> Bool { words.allSatisfy { row.model.localizedCaseInsensitiveContains($0) } }
         // The engine, which no block of the chat's holds back, would send a cloud model's prompts out.
@@ -96,7 +97,7 @@ struct ModelChoices: Equatable {
         for kind in EngineKind.allCases {
             let target = state.engine(kind, under: chat), moves = target.identity != own.identity
             var part = Part(kind: kind)
-            guard state.describe(&part, target, own: !moves, chat: chat, asked: asked.contains(kind)) else {
+            guard state.describe(&part, target, own: !moves, chat: chat, tool: tool, asked: asked.contains(kind)) else {
                 // An endpoint without an address has nothing to ask, and its button leads to where one is set.
                 part.takes = moves && chat == nil && (kind != .endpoint || state.endpoint?.address != nil)
                 if words.isEmpty { parts.append(part) }
@@ -109,7 +110,7 @@ struct ModelChoices: Equatable {
                 var row = Self.row(model, on: target, in: catalog, for: harness, state, moves ? nil : conversation, last: moves && last[kind] == model.id)
                 row.chosen = !moves && model.id == current
                 if row.refusal == nil { row.refusal = refusal }
-                if moves, row.refusal == nil { row.about += "\n" + (starts ?? Self.takes(target.name, state.path)) }
+                if moves, row.refusal == nil { row.about += "\n" + (starts ?? Self.takes(target.name, place.folder)) }
                 return row
             }
             /// In memory, and not where an engine says nothing of that: a model that is served is there while its server runs.
@@ -234,6 +235,8 @@ struct ModelPanel: View {
     let chat: OpenChat?
     let conversation: ChatSessionController?
     let panels: ChoicePanels
+    /// For the First Steps rather than for the page.
+    var steps = false
     static let width: CGFloat = 470, tallest: CGFloat = 470
     @FocusState private var typing: Bool
     /// The row under the pointer.
@@ -241,7 +244,8 @@ struct ModelPanel: View {
     /// What was said before the panel opened: nothing of its.
     @State private var known = ""
 
-    private var choices: ModelChoices { ModelChoices(state, chat: chat, conversation: conversation, find: panels.find, asked: panels.asked, last: panels.last) }
+    private var place: ChoicePlace { steps ? state.steps : state.page }
+    private var choices: ModelChoices { ModelChoices(state, chat: chat, conversation: conversation, place: place, find: panels.find, asked: panels.asked, last: panels.last) }
 
     var body: some View {
         let choices = choices
@@ -253,7 +257,7 @@ struct ModelPanel: View {
             if tells {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).accessibilityHidden(true)
-                    Text(state.notice).fixedSize(horizontal: false, vertical: true)
+                    Text(place.notice).fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.system(size: 12)).foregroundStyle(ChatInk.warning).padding(.horizontal, 13).padding(.top, 8).accessibilityElement(children: .combine)
             }
@@ -266,17 +270,17 @@ struct ModelPanel: View {
         .background(PanelKeys())
         .defaultFocus($typing, true)
         .onAppear {
-            (typing, known) = (true, state.notice)
-            if chat == nil { panels.last = state.lasts() }
+            (typing, known) = (true, place.notice)
+            if chat == nil { panels.last = state.lasts(place.folder) }
         }
-        .onChange(of: state.notice) { _, now in if now.isEmpty { known = "" } }
+        .onChange(of: place.notice) { _, now in if now.isEmpty { known = "" } }
         // The question before an unload stands over the window, and is to be seen.
-        .onChange(of: state.unloadRequest?.id) { _, asks in if asks != nil { panels.open = nil } }
-        .task { await state.keepLists(chat, panels) }
+        .onChange(of: state.unloadRequest?.id) { _, asks in if asks != nil, state.unloadRequest?.asker == place.asker { panels.open = nil } }
+        .task { await state.keepLists(chat, panels, for: place) }
     }
 
     /// Something was said since the panel opened: why a load failed.
-    private var tells: Bool { !state.notice.isEmpty && state.notice != known }
+    private var tells: Bool { !place.notice.isEmpty && place.notice != known }
 
     private var search: some View {
         HStack(spacing: 7) {
@@ -340,15 +344,15 @@ struct ModelPanel: View {
         HStack(spacing: 7) {
             // Its help is on its words alone: over the whole row it would be the buttons' as well.
             title(part.kind.name).lineLimit(1).fixedSize().help(part.help)
-                .accessibilityActions { if part.takes { Button("Use \(part.kind.name)") { state.take(part.kind, panels) } } }
+                .accessibilityActions { if part.takes { Button("Use \(part.kind.name)") { state.take(part.kind, panels, for: place) } } }
             Text(part.state).font(.system(size: 11)).foregroundStyle(ChatInk.secondary).lineLimit(1).help(part.help)
             Spacer(minLength: 6)
             if uses {
-                Button("Use \(part.kind.name)") { state.take(part.kind, panels) }.buttonStyle(ChoiceActStyle(marked: marked && part.act == nil))
-                    .help(ModelChoices.uses(part.kind.name, state.path))
+                Button("Use \(part.kind.name)") { state.take(part.kind, panels, for: place) }.buttonStyle(ChoiceActStyle(marked: marked && part.act == nil))
+                    .help(ModelChoices.uses(part.kind.name, place.folder))
             }
             if part.busy { ProgressView().controlSize(.mini) } else if let act = part.act {
-                Button(act.title) { state.run(act, part.kind, chat, panels) }.buttonStyle(ChoiceActStyle(marked: marked)).help(part.help)
+                Button(act.title) { state.run(act, part.kind, chat, panels, for: place) }.buttonStyle(ChoiceActStyle(marked: marked)).help(part.help)
                     .accessibilityLabel(act.title + (act == .setUp ? " " : ", ") + part.kind.name)
             }
         }
@@ -377,7 +381,7 @@ struct ModelPanel: View {
             Group {
                 if row.busy != nil { ProgressView().controlSize(.mini).padding(.trailing, 28) }
                 else if let memory = row.memory {
-                    Button { state.toggleLoaded(row, chat) } label: {
+                    Button { state.toggleLoaded(row, chat, for: place) } label: {
                         HStack(spacing: 4) {
                             if memory.unloads { Image(systemName: "eject.fill").font(.system(size: 8.5)) }
                             Text(memory.title)
@@ -400,22 +404,22 @@ struct ModelPanel: View {
                 // The room of Load or Unload, which is laid over it.
                 Color.clear.frame(width: 71, height: 1)
             }
-        } pick: { state.choose(model: row, chat, conversation, panels) }
+        } pick: { state.choose(model: row, chat, conversation, panels, for: place) }
             .help([row.refusal, row.about].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
-            .accessibilityActions { if let memory = row.memory, !memory.off { Button(memory.title) { state.toggleLoaded(row, chat) } } }
+            .accessibilityActions { if let memory = row.memory, !memory.off { Button(memory.title) { state.toggleLoaded(row, chat, for: place) } } }
     }
 
     private var foot: some View {
         HStack(spacing: 16) {
             // Both are of the project's own engine.
-            if chat == nil { link("Manage Models…") { state.show(.models) }.help("Every model of \(state.engine.name), with its size and its speed") }
+            if chat == nil { link("Manage Models…") { place.browse() }.help("Every model of \(place.engine.name), with its size and its speed") }
             link("Engine Settings…") { state.openSettings(pane: .engine) }
             Spacer(minLength: 6)
             // The Harness Benchmark, set up for this project's model or harness.
-            if chat == nil, let question = state.harnessesQuestion {
+            if chat == nil, let question = place.harnessesQuestion {
                 Menu("Compare…") {
-                    Button("Harnesses on \(question.models[0])…") { panels.open = nil; state.compareHarnesses() }
-                    if state.modelsQuestion != nil { Button("Models for \(state.harness.name)…") { panels.open = nil; state.compareModels() } }
+                    Button("Harnesses on \(question.models[0])…") { panels.open = nil; place.compareHarnesses() }
+                    if place.modelsQuestion != nil { Button("Models for \(place.harness.name)…") { panels.open = nil; place.compareModels() } }
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help("Gives them the same tasks in the Harness Benchmark")
@@ -487,7 +491,7 @@ extension PickerState {
 
     /// Says how an engine is in its part of the panel, and what can be done about it. False where its models aren't known and it
     /// isn't asked for them.
-    func describe(_ part: inout ModelChoices.Part, _ target: any Engine, own: Bool, chat: OpenChat?, asked: Bool) -> Bool {
+    func describe(_ part: inout ModelChoices.Part, _ target: any Engine, own: Bool, chat: OpenChat?, tool: String, asked: Bool) -> Bool {
         if part.kind == .endpoint {
             if own ? (target as? EndpointEngine).map { $0.settings.address == nil } ?? false : endpoint?.address == nil {
                 (part.state, part.act, part.help) = ("no address yet", .setUp, "Engine Settings… takes the address of your server")
@@ -502,7 +506,7 @@ extension PickerState {
                 return false
             }
         }
-        let facts = own ? facts(under: chat) : facts(looking: target, for: chat?.tool ?? tool)
+        let facts = own && chat != nil ? facts(under: chat) : facts(looking: target, for: tool)
         part.help = facts.help
         switch facts.engine {
         case .running:
@@ -529,12 +533,13 @@ extension PickerState {
     }
     /// Keeps the lists of the engines while the panel is open, as often as that of a chat's. The window keeps its own engine's, and
     /// a chat's composer the chat's, so neither is asked twice.
-    func keepLists(_ chat: OpenChat?, _ panels: ChoicePanels) async {
+    func keepLists(_ chat: OpenChat?, _ panels: ChoicePanels, for place: ChoicePlace? = nil) async {
+        let tool = chat?.tool ?? place?.tool
         await withTaskGroup(of: Void.self) { group in
             for kind in EngineKind.allCases {
                 group.addTask {
                     while !Task.isCancelled {
-                        let near = await self.askForList(kind, chat, panels)
+                        let near = await self.askForList(kind, chat, panels, for: tool)
                         try? await Task.sleep(for: .seconds(near ? 1 : ChatWatch.every))
                     }
                 }
@@ -542,8 +547,8 @@ extension PickerState {
         }
     }
     /// Asks one of them, where the panel does. True while it starts, which is soon over.
-    @discardableResult func askForList(_ kind: EngineKind, _ chat: OpenChat?, _ panels: ChoicePanels) async -> Bool {
-        let target = engine(kind, under: chat), tool = chat?.tool ?? tool
+    @discardableResult func askForList(_ kind: EngineKind, _ chat: OpenChat?, _ panels: ChoicePanels, for harness: String? = nil) async -> Bool {
+        let target = engine(kind, under: chat), tool = harness ?? chat?.tool ?? tool
         guard target.identity != engine.identity, target.identity != chat?.engine?.identity, asksItself(kind, under: chat) || panels.asked.contains(kind) && !endpointUnsaid else { return false }
         if attended { await list(target, for: tool) }
         return startingElsewhere.contains(target.identity)
@@ -551,8 +556,8 @@ extension PickerState {
     func listNow(_ target: any Engine, for tool: String) {
         if target.identity == engine.identity { perform(.reload) } else { Task { await list(target, for: tool) } }
     }
-    /// The model the project had last on each engine.
-    func lasts() -> [EngineKind: String] { Dictionary(uniqueKeysWithValues: EngineKind.allCases.compactMap { kind in last(on: kind).map { (kind, $0) } }) }
+    /// The model a project had last on each engine.
+    func lasts(_ folder: String) -> [EngineKind: String] { Dictionary(uniqueKeysWithValues: EngineKind.allCases.compactMap { kind in last(on: kind, in: folder).map { (kind, $0) } }) }
 
     /// Why a chat can't go on on another engine now. Nil when it can.
     func moveRefusal(_ chat: OpenChat, to target: any Engine) -> String? {
@@ -567,39 +572,45 @@ extension PickerState {
 
     // MARK: What a click or a key in the panel does
 
-    /// The button of an engine.
-    func run(_ act: ModelChoices.Act, _ kind: EngineKind, _ chat: OpenChat?, _ panels: ChoicePanels) {
-        let target = engine(kind, under: chat), own = target.identity == engine.identity
-        switch act {
-        case .start: if chat == nil, own { startServer() } else { start(target) }
-        case .reload: if let chat, target.identity == chat.engine?.identity { reload(of: chat) } else { listNow(target, for: chat?.tool ?? tool) }
-        case .ask:
-            panels.asked.insert(kind)
-            listNow(target, for: chat?.tool ?? tool)
-        // The panel goes before something else opens over the window.
-        case .allow: panels.open = nil; askEndpoint()
-        case .setUp: panels.open = nil; openSettings(pane: .engine)
+    /// The button of an engine. `place`: the page's, unless the panel is the First Steps'.
+    func run(_ act: ModelChoices.Act, _ kind: EngineKind, _ chat: OpenChat?, _ panels: ChoicePanels, for place: ChoicePlace? = nil) {
+        let place = place ?? page, target = engine(kind, under: chat), own = target.identity == engine.identity, tool = chat?.tool ?? place.tool
+        place.asks {
+            switch act {
+            case .start: if chat == nil, own { startServer() } else { start(target) }
+            case .reload: if let chat, target.identity == chat.engine?.identity { reload(of: chat) } else { listNow(target, for: tool) }
+            case .ask:
+                panels.asked.insert(kind)
+                listNow(target, for: tool)
+            // The panel goes before something else opens over the window.
+            case .allow: panels.open = nil; askEndpoint()
+            case .setUp: panels.open = nil; openSettings(pane: .engine)
+            }
         }
     }
     /// On a page: an engine that lists no model becomes the project's all the same.
-    func take(_ kind: EngineKind, _ panels: ChoicePanels) {
+    func take(_ kind: EngineKind, _ panels: ChoicePanels, for place: ChoicePlace? = nil) {
         panels.open = nil
-        take(kind, model: nil)
+        (place ?? page).take(kind, model: nil)
     }
     /// Chooses the model, on its engine, and closes the panel.
-    func choose(model row: ModelChoices.Row, _ chat: OpenChat?, _ conversation: ChatSessionController?, _ panels: ChoicePanels) {
+    func choose(model row: ModelChoices.Row, _ chat: OpenChat?, _ conversation: ChatSessionController?, _ panels: ChoicePanels, for place: ChoicePlace? = nil) {
         guard row.refusal == nil else { return }
+        let place = place ?? page
         panels.open = nil
         guard !row.chosen else { return }
         let target = engine(row.kind, under: chat)
         guard let chat, let conversation else {
-            if target.identity == engine.identity { pickModel(row.model) } else { take(row.kind, model: row.model) }
+            if target.identity == place.engine.identity { place.pickModel(row.model) } else { place.take(row.kind, model: row.model) }
             return
         }
         guard target.identity != (chat.engine ?? engine).identity else { Task { await conversation.asked { try await conversation.setModel(row.model) } }; return }
         Task { if let problem = await move(chat, to: row.model, on: target) { conversation.refuse(problem) } }
     }
-    func toggleLoaded(_ row: ModelChoices.Row, _ chat: OpenChat?) { toggleLoaded(row.model, on: engine(row.kind, under: chat), for: chat?.tool ?? tool) }
+    func toggleLoaded(_ row: ModelChoices.Row, _ chat: OpenChat?, for place: ChoicePlace? = nil) {
+        let place = place ?? page
+        place.asks { toggleLoaded(row.model, on: engine(row.kind, under: chat), for: chat?.tool ?? place.tool) }
+    }
 
     // MARK: Keys
 
@@ -610,22 +621,22 @@ extension PickerState {
         return panels?.open == nil ? nil : panels
     }
     /// `runsKey` for a key in the panel's own window. Until an input method commits what is typed in its search field, the keys are its own.
-    func runsKey(_ code: UInt16, in window: NSWindow) -> Bool { KeyFocus(window.firstResponder) != .composing && runsKey(code) }
+    func runsKey(_ code: UInt16, in window: NSWindow, for place: ChoicePlace? = nil) -> Bool { KeyFocus(window.firstResponder) != .composing && runsKey(code, for: place) }
     /// A key while a panel is open, wherever the keyboard is: its popover is not the window that has it. The arrows go
     /// through it. Return chooses, and closes it on what is chosen already; Escape closes it. False for a key that is not
-    /// the panel's.
-    func runsKey(_ code: UInt16) -> Bool {
-        guard let panels = openPanels, let open = panels.open else { return false }
+    /// the panel's. `steps`: the First Steps' place, for the panels of theirs.
+    func runsKey(_ code: UInt16, for steps: ChoicePlace? = nil) -> Bool {
+        guard let panels = steps == nil ? openPanels : firstSteps.panels, let open = panels.open else { return false }
         if code == 53 { panels.open = nil; return true }
         guard [36, 76, 123, 124, 125, 126].contains(code) else { return false }
         let down = code == 125 ? 1 : code == 126 ? -1 : 0, across = code == 124 ? 1 : code == 123 ? -1 : 0, enter = code == 36 || code == 76
-        let chat = terminals.shown, conversation = chat?.conversation ?? (chat == nil ? draft?.conversation : nil)
+        let place = steps ?? page, chat = steps == nil ? terminals.shown : nil, conversation = chat?.conversation ?? (chat == nil && steps == nil ? draft?.conversation : nil)
         switch open {
         case .harness:
-            let choices = HarnessChoices(self)
+            let choices = HarnessChoices(place)
             guard enter else { if down != 0 { panels.spot = choices.moved(panels.spot, down: down, open: panels.more) }; return true }
             if panels.spot?.area == .more { panels.more.toggle() }
-            else if let row = panels.spot.flatMap({ choices.row($0.id) }), !row.chosen { pick(harness: row.id) } else { panels.open = nil }
+            else if let row = panels.spot.flatMap({ choices.row($0.id) }), !row.chosen { place.pick(harness: row.id, panels) } else { panels.open = nil }
         case .folder:
             let free = ProjectFolderPanel.free(self, path), at = free.firstIndex { ProjectFolderPanel.spot($0) == panels.spot }
             guard enter else { if down != 0 { panels.spot = ProjectFolderPanel.spot(at.map { free[min(max($0 + down, 0), free.count - 1)] } ?? ProjectFolderPanel.chosen(self, path)) }; return true }
@@ -642,17 +653,17 @@ extension PickerState {
         case .model:
             // In the search field the arrows sideways are the text's.
             if across != 0, panels.spot == nil { return false }
-            let choices = ModelChoices(self, chat: chat, conversation: conversation, find: panels.find, asked: panels.asked, last: panels.last), finds = !panels.find.trimmingCharacters(in: .whitespaces).isEmpty
+            let choices = ModelChoices(self, chat: chat, conversation: conversation, place: place, find: panels.find, asked: panels.asked, last: panels.last), finds = !panels.find.trimmingCharacters(in: .whitespaces).isEmpty
             guard enter else { panels.spot = choices.moved(panels.spot, down: down, across: across, finds: finds); return true }
             guard let spot = panels.spot else {
                 // The only one found is taken. Of several the first is marked, and the next Return takes it.
-                if !finds { panels.open = nil } else if let only = choices.only { choose(model: only, chat, conversation, panels) } else { panels.spot = choices.moved(nil, finds: true) }
+                if !finds { panels.open = nil } else if let only = choices.only { choose(model: only, chat, conversation, panels, for: place) } else { panels.spot = choices.moved(nil, finds: true) }
                 return true
             }
             switch spot.area {
-            case .engine: if let part = choices.parts.first(where: { $0.id == spot.id }) { if let act = part.act { if !part.busy { run(act, part.kind, chat, panels) } } else { take(part.kind, panels) } }
-            case .memory: if let row = choices.row(spot.id), row.memory?.off == false { toggleLoaded(row, chat) }
-            default: if let row = choices.row(spot.id) { choose(model: row, chat, conversation, panels) } else { panels.open = nil }
+            case .engine: if let part = choices.parts.first(where: { $0.id == spot.id }) { if let act = part.act { if !part.busy { run(act, part.kind, chat, panels, for: place) } } else { take(part.kind, panels, for: place) } }
+            case .memory: if let row = choices.row(spot.id), row.memory?.off == false { toggleLoaded(row, chat, for: place) }
+            default: if let row = choices.row(spot.id) { choose(model: row, chat, conversation, panels, for: place) } else { panels.open = nil }
             }
         }
         return true

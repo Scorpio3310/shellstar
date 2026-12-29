@@ -668,10 +668,14 @@ struct UpdateConfirmation: ViewModifier {
 /// be read and copied: the launcher runs none of it.
 struct InstallNote: ViewModifier {
     let state: PickerState
+    /// The window it hangs on: the main one, or the First Steps.
+    var asker = Asker.main
+    private var asks: Bool { state.installRequest != nil && (asker == .steps ? state.installAsker == .steps : state.installAsker != .steps && state.screen == .projects) }
 
     func body(content: Content) -> some View {
+        let engine = (asker == .steps ? state.steps.engine : state.engine).name
         content.alert(state.installRequest.map { "\($0.name) is not installed" } ?? "Not installed", isPresented: Binding(
-            get: { state.installRequest != nil && state.screen == .projects },
+            get: { asks },
             set: { if !$0 { state.dismissInstall() } }), presenting: state.installRequest) { harness in
             if !harness.install.isEmpty {
                 Button("Copy Command") {
@@ -683,8 +687,8 @@ struct InstallNote: ViewModifier {
             Button("OK", role: .cancel) { state.dismissInstall() }
         } message: { harness in
             Text(harness.install.isEmpty
-                 ? "\(state.engine.name) does not find it. Install it, then choose it here again."
-                 : "\(state.engine.name) does not find it. To install it, run this in the Terminal app, then choose it here again:\n\n\(harness.install)"
+                 ? "\(engine) does not find it. Install it, then choose it here again."
+                 : "\(engine) does not find it. To install it, run this in the Terminal app, then choose it here again:\n\n\(harness.install)"
                    + (harness.install.hasPrefix("npm ") ? "\n\nnpm comes with Node.js, from nodejs.org."
                       : harness.install.hasPrefix("uv ") ? "\n\nuv is from docs.astral.sh/uv." : ""))
         }

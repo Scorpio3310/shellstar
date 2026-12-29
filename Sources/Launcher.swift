@@ -305,6 +305,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var window: NSWindow?
     /// The Settings window, once it has been asked for.
     private(set) var settings: NSWindow?
+    /// The window of the First Steps, while they are open. A new one each time: it comes over the main window, wherever that is then.
+    private(set) var steps: NSWindow?
+    private var stepsCloser: FirstStepsCloser?
+    /// The keyboard was last in the steps' window, not in the main one.
+    private var stepsAhead = false
     /// The Software Update window, once there was something to show in it.
     private(set) var updateWindow: NSWindow?
     /// The Harness Benchmark window, once it has been asked for. A run goes on while it is closed.
@@ -398,6 +403,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.onAppearanceChange = { NSApp.appearance = $0.style }
         state.openSettings = { [weak self] in self?.showSettings() }
         state.showFirstStepsAgain = { [weak self] in self?.repeatFirstSteps() }
+        state.firstSteps.show = { [weak self] in self?.showSteps() }
+        state.firstSteps.close = { [weak self] in self?.closeSteps() }
+        state.firstSteps.leads = { [weak self] in self?.summon(nil) }
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         // From the start, also when nobody has looked at the benchmark's window yet.
@@ -494,7 +502,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return false
         }
         // The app is running already, so this is not a launch: the window is made, and only asks to come forward.
-        if window == nil { present(force: true, launch: false) } else { showWindow() }
+        if window == nil { present(force: true, launch: false) } else {
+            let ahead = stepsAhead
+            showWindow()
+            // The main window would hide them: back from the Terminal app, with a harness that they asked for, one goes on with them.
+            if ahead, let steps { front(steps, false) }
+        }
         return true
     }
     /// Hidden or behind another app, a chat that asks is still counted on the Dock icon.
@@ -556,7 +569,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.windowsMenu = menus.windows
         NSApp.helpMenu = menus.help
         NSApp.appearance = Appearance.current.style
-        let window = LauncherWindow.make(root: MainView(state: state), delegate: self)
+        // Somebody new gets the First Steps over it, and a rim of it is to be seen behind them.
+        let size = state.bringsFirstSteps ? LauncherLayout.first(within: NSScreen.main?.visibleFrame) : LauncherLayout.standard
+        let window = LauncherWindow.make(root: PickerView(state: state), size: size, delegate: self)
         window.center()
         // The window keeps its place and size between starts under this name.
         window.setFrameAutosaveName("ShellstarWindow")
@@ -573,12 +588,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if SyntheticInput.made(event) { return event }
             if let self, self.state.cancelsOutside(event) { return nil }
             guard let self, let main = self.window, let source = event.window else { return event }
+            let steps = self.steps, over = steps?.attachedSheet
             // What is typed right after a click on a line in Review is for the field that comes there.
             if ChatNoteEarly.takes(event, in: source) { return nil }
             // Escape is the innermost popover's before it is a terminal's, a field's or the window's.
             if PopoverEscape.takes(event, in: source) { return nil }
             // And Return is a question's that stands over the window, unless one went on writing.
             if QuestionKeys.takes(event, in: source) { return nil }
+            // The First Steps have keys of their own: their window, a panel in it, and their list of all models.
+            if let steps, source === steps || source === over || source.parent === steps {
+                if source.parent === steps { return self.state.runsKey(event.keyCode, in: source, for: self.state.steps) ? nil : event }
+                if source === steps, over != nil { return event }
+                return self.state.stepsKey(event, focus: KeyFocus(source.firstResponder), listed: source === over) ? nil : event
+            }
             if source === main, main.attachedSheet == nil,
                self.state.terminals.intercept(event, responder: main.firstResponder) { return nil }
             // What is written goes to the field on show, not to the list beside it.
@@ -612,12 +634,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.begin()
         giveKeyboard()
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.giveKeyboard() }
+            MainActor.assumeIsolated { self?.stepsAhead = false; self?.giveKeyboard() }
         }
         let menuBar = MenuBarItem(state: state, place: menuBarPlace)
         menuBar.actions = MenuBarItem.Actions(
             show: { [weak self] in self?.summon($0) },
-            newChat: { [weak self] in self?.summon(nil); self?.state.chatWithoutProject() },
+            // For the First Steps, which would stand over the page, it is Later.
+            newChat: { [weak self] in self?.summon(nil); self?.state.leaveFirstSteps(); self?.state.chatWithoutProject() },
             openFolder: { [weak self] in self?.summon(nil); self?.state.perform(.openFolder) },
             settings: { [weak self] in NSApp.activate(ignoringOtherApps: true); self?.showSettings() },
             // The question about running chats is an alert, and an alert of an app that is behind is not seen.
@@ -690,6 +713,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         settings = window
         state.readBenchmark()
         front(window, false)
+    }
+    /// The window of the First Steps, over the main one, or forward again. Where a main window has the whole screen they come over it.
+    private func showSteps() {
+        guard let main = window else { return }
+        if let steps { return front(steps, false) }
+        let closer = FirstStepsCloser(front: { [weak self] in self?.stepsAhead = true }, gone: { [weak self] in
+            // Closed by hand it is Later. The window is let go of first, as the steps would close it once more.
+            self?.steps = nil
+            self?.stepsAhead = false
+            self?.state.leaveFirstSteps()
+        })
+        let screen = (main.screen ?? NSScreen.main)?.visibleFrame ?? main.frame
+        let steps = FirstStepsWindow.make(state: state, frame: LauncherLayout.steps(over: main.frame, within: screen), delegate: closer)
+        (self.steps, stepsCloser, stepsAhead) = (steps, closer, true)
+        front(steps, false)
+        // As in the main window nothing has the keyboard at first: Return is the blue button's.
+        steps.makeFirstResponder(nil)
+    }
+    private func closeSteps() {
+        guard let steps else { return }
+        self.steps = nil
+        steps.close()
     }
     /// The Software Update window, made the first time there is something to show. `quietly` puts it up without
     /// bringing the app forward, for a daily check that found a new version.
@@ -836,14 +881,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         showUpdate(quietly: false)
         Task { await state.updates.check(manual: true) }
     }
-    /// Help › First Steps…, and Show Again… in Settings, which goes: the steps are in the main window, made where it is closed.
+    /// Help › First Steps…, and Show Again… in Settings: their window comes over the main one, which is brought back where it is closed and
+    /// goes on showing what it shows. Open already, theirs comes forward.
     @objc func showFirstSteps(_ sender: Any?) {
-        if window == nil { present(force: true) } else { showWindow(forward: true) }
+        if steps == nil { summon(nil) }
         state.openFirstSteps()
     }
     private func repeatFirstSteps() {
-        settings?.close()
-        if window == nil { present(force: true) } else { showWindow(forward: true) }
+        if steps == nil { summon(nil) }
         state.repeatFirstSteps()
     }
     /// Install and Relaunch, once the new app is ready: the quit that Quit is, with its question about running chats.
@@ -863,10 +908,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let key, let settings else { return false }
         return key === settings && key.attachedSheet == nil
     }
+    /// A sheet or a question over the First Steps has the keyboard. It is answered first: nothing acts in the main window behind it.
+    private var stepsAsk: Bool { steps.map { steps in keyWindow()?.sheetParent === steps } ?? false }
     /// The window with the keyboard. The checks name one, because their windows are never on screen.
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     @objc func run(_ sender: NSMenuItem) {
-        guard let command = Command(rawValue: sender.tag) else { return }
+        guard let command = Command(rawValue: sender.tag), !stepsAsk else { return }
         if command == .close, let other = Self.aside(key: keyWindow(), main: window) { other.performClose(nil); return }
         // ⌘F in Settings goes to its own search field, not to the projects behind it.
         if command == .find, Self.findsSettings(key: keyWindow(), settings: settings) {
@@ -879,8 +926,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(showFirstSteps(_:)) { return state.firstStep == nil && state.opensFirstSteps }
+        if item.action == #selector(showFirstSteps(_:)) { return state.firstStep != nil || state.opensFirstSteps }
         guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
+        if stepsAsk { return false }
         if command == .close && Self.aside(key: keyWindow(), main: window) != nil
             || command == .find && Self.findsSettings(key: keyWindow(), settings: settings) {
             item.title = command.title
@@ -919,6 +967,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// saved gets a moment to land first.
     private func leave() {
         window?.orderOut(nil)
+        steps?.orderOut(nil)
         settings?.orderOut(nil)
         updateWindow?.orderOut(nil)
         benchmarkWindow?.orderOut(nil)
@@ -972,7 +1021,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The app is its window. Settings or About left open alone would keep it running with nothing to launch from.
     /// With the item in the menu bar the app stays, the chats run on, and the window comes back from there.
     func windowWillClose(_ notification: Notification) {
-        // Closed half way they are left: the window comes back with their card, and never with all of them.
+        // The First Steps go with it, as with Later: the window comes back with their card.
         if notification.object as? NSWindow === window { state.leaveFirstSteps() }
         guard lingers else { leave(); return }
         state.attended = false

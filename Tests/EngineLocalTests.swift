@@ -196,7 +196,7 @@ extension Tests {
               && window.explanation(cloud) == "Runs at ollama.com, not on this Mac: every prompt, file and reply of a chat goes there",
               "In the window it has no Load, and says that chats go elsewhere")
         window.fallback = "small:8b"
-        check(window.modelsQuestion?.models == ["small:8b"], "Compare Models does not suggest it")
+        check(window.page.modelsQuestion?.models == ["small:8b"], "Compare Models does not suggest it")
     }
 
     /// Two engines: one chosen while the other is still being asked, and a chat on the one the window does not show.

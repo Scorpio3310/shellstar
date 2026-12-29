@@ -167,5 +167,5 @@ struct ModelSourceButton: View {
 
 extension PickerState {
     /// The engine is oMLX, which is not on this Mac, and Ollama is.
-    var lacksOnlyOMLX: Bool { engine.kind == .omlx && absent && ollamaThere && [.offline, .invalid].contains(catalog.state) }
+    var lacksOnlyOMLX: Bool { page.lacksOnlyOMLX }
 }

@@ -41,7 +41,7 @@ What a chat needs:
 
 ## First start
 
-The first time Shellstar opens, the window has the **First Steps** in it: at the left what you choose, at the right a made-up piece of the app that shows it at once. Everything is chosen already as far as the app can tell, so you can press Return through them. Each choice is saved as you make it, **Back** goes to the step before, and **Later** leaves them at any point.
+The first time Shellstar opens, the **First Steps** stand over its window, in a window of their own: at the left what you choose, at the right a made-up piece of the app that shows it at once. Everything is chosen already as far as the app can tell, so you can press Return through them. Each choice is saved as you make it, and **Back** goes to the step before. **Later**, the red button and **⌘W** close them at any point. The main window behind them works as always.
 
 1. **Your harness and model.** The harness lets the model read your files, change them and run commands: Claude Code, or where that is not installed the first that is. The model is one that is in memory, else the first that fits, and never one in the cloud by itself. Each list has three rows, and the button under it opens the app's whole panel. Beside **Model** is the engine that runs the models and how it is: oMLX unless you choose another, and on a Mac that has Ollama and no oMLX, Ollama. What is missing is said there with what helps:
    - No engine: **Get oMLX** and **Get Ollama** open their pages. One that is stopped has **Start oMLX**.
@@ -55,7 +55,7 @@ The first time Shellstar opens, the window has the **First Steps** in it: at the
 4. **What may go online?** **Settings › Chats › Block Internet in New Chats**, off at first, with what it costs. Where the harness or the model you chose can't be kept off the internet, as with OpenClaw or a model in the cloud, this step is left out and the last one says so.
 5. **Where to begin?** Without a project ([Chats without a project](#chats-without-a-project)), or in a folder of yours, which becomes one. Below is the switch for the daily question to GitHub, the same as in **Settings › About**: it is not asked before the first project is opened or the first chat has begun.
 
-After **Later**, or when something else was opened meanwhile, a small card in the sidebar says which step is next. **Go On** opens it there, and the × puts it away. The steps never open by themselves again, also not after an update. To see them once more: **Help › First Steps…**, **First Steps…** at the foot of a window without a project, or **Settings › General › First Steps**. They then show what is set, and change only what you change.
+After **Later** a small card in the sidebar says which step is next. **Go On** opens it, and the × puts it away. While the steps are open the card says **Open**, which brings their window forward when it is behind another. The steps never open by themselves again, also not after an update. To see them once more: **Help › First Steps…**, **First Steps…** at the foot of a window without a project, or **Settings › General › First Steps**. They then show what is set, and change only what you change. The main window goes on showing the chat it shows, and whatever you open there meanwhile.
 
 The folder you open first gets the model of the steps, and new projects begin with the engine and the harness. Each project keeps its own, and you can change them at any time.
 

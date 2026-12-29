@@ -56,6 +56,12 @@ struct TierIssue: View {
 struct UnloadConfirmation: ViewModifier {
     let state: PickerState
     let screen: Screen
+    /// The window it hangs on: the main one, or the First Steps, whose list of all models is a sheet of their own.
+    var asker = Asker.main
+    private var asks: Bool {
+        guard let request = state.unloadRequest, request.asker == asker else { return false }
+        return screen == (asker == .steps ? state.firstSteps.browser == nil ? .projects : .models : state.screen)
+    }
     /// The question fades out after it has been answered. It keeps its title until then.
     @State private var name = ""
 
@@ -63,11 +69,11 @@ struct UnloadConfirmation: ViewModifier {
         content
             .onChange(of: state.unloadRequest?.id, initial: true) { _, id in if let id { name = id } }
             .alert("Unload \(state.unloadRequest?.id ?? name)?", isPresented: Binding(
-                get: { state.unloadRequest != nil && state.screen == screen },
+                get: { asks },
                 set: { if !$0 { state.cancelUnload() } }), presenting: state.unloadRequest) { request in
                 // The button hands back the request it was shown for: closing the question may reach
                 // the window before the button does.
-                Button("Unload", role: .destructive) { state.confirmUnload(request) }
+                Button("Unload", role: .destructive) { Asker.$now.withValue(asker) { state.confirmUnload(request) } }
                 Button("Cancel", role: .cancel) { state.cancelUnload() }
             } message: { request in
                 Text(request.message)

@@ -3,7 +3,8 @@ import SwiftUI
 
 // The First Steps: who sees them, what each of them changes, what is kept when they are left at any point, what opens over them, and how
 // they look in every state. Every engine and harness here is made up, and nothing is asked of any server.
-// SHELLSTAR_TEST_ONLY=firststeps runs these alone, SHELLSTAR_RENDER_ONLY=firststeps draws them as build/Preview-Welcome-Steps-….png.
+// SHELLSTAR_TEST_ONLY=firststeps runs these alone, SHELLSTAR_RENDER_ONLY=firststeps draws them as build/Preview-Steps-….png, and what is left of them in the main
+// window as build/Preview-Welcome-Steps-….png.
 extension Tests {
     @MainActor static func firstSteps(_ temp: URL) async throws {
         let wanted = FirstStepsDesk.wanted, chats = getenv(LooseChats.variable).map { String(cString: $0) }
@@ -25,8 +26,12 @@ extension Tests {
         try await firstStepsOver(temp)
         try await firstStepsRepeat(temp)
         try await firstStepsWords(temp)
+        try await firstStepsElsewhere(temp)
+        try await firstStepsAsk(temp)
         try await firstStepsWindow(temp)
-        try await firstStepsWide(temp)
+        try await firstStepsRoom(temp)
+        try await firstStepsDelegate(temp)
+        try await firstStepsLingers(temp)
     }
 
     // MARK: What they stand on
@@ -173,7 +178,7 @@ extension Tests {
         let root = temp.appendingPathComponent("first-steps/who")
         let new = StepsMac(root.appendingPathComponent("new"))
         await new.begin()
-        check(new.state.firstStep == .model && new.written?.at == .model && new.state.firstStepsCard == nil, "Somebody new sees the first step, which is written down as it opens")
+        check(new.state.firstStep == .model && new.written?.at == .model && new.state.firstStepsCard == .model, "Somebody new sees the first step, which is written down as it opens, and the card is there for a window that is behind")
         check(new.state.updates.held && new.npm.get() == 0 && !fm.fileExists(atPath: new.loose), "GitHub and npm are asked nothing, and no folder is made")
         // By the way the window goes, not by the checks' own.
         let whole = StepsMac(root.appendingPathComponent("whole"))
@@ -387,7 +392,7 @@ extension Tests {
         check(state.firstStep == .begin && !state.firstSteps.ending, "Cancelled, one is still at the last step")
         state.firstSteps.ask = { $0.choose(root.appendingPathComponent("nowhere").path) }
         state.folderFromFirstSteps()
-        check(state.firstStep == .begin && !state.notice.isEmpty, "also with a folder that isn't there, and it says why")
+        check(state.firstStep == .begin && !state.firstSteps.notice.isEmpty && state.notice.isEmpty, "also with a folder that isn't there, and it says why, where it was asked for")
         state.firstSteps.ask = { $0.choose(one.path) }
         state.folderFromFirstSteps()
         await mac.answer()
@@ -431,7 +436,7 @@ extension Tests {
         dropped.state.choseFirst()
         await dropped.rest()
         check(dropped.store.tool == "codex" && dropped.written == FirstStepsRecord(at: .model, model: waits), "What is chosen on the first step is kept at once: \(dropped.store.tool) \(dropped.written?.written ?? "-")")
-        dropped.state.open([two])
+        check(dropped.state.dropOnFirstSteps([two]) && dropped.state.firstStep == nil && dropped.state.firstStepsCard == .model, "Dropped on their window a folder is opened, and for them it is as Later")
         await dropped.answer()
         check(dropped.state.path == two.path && dropped.state.tool == "codex" && dropped.state.modelID == "Gemma-4-12B-oQ8e", "The folder has it: \(dropped.state.tool) \(dropped.state.modelID)")
         // Days later new projects are given another harness in Settings, and then the card is gone on with.
@@ -445,7 +450,7 @@ extension Tests {
         dropped.state.resumeFirstSteps()
         await dropped.answer()
         for (id, says) in [("pi", "changed there"), ("codex", "changed back")] {
-            dropped.state.pickHarness(id)
+            dropped.state.steps.pickHarness(id)
             await dropped.answer()
             dropped.state.choseFirst()
             await dropped.rest()
@@ -501,7 +506,7 @@ extension Tests {
         check(state.firstStep == nil && state.path == shut.path, "One that can't be written in opens, as it does everywhere")
     }
 
-    // MARK: What opens over them
+    // MARK: What opens meanwhile
 
     @MainActor private static func firstStepsOver(_ temp: URL) async throws {
         let root = temp.appendingPathComponent("first-steps/over"), folder = root.appendingPathComponent("design-system")
@@ -513,11 +518,14 @@ extension Tests {
             while state.firstStep != step { state.nextFirstStep() }
             state.open([folder])
             await mac.rest()
-            check(state.firstStep == nil && state.path == folder.path && state.firstStepsCard == step && mac.written?.at == step, "A folder that is dropped or opened from the Finder has the window at once, as after Later · \(step.title)")
+            check(state.firstStep == step && state.path == folder.path && state.firstStepsCard == step && mac.written?.at == step, "A folder that is opened from the Finder is in the main window, and the steps stay where they are · \(step.title)")
             state.path = LooseChats.folder
-            check(state.firstStep == nil && state.firstStepsCard == step, "and they don't come back by themselves · \(step.title)")
+            state.leaveFirstSteps()
+            check(state.firstStep == nil && state.firstStepsCard == step, "Later leaves the card · \(step.title)")
             state.resumeFirstSteps()
             check(state.firstStep == step, "Go On is where one was · \(step.title)")
+            state.forgetFirstSteps()
+            check(state.firstStep == step, "What is open isn't put away · \(step.title)")
             state.leaveFirstSteps()
             state.forgetFirstSteps()
             await mac.rest()
@@ -527,11 +535,14 @@ extension Tests {
         await mac.begin()
         state.setNewChats(.chat)
         let on = Command.allCases.filter { state.enabled($0) }
-        check(Set(on).isSubset(of: PickerState.besideFirstSteps) && [.openFolder, .looseChat, .settings, .goTo, .close].allSatisfy(on.contains), "Nothing acts behind them: \(on)")
-        func press(_ code: UInt16, _ words: String) -> Bool {
-            state.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: words, charactersIgnoringModifiers: words, isARepeat: false, keyCode: code)!)
+        state.leaveFirstSteps()
+        check(on == Command.allCases.filter { state.enabled($0) } && [.openFolder, .looseChat, .newChat, .changeHarness, .settings, .goTo, .close].allSatisfy(on.contains), "The main window's commands are what they are without them: \(on)")
+        state.resumeFirstSteps()
+        func event(_ code: UInt16, _ words: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: words, charactersIgnoringModifiers: words, isARepeat: false, keyCode: code)!
         }
-        check(!press(45, "n") && !press(36, "\r") && !press(125, "") && press(53, "\u{1b}") && state.firstStep == .model, "The window's bare keys are theirs, and Escape closes nothing")
+        check(!state.stepsKey(event(45, "n")) && !state.stepsKey(event(36, "\r")) && !state.stepsKey(event(125, "")) && state.stepsKey(event(53, "\u{1b}")) && state.firstStep == .model, "In their window Return is the blue button's, and Escape closes nothing")
+        check(!state.stepsKey(event(53, "\u{1b}"), focus: .composing) && state.key(event(125, "")), "nor is it taken from an input method, and the main window has its own keys")
         // Left, and the terminal chosen in Settings meanwhile: the card names a step that there is.
         while state.firstStep != .look { state.nextFirstStep() }
         state.leaveFirstSteps()
@@ -541,7 +552,15 @@ extension Tests {
         state.resumeFirstSteps()
         state.chatWithoutProject()
         await mac.rest()
-        check(state.firstStep == nil && state.firstStepsCard == .look && LooseChats.is(state.path), "New Chat Without a Project leaves them as well")
+        check(state.firstStep == .look && LooseChats.is(state.path), "New Chat Without a Project in the main window leaves them open")
+        state.show(.later)
+        while state.firstStep != .begin { state.nextFirstStep() }
+        state.chatFromFirstSteps()
+        state.folderFromFirstSteps()
+        check(state.firstStep == .begin && !state.opensFirstSteps, "Their last step waits for a sheet in the main window, where it leads")
+        state.show(.projects)
+        state.chatFromFirstSteps()
+        check(state.firstStep == nil && state.firstStepsCard == nil, "and goes there once that is answered")
     }
 
     // MARK: Again
@@ -562,28 +581,44 @@ extension Tests {
         struct Kept: Equatable { var harnesses: [String: String], models: [String: String]?, tool: String, engine: EngineKind, place: ChatSurface, reading: ChatReading }
         func kept() -> Kept { Kept(harnesses: mac.store.harnesses(), models: mac.store.savedModels(.omlx), tool: mac.store.tool, engine: mac.store.engine, place: mac.store.newChats, reading: mac.store.reading) }
         let before = kept()
+        state.search = "coffee"
         state.repeatFirstSteps()
         await mac.answer()
-        check(state.firstStep == .model && state.firstSteps.again && state.tool == "codex", "Show Again… begins at the first step, with the harness of new projects")
+        check(state.firstStep == .model && state.firstSteps.again && state.steps.tool == "codex" && state.firstStepsCard == nil, "Show Again… begins at the first step, with the harness of new projects, and without a card")
+        check(state.path == folder.path && state.tool == "pi" && state.modelID == "Gemma-4-12B-oQ8e" && state.search == "coffee", "The main window goes on showing what it shows: \(state.path) \(state.tool)")
+        state.search = ""
         while state.firstStep != .begin { state.nextFirstStep(); await mac.rest() }
         state.leaveFirstSteps()
         await mac.answer()
         check(before == kept(), "Gone through without a choice they change nothing: \(before) \(kept())")
-        // The page of the chats had begun to choose for itself as they came over it.
+        // The page of the chats had begun to choose for itself as they came.
+        state.path = LooseChats.folder
         state.repeatFirstSteps()
         await state.settleLoose()
         await mac.answer()
-        check(state.tool == "codex" && before.tool == kept().tool, "Nothing is chosen behind them: \(state.tool)")
+        check(state.tool == "codex" && before.tool == kept().tool && !state.looseUnsettled, "Nothing is chosen behind them: \(state.tool)")
         state.leaveFirstSteps()
+        check(state.looseUnsettled, "and once they are gone that page does")
+        state.path = folder.path
         await mac.answer()
-        check(state.path == folder.path && state.firstStepsCard == nil && mac.written == nil, "One is back where one was, and there is no card")
+        check(state.path == folder.path && state.firstStepsCard == nil && mac.written == nil, "There is no card after them")
         state.repeatFirstSteps()
         await mac.answer()
-        state.pickHarness("claude")
+        state.steps.pickHarness("claude")
         await mac.answer()
         state.leaveFirstSteps()
         await mac.answer()
         check(mac.store.tool == "claude" && mac.store.harnesses()[folder.path] == "pi" && state.path == folder.path && state.tool == "pi", "What is changed there is that of new projects, and no project's own")
+        // The page of those chats is in the main window meanwhile, and has choices of its own.
+        state.path = LooseChats.folder
+        state.repeatFirstSteps()
+        state.pickHarness("codex")
+        await mac.answer()
+        state.choseFirst()
+        state.leaveFirstSteps()
+        await mac.answer()
+        check(mac.store.tool == "claude" && mac.store.harnesses()[mac.loose] == "codex", "What is chosen on their page in the main window meanwhile is theirs alone: \(mac.store.tool)")
+        state.path = folder.path
         state.show(.later)
         state.repeatFirstSteps()
         check(state.firstStep == nil && !state.opensFirstSteps, "A sheet in the window is answered first")
@@ -598,6 +633,155 @@ extension Tests {
         check(state.firstStep == .model && mac.written?.at == nil, "and Show Again… from the start, without a card after it")
         state.chatFromFirstSteps()
         check(state.firstStepsCard == nil, "nor after its end")
+    }
+
+    // MARK: Beside a chat, and on another engine than the main window's
+
+    @MainActor private static func firstStepsElsewhere(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("first-steps/elsewhere"), folder = root.appendingPathComponent("coffee-store")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let mac = StepsMac(root.appendingPathComponent("settings"), ollama: { tool in stepCatalog([stepModel("gemma4:12b", gb: 8, k: 128, loaded: true), stepModel("qwen3.8:27b", gb: 19, k: 256)], tool: tool) }), state = mac.state
+        try mac.store.setTool("claude")
+        state.beginFirstSteps()
+        state.reload()
+        state.choose(folder.path)
+        state.setNewChats(.chat)
+        await mac.answer()
+        state.pickHarness("pi")
+        state.pickEngine(.ollama)
+        await mac.answer()
+        let chat = OpenChat.still(folder: folder.path, model: "gemma4:12b", phase: .running, title: "Roast labels", activity: .working)
+        state.terminals.add(chat)
+        state.show(chat)
+        check(state.engine.kind == .ollama && state.tool == "pi" && state.terminals.shownID == chat.id, "A chat of a project on Ollama is shown")
+        state.repeatFirstSteps()
+        await mac.answer()
+        await state.followFirstSteps(again: true)
+        let place = state.steps
+        check(place.engine.kind == .omlx && !place.shared && place.tool == "claude" && place.catalog.state == .ready && place.listed?.filter(\.usable).map(\.id) == ["claude", "codex", "pi"], "The steps ask the engine of new chats, not that of the chat: \(place.engine.name) \(place.catalog.state)")
+        check(state.stepModels.rows.map(\.id).first == "Qwen4-35B-A3B-oQ6e-mtp" && state.stepHarnesses?.rows.first?.id == "claude" && FirstNames(state).harness == "Claude Code", "and show its models and harnesses: \(state.stepModels.rows.map(\.id))")
+        place.pickModel("Gemma-4-12B-oQ8e")
+        await mac.rest()
+        check(FirstBeginStep.lacks(state) == nil && state.firstOutside == nil && state.firstStepsFlow == FirstStep.allCases, "What a first chat needs is asked of the same: \(FirstBeginStep.lacks(state) ?? "-")")
+        place.pickHarness("codex")
+        await mac.rest()
+        check(state.steps.chosen?.id == "Gemma-4-12B-oQ8e" && state.steps.tool == "codex" && mac.store.savedModels(.omlx)?[mac.loose] == "Gemma-4-12B-oQ8e" && mac.store.harnesses()[mac.loose] == "codex", "What is chosen there is that of the chats without a project: \(state.steps.modelID) \(state.steps.tool)")
+        check(state.terminals.shownID == chat.id && state.path == folder.path && state.tool == "pi" && state.engine.kind == .ollama && state.catalog.models.first?.id == "gemma4:12b" && mac.store.savedModels(.ollama)?[folder.path] == nil, "and the main window shows the chat all the while")
+        // The panels, which name the models of every engine.
+        state.firstSteps.panels.open = .model
+        let models = ModelChoices(state, conversation: nil, place: state.steps)
+        check(state.openPanels == nil && models.rows.first { $0.chosen }?.id == "omlx Gemma-4-12B-oQ8e" && models.rows.contains { $0.id == "ollama gemma4:12b" && !$0.chosen }, "Their panel is theirs, with their model chosen in it: \(models.rows.map(\.id))")
+        check(!state.runsKey(125) && state.runsKey(125, for: state.steps) && state.firstSteps.panels.spot != nil && state.runsKey(53, for: state.steps) && state.firstSteps.panels.open == nil, "and so are its keys")
+        // The main window goes to a project on the steps' engine and back: they lose nothing of what they know.
+        state.terminals.show(nil)
+        state.path = LooseChats.folder
+        check(state.engine.kind == .omlx && state.steps.shared && state.steps.catalog.state == .ready && state.steps.listed != nil, "As the main window comes to their engine nothing is looked for again: \(state.steps.catalog.state)")
+        await mac.answer()
+        state.path = folder.path
+        check(!state.steps.shared && state.steps.catalog.state == .ready && state.steps.listed != nil && state.steps.chosen?.id == "Gemma-4-12B-oQ8e", "nor as it goes: \(state.steps.catalog.state) \(state.steps.modelID)")
+        await mac.answer()
+        // Another engine there is that of new projects, and this project keeps its own.
+        state.show(chat)
+        state.nextFirstStep()
+        state.previousFirstStep()
+        state.pickFirst(.ollama)
+        await mac.answer()
+        check(state.steps.engine.kind == .ollama && state.steps.shared && mac.store.engine == .ollama && state.terminals.shownID == chat.id, "Another engine is that of new projects: \(mac.store.engine)")
+        state.leaveFirstSteps()
+        check(state.terminals.shownID == chat.id && state.path == folder.path && state.firstSteps.looked.isEmpty, "Closed, the main window is as it was")
+        // Claude Code's own settings send its chats elsewhere, whatever harness the project on show has.
+        mac.overrides.set([ClaudeOverride(file: "/Users/x/.claude/settings.json", place: .user, keys: [ClaudeSettings.baseURL], local: false)])
+        state.repeatFirstSteps()
+        state.steps.pickHarness("claude")
+        for _ in 0 ..< 200 where state.firstElsewhere == nil { await mac.rest(); try? await Task.sleep(for: .milliseconds(5)) }
+        check(state.claudeOverrides.isEmpty && state.firstElsewhere?.contains("ANTHROPIC_BASE_URL") == true, "What sends Claude Code elsewhere is said in the steps also beside a project that runs Pi: \(state.firstElsewhere ?? "-")")
+        mac.overrides.set([])
+    }
+
+    // MARK: Whose question it is
+
+    /// Everything that comes up over a window comes up once: over the one that asked for it.
+    @MainActor private static func firstStepsAsk(_ temp: URL) async throws {
+        let mac = StepsMac(temp.appendingPathComponent("first-steps/asks"), omlx: { tool in stepCatalog([stepModel("One-8B", gb: 8, k: 128, loaded: true), stepModel("Two-8B", gb: 8, k: 128)], tool: tool) }), state = mac.state
+        await mac.begin()
+        state.setNewChats(.chat)
+        await mac.rest()
+        /// The windows over which something comes up, with both of them there, as the app has them.
+        func asks(_ what: () -> Void) async -> [String] {
+            let main = LauncherWindow.make(root: PickerView(state: state)), steps = FirstStepsWindow.make(state: state, frame: CGRect(origin: .zero, size: LauncherLayout.steps), delegate: nil)
+            defer { for window in [main, steps] { window.contentViewController = nil; window.close() } }
+            for window in [main, steps] { window.contentView?.layoutSubtreeIfNeeded() }
+            await mac.rest()
+            return await ScreenGuard.hanging {
+                what()
+                for _ in 0 ..< 200 where ScreenGuard.hung.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+                // One that came up twice would come with the same turn of the main loop.
+                for _ in 0 ..< 10 { try? await Task.sleep(for: .milliseconds(10)) }
+            }.map { $0 === main ? "main" : $0 === steps ? "steps" : "other" }
+        }
+        let (steps, page) = (state.steps, state.page)
+        var over: [String] = []
+        over = await asks { steps.pickHarness("goose") }
+        check(over == ["steps"] && state.installAsker == .steps, "How a harness is installed is said over the steps, where it was asked for: \(over)")
+        state.dismissInstall()
+        over = await asks { page.pickHarness("goose") }
+        check(over == ["main"], "and over the main window, where it was asked for there: \(over)")
+        state.dismissInstall()
+        // The list of all models is a sheet, which SwiftUI hangs only on a window in view: each window has its own to go by.
+        steps.browse()
+        check(state.firstSteps.browser?.highlighted == "One-8B" && state.screen == .projects && state.enabled(.newChat), "Manage Models… opens the list over the steps, and the main window has no sheet and goes on")
+        func event(_ code: UInt16, _ words: String = "", _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: words, charactersIgnoringModifiers: words, isARepeat: false, keyCode: code)!
+        }
+        check(state.stepsKey(event(125), listed: true) && state.firstSteps.browser?.highlighted == "Two-8B" && state.highlightedModel != "Two-8B", "The arrows go through it")
+        check(state.stepsKey(event(36, "\r"), listed: true) && state.firstSteps.browser == nil, "and Return takes one, and closes it")
+        await mac.rest()
+        check(state.steps.modelID == "Two-8B" && state.screen == .projects, "which is the steps' then: \(state.steps.modelID)")
+        for (key, says) in [(event(53, "\u{1b}"), "Escape"), (event(13, "w", .command), "⌘W")] {
+            steps.browse()
+            check(state.stepsKey(event(3, "f", .command), listed: true) && state.firstSteps.browser?.searching == true && !state.searching, "⌘F searches in it, not in the main window")
+            check(state.stepsKey(key, listed: true) && state.firstSteps.browser == nil && state.firstStep == .model, "\(says) closes the list alone")
+        }
+        page.browse()
+        check(state.screen == .models && state.firstSteps.browser == nil, "That of the main window is the main window's")
+        state.show(.projects)
+        // Before an unload the engine is asked first, and the question comes a moment later.
+        over = await asks { steps.asks { state.toggleLoaded("One-8B", on: steps.engine, for: steps.tool) } }
+        check(over == ["steps"] && state.unloadRequest?.asker == .steps, "A question that comes a moment later still comes over the steps: \(over)")
+        let command = state.enabled(.openFolder)
+        state.show(.projects)
+        check(command && state.unloadRequest != nil, "The main window goes on meanwhile, and doesn't take it down")
+        state.leaveFirstSteps()
+        check(state.unloadRequest == nil && state.transitions["One-8B"] == nil, "It goes with their window")
+        state.resumeFirstSteps()
+        over = await asks { state.toggleLoaded("One-8B") }
+        check(over == ["main"] && state.unloadRequest?.asker == .main, "and the main window's own comes over that: \(over)")
+        state.cancelUnload()
+        let host = EndpointSettings(url: "http://studio.lan:8080")
+        over = await asks { steps.asks { state.outsideRequest = OutsideRequest(what: .endpoint(host), host: host.host) } }
+        check(over == ["steps"] && state.asksOutside, "Whether chats may go to another computer is asked over the steps: \(over)")
+        state.outsideRequest = nil
+        over = await asks { state.outsideRequest = OutsideRequest(what: .goesOn(""), host: "studio.lan") }
+        check(over == ["main"], "and of a chat over the main window: \(over)")
+        state.outsideRequest = nil
+        // What goes wrong is said where it was asked for.
+        steps.asks { state.say("Open oMLX in Applications.") }
+        check(state.firstSteps.notice == "Open oMLX in Applications." && state.notice.isEmpty && steps.notice != page.notice, "So is what went wrong")
+        // The endpoint outside this Mac is chosen there while the main window is on oMLX.
+        try mac.store.assign("/tmp", engine: .omlx)
+        let work = temp.appendingPathComponent("first-steps/asks-project")
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        state.choose(work.path)
+        await mac.answer()
+        state.pickEngine(.omlx)
+        await mac.answer()
+        try mac.store.saveEndpoint(host)
+        state.reload()
+        state.pickFirst(.endpoint)
+        await mac.rest()
+        check(state.engine.kind == .omlx && state.outsideRequest?.asker == .steps && state.endpointUnsaid, "Choosing an endpoint outside this Mac asks there, also while the main window is on another engine: \(state.engine.kind) \(String(describing: state.outsideRequest?.asker))")
+        state.leaveFirstSteps()
+        check(state.outsideRequest == nil && state.enabled(.openFolder), "and the question goes with the steps")
     }
 
     // MARK: The words
@@ -632,27 +816,41 @@ extension Tests {
 
     // MARK: The window
 
+    /// Has VoiceOver's tree of the checks' windows made, and undoes that.
+    @MainActor private static func stepsAsked() -> () -> Void {
+        func asked(_ on: Bool) { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface") }
+        asked(true)
+        return { asked(false) }
+    }
+    @MainActor private static func soon(_ what: () -> Bool) async -> Bool {
+        for _ in 0 ..< 200 { if what() { return true }; try? await Task.sleep(for: .milliseconds(25)) }
+        return what()
+    }
+
     @MainActor private static func firstStepsWindow(_ temp: URL) async throws {
         let mac = StepsMac(temp.appendingPathComponent("first-steps/window")), state = mac.state
         await mac.begin()
         state.setNewChats(.chat)
-        let window = LauncherWindow.make(root: MainView(state: state), size: LauncherLayout.standard)
-        defer { window.contentViewController = nil; window.close() }
-        func asked(_ on: Bool) { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface") }
-        asked(true)
-        defer { asked(false) }
-        func words() -> [String] { stepsSaid(window).map(\.words).filter { !$0.isEmpty } }
-        func has(_ text: String) -> Bool { words().contains { $0.contains(text) } }
-        func soon(_ what: () -> Bool) async -> Bool {
-            for _ in 0 ..< 200 { if what() { return true }; try? await Task.sleep(for: .milliseconds(25)) }
-            return what()
-        }
-        func press(_ title: String) -> Bool { stepsSaid(window).first { $0.words == title }?.node.accessibilityPerformPress?() ?? false }
-        check(await soon { has("Your harness and model") && has("Step 1 of 5") && has("Claude Code") && has("Qwen4-35B-A3B-oQ6e-mtp") }, "The window has the first step in it: \(words())")
-        check(!has("Open Folder") && !has("Search"), "and nothing else beside it")
-        // On macOS 26 the bar's ground would cover the count of the steps. Only a window on the screen shows it.
-        let clear = if #available(macOS 27, *) { false } else { true }
-        check(window.titlebarAppearsTransparent == clear && window.titlebarSeparatorStyle == .none, "The window's bar covers nothing of them")
+        let window = FirstStepsWindow.make(state: state, frame: CGRect(origin: .zero, size: LauncherLayout.steps), delegate: nil), main = LauncherWindow.make(root: PickerView(state: state), size: LauncherLayout.first)
+        defer { for one in [window, main] { one.contentViewController = nil; one.close() } }
+        let done = stepsAsked()
+        defer { done() }
+        func words(_ one: NSWindow) -> [String] { stepsSaid(one).map(\.words).filter { !$0.isEmpty } }
+        func has(_ text: String, _ one: NSWindow) -> Bool { words(one).contains { $0.contains(text) } }
+        func has(_ text: String) -> Bool { has(text, window) }
+        func press(_ title: String, _ one: NSWindow) -> Bool { stepsSaid(one).first { $0.words == title }?.node.accessibilityPerformPress?() ?? false }
+        func press(_ title: String) -> Bool { press(title, window) }
+        check(await soon { has("Your harness and model") && has("Step 1 of 5") && has("Claude Code") && has("Qwen4-35B-A3B-oQ6e-mtp") }, "The window has the first step in it: \(words(window))")
+        check(!has("Open Folder") && !has("Search") && window.title == "First Steps", "and nothing else beside it, and is called First Steps in the Window menu")
+        check(await soon { has("What would you like to do?", main) && has("Chats", main) && has("Open Folder…", main) }, "The main window is what it always is meanwhile: \(words(main))")
+        // What it can and can't be.
+        let mask = window.styleMask, buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].map { window.standardWindowButton($0) }
+        check(window.frame.size == CGSize(width: 900, height: 660) && mask.contains(.closable) && !mask.contains(.resizable) && !mask.contains(.miniaturizable) && window.isMovable, "It is 900 by 660 points, can be moved and closed, and neither resized nor put into the Dock: \(window.frame.size)")
+        check(buttons[0]?.isEnabled == true && buttons[1]?.isEnabled != true && buttons[2]?.isEnabled != true, "Of its three buttons only the red one works")
+        check(window.collectionBehavior.contains(.fullScreenAuxiliary) && !window.collectionBehavior.contains(.fullScreenPrimary), "It can stand over a main window in full screen, and has none of its own")
+        check(window.titlebarAppearsTransparent && window.titlebarSeparatorStyle == .none && window.titleVisibility == .hidden, "Its bar covers nothing of the steps")
+        let red = buttons[0].map { $0.convert($0.bounds, to: nil) } ?? .zero
+        check(abs(window.frame.height - red.midY - FirstStepsView.head / 2) <= 1 && red.maxX < 60, "The red button stands over the words' column, on the line of the count beside it: \(red)")
         check(has("Qwen4-35B-A3B-oQ6e-mtp, In memory, answers at once, 29 GB, context 512K") && has("Memory for models"), "VoiceOver has a row as one element, with all it says")
         // Under the window's bar macOS blurs what stands there, the count of the steps too, unless what scrolls is clipped. Only a window
         // on the screen shows it, so the rule is kept here.
@@ -661,54 +859,71 @@ extension Tests {
             let scrolls = text.components(separatedBy: "ScrollView {").count - 1, clipped = text.components(separatedBy: ".scrollEdgeEffectHidden(true, for: .top).clipped()").count - 1
             check(scrolls > 0 && scrolls == clipped, "What scrolls in the steps is clipped under the head: \(file) \(scrolls) \(clipped)")
         }
-        // The window's own question, which hangs on the page that isn't there now.
-        let asks = ScreenGuard.noting {
-            state.outsideRequest = OutsideRequest(what: .goesOn(""), host: "studio.lan")
-            for _ in 0 ..< 40 where state.outsideRequest != nil { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.025)) }
-            state.outsideRequest = nil
-            for _ in 0 ..< 10 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
-        }
-        check(asks.contains { $0.hasPrefix("NSAlert") }, "A question of the window is asked over the steps too: \(asks)")
-        // And whatever the window comes to ask later.
-        func questions(_ file: String) throws -> Set<String> {
-            let text = try String(contentsOfFile: "Sources/" + file, encoding: .utf8)
-            return Set(text.matches(of: /\.modifier\((\w+Confirmation)\(/).map { String($0.1) })
-        }
-        let there = try questions("PickerView.swift"), here = try questions("FirstStepsView.swift")
-        check(there.count > 5 && there.isSubset(of: here), "Every question that hangs on PickerView hangs on the steps as well: \(there.subtracting(here).sorted())")
         check(press("Codex") || press("Codex, 0.153.0"), "A row is pressed")
-        check(await soon { state.tool == "codex" }, "and chosen")
+        check(await soon { state.steps.tool == "codex" }, "and chosen")
         check(await soon { state.fallbackTool == "codex" }, "and that of new projects at once, before Continue")
         check(press("Continue") && state.firstStep == .place, "Continue goes on")
-        check(await soon { has("Chat or terminal?") && has("Step 2 of 5") }, "and the window shows it: \(words())")
+        check(await soon { has("Chat or terminal?") && has("Step 2 of 5") }, "and the window shows it: \(words(window))")
         check(press("Terminal. The harness’s own screen, as in the Terminal app.") && state.newChats == .terminal, "A card is pressed")
         check(await soon { has("Step 2 of 4") && has("Example of a chat in its terminal") }, "The count and the piece at the right go with it at once")
-        check(press("Back") && state.firstStep == .model && press("Later") && state.firstStepsCard == .model, "Back and Later do what they say")
-        check(await soon { has("Go On") && has("First Steps") }, "After Later the window is there, with the card: \(words())")
+        check(await soon { has("Open", main) && has("First Steps", main) && !has("Put First Steps away", main) }, "While they are open the card in the main window says Open: \(words(main))")
+        var forward = 0
+        state.firstSteps.show = { forward += 1 }
+        check(press("Open", main) && forward == 1 && state.firstStep == .place, "which brings them forward, where they are")
+        state.firstSteps.show = {}
+        check(press("Back") && state.firstStep == .model && press("Later") && state.firstStep == nil && state.firstStepsCard == .model, "Back and Later do what they say")
+        check(await soon { has("Go On", main) && has("Put First Steps away", main) }, "After Later the card goes on with them: \(words(main))")
         func split(_ view: NSView) -> NSSplitView? { view as? NSSplitView ?? view.subviews.lazy.compactMap(split).first }
-        window.setContentSize(LauncherLayout.minimum)
+        main.setContentSize(LauncherLayout.minimum)
         check(await soon {
-            window.contentView?.layoutSubtreeIfNeeded()
-            guard let content = window.contentView, let split = split(content) else { return false }
+            main.contentView?.layoutSubtreeIfNeeded()
+            guard let content = main.contentView, let split = split(content) else { return false }
             return split.convert(split.bounds, to: nil).height <= LauncherLayout.minimum.height + 0.5
-        }, "In the smallest window it asks for no more height than there is: \(window.contentView.flatMap(split).map { $0.convert($0.bounds, to: nil) } ?? .zero)")
-        check(!window.titlebarAppearsTransparent && window.titlebarSeparatorStyle != .none, "After them the window has its bar back")
-        check(state.starts && has("What would you like to do?") && has("Chats") && has("Open Folder…"), "The window without a project is there, with Chats, the card and Open Folder… in its sidebar: \(words())")
-        check(press("First Steps…") && state.firstStep == .model && !state.firstSteps.again, "First Steps… at its foot goes on as the card does")
-        check(await soon { has("Step 1 of") } && press("Later"), "and Later leads back")
-        check(await soon { has("Go On") } && press("Put First Steps away") && state.firstStepsCard == nil, "whose × puts it away")
-        check(await soon { !has("Go On") } && press("First Steps…") && state.firstStep == .model && state.firstSteps.again, "After that it shows them again")
+        }, "In the smallest window the card asks for no more height than there is: \(main.contentView.flatMap(split).map { $0.convert($0.bounds, to: nil) } ?? .zero)")
+        check(press("First Steps…", main) && state.firstStep == .model && !state.firstSteps.again, "First Steps… at the foot of a window without a project goes on as the card does")
+        state.leaveFirstSteps()
+        check(await soon { has("Go On", main) } && press("Put First Steps away", main) && state.firstStepsCard == nil, "Its × puts it away")
+        check(await soon { !has("Go On", main) } && press("First Steps…", main) && state.firstStep == .model && state.firstSteps.again, "After that it shows them again")
+        check(await soon { has("Close") && !has("Go On", main) } && press("Close") && state.firstStep == nil, "with Close in the place of Later, and no card")
     }
-    /// In a wide window the example stands in the column that a chat has, not from edge to edge.
-    @MainActor private static func firstStepsWide(_ temp: URL) async throws {
-        let mac = StepsMac(temp.appendingPathComponent("first-steps/wide")), state = mac.state
+
+    /// What has room in the window: every step whole, and in the one on how it looks more styles than there are.
+    @MainActor private static func firstStepsRoom(_ temp: URL) async throws {
+        let screen = CGRect(x: 0, y: 88, width: 1280, height: 682), main = LauncherLayout.first(within: screen)
+        check(main == CGSize(width: 1080, height: 680) && LauncherLayout.first(within: CGRect(x: 0, y: 0, width: 1024, height: 560)) == CGSize(width: 1024, height: 560) && LauncherLayout.first(within: nil) == main,
+              "The main window opens for the first time at 1080 by 680 points, or as much of that as the screen has")
+        let over = LauncherLayout.steps(over: CGRect(x: 100, y: 88, width: 1080, height: 680), within: screen)
+        check(over == CGRect(x: 190, y: 98, width: 900, height: 660), "The steps stand in its middle: \(over)")
+        let side = CGRect(x: 1440, y: -200, width: 1920, height: 1050), there = LauncherLayout.steps(over: CGRect(x: 3000, y: -200, width: 836, height: 698), within: side)
+        check(side.contains(there) && there.size == LauncherLayout.steps && there.maxX == side.maxX, "On its screen, and whole on it: \(there)")
+        let low = LauncherLayout.steps(over: CGRect(x: 0, y: 60, width: 1024, height: 520), within: CGRect(x: 0, y: 60, width: 1024, height: 520))
+        check(low == CGRect(x: 62, y: 60, width: 900, height: 520), "On a lower screen the height gives way, and the width doesn't: \(low)")
+
+        let mac = StepsMac(temp.appendingPathComponent("first-steps/room")), state = mac.state
         await mac.begin()
+        await state.lookForFirstSteps()
         state.setNewChats(.chat)
-        let size = CGSize(width: 1700, height: 900), window = LauncherWindow.make(root: MainView(state: state), size: size)
+        let window = FirstStepsWindow.make(state: state, frame: CGRect(origin: .zero, size: LauncherLayout.steps), delegate: nil)
         defer { window.contentViewController = nil; window.close() }
-        func asked(_ on: Bool) { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface") }
-        asked(true)
-        defer { asked(false) }
+        let done = stepsAsked()
+        defer { done() }
+        func scrolls() -> [NSScrollView] { func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }; return window.contentView.map { all($0).compactMap { $0 as? NSScrollView } } ?? [] }
+        /// The words' column: what it asks for, and what it has. Under the window's bar it goes on, clipped, by its insets.
+        func column() -> (asks: CGFloat, has: CGFloat)? {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return scrolls().first { $0.convert($0.bounds, to: nil).minX < 10 }.map { ($0.documentView?.frame.height ?? 0, $0.contentView.bounds.height - $0.contentInsets.top - $0.contentInsets.bottom) }
+        }
+        for step in FirstStep.allCases {
+            state.firstSteps.at = step
+            check(await soon { stepsSaid(window).contains { $0.words == step.title } && (column()?.asks ?? 0) > 100 }, "The window shows step \(step.rawValue)")
+            let now = column() ?? (0, 0)
+            check(now.asks <= now.has + 0.5, "Step \(step.rawValue) is whole in the window, without a scroll: \(now)")
+            guard step == .look else { continue }
+            let rows = NSHostingView(rootView: FirstStyles(state: state).frame(width: LauncherLayout.stepsWords - 48)).fittingSize.height
+            check(rows > 40 && now.asks - rows + 160 <= now.has, "How it looks has room for styles as tiles, 160 points high: \(now) with rows of \(rows)")
+        }
+        check(FirstStyles.offered == [.plain, .colour], "Plain and Colour are offered, by their names")
+        // The example has the column that a chat has in the app, with the same room at its sides.
         func place(_ words: String) async -> NSRect? {
             for _ in 0 ..< 200 {
                 if let node = stepsSaid(window).first(where: { $0.words.hasPrefix(words) })?.node, let frame = node.accessibilityFrame?(), frame.width > 0 { return frame.offsetBy(dx: -window.frame.minX, dy: 0) }
@@ -716,18 +931,155 @@ extension Tests {
             }
             return nil
         }
-        let left = FirstStepsView.column(size.width) + 1, middle = (left + size.width) / 2, half = ChatColumn.width / 2 + 1
+        state.firstSteps.at = .model
+        let left = LauncherLayout.stepsWords + 1 + ChatColumn.margin, right = LauncherLayout.steps.width - ChatColumn.margin
         let first = await place("The total is a cent too high. Find out why and fix it."), says = await place("I’ll look at how the cart adds up.")
-        check(first.map { abs($0.maxX - (middle + ChatColumn.width / 2)) < 16 } == true && says.map { abs($0.minX - (middle - ChatColumn.width / 2)) < 3 } == true,
-              "The example's words begin and end where a chat's do: \(first ?? .zero) \(says ?? .zero), the middle is \(middle)")
-        state.nextFirstStep()
-        state.nextFirstStep()
-        let asks = await place("What was it?")
-        check(state.firstStep == .look && asks.map { $0.maxX <= middle + half && $0.maxX > middle } == true, "So does the reply beside the look: \(asks ?? .zero)")
-        state.nextFirstStep()
-        let site = await place("registry.npmjs.org")
-        check(state.firstStep == .network && site.map { $0.minX >= middle - half } == true, "and the Network page isn't wider either: \(site ?? .zero)")
+        check(first.map { abs($0.maxX - right) < 16 } == true && says.map { abs($0.minX - left) < 3 } == true, "The example's words begin and end where a chat's do: \(first ?? .zero) \(says ?? .zero), from \(left) to \(right)")
+        // On a lower screen the words scroll, and the buttons under them stay.
+        window.setFrame(low, display: false)
+        check(await soon { (column()?.has ?? 0) < 440 && (column()?.asks ?? 0) > (column()?.has ?? 0) } && window.frame.size == low.size, "On a low screen the words scroll: \(column() ?? (0, 0)) \(scrolls().first?.contentInsets.top ?? 0)")
     }
+
+    // MARK: The app delegate
+
+    /// The app as it runs: its windows are made and never shown.
+    @MainActor private static func firstStepsDelegate(_ temp: URL) async throws {
+        guard let app = NSApp as? TestApp else { fatalError("FAILED: The checks must not use the real application object") }
+        let root = temp.appendingPathComponent("first-steps/delegate"), folder = root.appendingPathComponent("coffee-store")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let mac = StepsMac(root.appendingPathComponent("settings")), state = mac.state
+        // Without the item in the menu bar the app is its window.
+        let delegate = AppDelegate(forceWindow: true, state: state)
+        var fronted: [NSWindow] = [], questions: [String] = []
+        delegate.front = { window, _ in fronted.append(window) }
+        delegate.confirm = { questions.append($0); return true }
+        delegate.menuBarPlace = { nil }
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        guard let main = fronted.first, let steps = delegate.steps else { fatalError("FAILED: The app delegate makes both windows") }
+        let visible = (main.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        check(fronted.count == 2 && fronted[1] === steps && steps !== main && state.firstStep == .model, "At a first launch the main window comes first, and the steps over it, with the keyboard")
+        check(main.frame.size == LauncherLayout.first(within: visible), "The main window is a little larger than them: \(main.frame.size) on \(visible)")
+        check(steps.frame == LauncherLayout.steps(over: main.frame, within: visible), "and they stand in its middle: \(steps.frame) over \(main.frame)")
+        check(main.contentViewController is NSHostingController<PickerView> && steps.delegate !== delegate && steps.parent == nil && main.attachedSheet == nil, "Behind them is the ordinary window, which nothing blocks")
+
+        // Closed by the red button or ⌘W it is Later.
+        func item(_ command: Command) -> NSMenuItem { let item = NSMenuItem(title: "", action: #selector(AppDelegate.run(_:)), keyEquivalent: ""); item.tag = command.rawValue; return item }
+        let help = NSMenuItem(title: "", action: #selector(AppDelegate.showFirstSteps(_:)), keyEquivalent: "")
+        delegate.keyWindow = { steps }
+        state.setNewChats(.chat)
+        await mac.answer()
+        state.nextFirstStep()
+        check(delegate.validateMenuItem(item(.close)) && AppDelegate.aside(key: steps, main: main) === steps && delegate.validateMenuItem(help), "⌘W is their window's while it has the keyboard, and Help › First Steps… can be chosen")
+        let quits = app.quits
+        // What ⌘W does to a window on the screen (`performClose`), which this one never is.
+        steps.close()
+        await mac.rest()
+        check(state.firstStep == nil && state.firstStepsCard == .place && mac.written?.at == .place && delegate.steps == nil, "Closed they are left, and the card goes on where they were")
+        check(app.quits == quits && state.attended && !delegate.applicationShouldTerminateAfterLastWindowClosed(app), "The app doesn't end with them")
+        delegate.keyWindow = { main }
+
+        // Go On makes the window again, and Later takes it away.
+        state.resumeFirstSteps()
+        guard let second = delegate.steps else { fatalError("FAILED: Go On opens their window") }
+        check(second !== steps && fronted.last === second && state.firstStep == .place, "Go On opens it again")
+        let before = fronted.count
+        delegate.showFirstSteps(nil)
+        state.resumeFirstSteps()
+        state.showFirstStepsAgain()
+        check(fronted.count == before + 3 && fronted.suffix(3).allSatisfy { $0 === second } && delegate.steps === second && state.firstStep == .place, "Help › First Steps…, the card's Open and Show Again… only bring it forward then")
+        // Back from the Terminal app, by a click on the Dock icon.
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: second)
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: true)
+        check(fronted.suffix(2).first === main && fronted.last === second, "A click on the Dock icon leaves them in front, where they were")
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: main)
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: true)
+        check(fronted.last === main, "and the main window, where that was")
+        state.leaveFirstSteps()
+        check(delegate.steps == nil && !state.firstSteps.open, "Later closes it")
+
+        // Beside a chat that runs, which stays on show.
+        state.choose(folder.path)
+        await mac.answer()
+        let chat = OpenChat.still(folder: folder.path, model: "Gemma-4-12B-oQ8e", phase: .running, title: "Roast labels", activity: .working)
+        state.terminals.add(chat)
+        state.show(chat)
+        delegate.showFirstSteps(nil)
+        check(delegate.steps != nil && fronted.last === delegate.steps && state.terminals.shownID == chat.id && state.path == folder.path, "Opened beside a chat they leave it on show")
+        let other = OpenChat.still(folder: folder.path, model: "Gemma-4-12B-oQ8e", phase: .running, title: "Stock count")
+        state.terminals.add(other)
+        state.show(other)
+        check(delegate.steps != nil && state.firstStep == .place, "A chat that is opened meanwhile doesn't close them")
+        // A sheet over them has the keyboard: nothing acts behind it.
+        let sheet = Attached(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        sheet.isReleasedWhenClosed = false
+        sheet.owner = delegate.steps
+        delegate.keyWindow = { sheet }
+        delegate.run(item(.looseChat))
+        check(!delegate.validateMenuItem(item(.close)) && !delegate.validateMenuItem(item(.looseChat)) && state.terminals.shownID == other.id, "While a question over them has the keyboard the menus do nothing in the window behind")
+        sheet.owner = nil
+        delegate.keyWindow = { main }
+
+        // The last step leads into the main window.
+        while state.firstStep != .begin { state.nextFirstStep() }
+        state.firstSteps.begins = .folder
+        state.firstSteps.ask = { $0.choose(folder.path) }
+        state.folderFromFirstSteps()
+        await mac.rest()
+        check(delegate.steps == nil && fronted.last === main && state.terminals.shownID == nil && state.path == folder.path && state.firstStepsCard == nil, "Open Folder… closes them and shows the folder in the main window, in front, also one that was on show")
+        delegate.showFirstSteps(nil)
+        check(state.firstSteps.again && delegate.steps != nil, "Through once, Help › First Steps… shows them again")
+        state.show(chat)
+        while state.firstStep != .begin { state.nextFirstStep() }
+        state.chatFromFirstSteps()
+        await mac.rest()
+        check(delegate.steps == nil && fronted.last === main && LooseChats.is(state.path) && state.terminals.shownID == nil, "Start Chatting closes them and shows the page to write on")
+
+        // Quit asks what it asks today, and the main window takes them along.
+        delegate.showFirstSteps(nil)
+        questions = []
+        _ = delegate.applicationShouldTerminate(app)
+        check(questions == ["Quit and end 2 running chats?"], "Quit with their window open asks about the chats, as ever: \(questions)")
+        state.terminals.endAll()
+    }
+
+    /// With the item in the menu bar the app outlives its window, and without it, it ends with the main window alone.
+    @MainActor private static func firstStepsLingers(_ temp: URL) async throws {
+        guard let app = NSApp as? TestApp else { return }
+        for lingers in [true, false] {
+            let mac = StepsMac(temp.appendingPathComponent("first-steps/lingers-\(lingers)")), state = mac.state
+            let delegate = AppDelegate(forceWindow: true, state: state)
+            var fronted: [NSWindow] = []
+            delegate.front = { window, _ in fronted.append(window) }
+            delegate.menuBarPlace = { nil }
+            delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            guard let main = fronted.first, let item = delegate.menuBar else { fatalError("FAILED: The app delegate makes a window") }
+            state.setMenuBar(lingers)
+            await mac.answer()
+            let quits = app.quits
+            delegate.steps?.close()
+            await mac.rest()
+            check(state.firstStep == nil && app.quits == quits && state.attended, "Closing the steps never ends the app · \(lingers)")
+            state.resumeFirstSteps()
+            check(delegate.steps != nil, "They are open again · \(lingers)")
+            guard lingers else {
+                delegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: main))
+                check(delegate.steps == nil && state.firstStep == nil && state.firstStepsCard == .model, "Closing the main window takes them along")
+                check(await soon { app.quits == quits + 1 }, "and ends the app, as it does today")
+                continue
+            }
+            item.actions.newChat()
+            await mac.rest()
+            check(delegate.steps == nil && state.firstStepsCard == .model && fronted.last === main && LooseChats.is(state.path), "New Chat in the menu bar's item is Later, and the main window shows the page to write on")
+            state.resumeFirstSteps()
+            delegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: main))
+            await mac.rest()
+            check(delegate.steps == nil && state.firstStepsCard == .model && app.quits == quits && !state.attended, "Closing the main window takes them along, and the app waits in the menu bar")
+            delegate.showFirstSteps(nil)
+            check(state.attended && fronted.suffix(2).first === main && fronted.last === delegate.steps && state.firstStep == .model, "Help › First Steps… brings both back")
+            state.leaveFirstSteps()
+        }
+    }
+
     /// Every element of a window as VoiceOver has it: what it is called, and how it is pressed.
     @MainActor private static func stepsSaid(_ window: NSWindow) -> [(node: StepsAccessibility, words: String)] {
         func walk(_ object: NSObject, _ depth: Int = 0) -> [(node: StepsAccessibility, words: String)] {
@@ -758,15 +1110,16 @@ extension Tests {
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_STEPS"].map { $0.split(separator: ",").map(String.init) }
         for one in made.all ?? [] where only?.contains(one.name) ?? true {
             one.set(one.state)
-            try render(AnyView(MainView(state: one.state).environment(\.appearsActive, true)), "Welcome-Steps-" + one.name + "-" + suffix, one.size)
+            let left = one.name.hasPrefix("left")
+            try render(left ? AnyView(PickerView(state: one.state).environment(\.appearsActive, true)) : AnyView(FirstStepsView(state: one.state).environment(\.appearsActive, true)), (left ? "Welcome-Steps-" : "Steps-") + one.name + "-" + suffix, one.size)
         }
     }
-    /// Every step in every state, dark and light, at the size of a first launch, at the narrowest and in the smallest window.
+    /// Every step in every state, dark and light, in the window as it always is and as low as on a small screen.
     @MainActor static func firstStepsPictures(_ base: URL) async throws -> [(name: String, size: CGSize, state: PickerState, set: @MainActor (PickerState) -> Void)] {
-        let whole = LauncherLayout.standard, narrow = CGSize(width: 778, height: 698), least = LauncherLayout.minimum
+        let whole = LauncherLayout.steps, low = CGSize(width: whole.width, height: 520), least = LauncherLayout.minimum
         var all: [(name: String, size: CGSize, state: PickerState, set: @MainActor (PickerState) -> Void)] = []
         func at(_ step: FirstStep, _ more: @escaping @MainActor (PickerState) -> Void = { _ in }) -> @MainActor (PickerState) -> Void {
-            { state in (state.firstSteps.at, state.firstSteps.open) = (step, true); state.setNewChats(.chat); state.path = LooseChats.folder; more(state) }
+            { state in (state.firstSteps.at, state.firstSteps.open) = (step, true); state.setNewChats(.chat); more(state) }
         }
         func mac(_ name: String, here: [String]? = ["claude", "codex", "pi"], omlx: @escaping @Sendable (String) -> Catalog = { Tests.stepCatalog(tool: $0) }, ollama: @escaping @Sendable (String) -> Catalog = { _ in Catalog(state: .offline) }) -> StepsMac {
             StepsMac(base.appendingPathComponent(name), here: here, omlx: omlx, ollama: ollama)
@@ -774,26 +1127,25 @@ extension Tests {
         let usual = mac("usual")
         await usual.begin()
         await usual.state.lookForFirstSteps()
-        for (size, word) in [(whole, ""), (narrow, "-778"), (least, "-least")] {
+        for (size, word) in [(whole, ""), (low, "-low")] {
             for step in FirstStep.allCases { all.append(("\(step.rawValue)\(word)", size, usual.state, at(step))) }
         }
-        for step in [FirstStep.model, .look, .network, .begin] { all.append(("\(step.rawValue)-wide", CGSize(width: 1710, height: 1000), usual.state, at(step))) }
         all.append(("2-terminal", whole, usual.state, at(.place) { $0.setNewChats(.terminal) }))
         all.append(("3-colour", whole, usual.state, at(.look) { $0.setReading(.colour); $0.firstSteps.acts = .reads }))
         all.append(("4-blocked", whole, usual.state, at(.network) { $0.setReading(.plain); $0.network.policy.blockNewChats = true }))
-        all.append(("4-blocked-778", narrow, usual.state, at(.network)))
         all.append(("5-folder", whole, usual.state, at(.begin) { $0.network.policy.blockNewChats = false; $0.firstSteps.begins = .folder }))
         all.append(("1-asks", whole, usual.state, at(.model) { $0.firstSteps.begins = .chat; $0.setAsterMoves(false) }))
         all.append(("2-terminal-asks", whole, usual.state, at(.place) { $0.setNewChats(.terminal) }))
         all.append(("left-least", least, usual.state, at(.look) { $0.firstSteps.open = false }))
-        all.append(("left", whole, usual.state, at(.look) { $0.firstSteps.open = false }))
+        all.append(("left", LauncherLayout.standard, usual.state, at(.look) { $0.firstSteps.open = false }))
+        all.append(("left-open", LauncherLayout.first, usual.state, at(.look)))
 
         let none = mac("none", here: nil, omlx: { _ in Catalog(state: .offline) })
         none.there.set(false)
         await none.begin()
         none.here.set([])
         await none.state.lookForFirstSteps()
-        for (step, size, word) in [(FirstStep.model, whole, ""), (.model, narrow, "-778"), (.begin, whole, "")] { all.append(("\(step.rawValue)-none\(word)", size, none.state, at(step))) }
+        for step in [FirstStep.model, .begin] { all.append(("\(step.rawValue)-none", whole, none.state, at(step))) }
         for (name, here, catalog) in [("stopped", ["claude", "codex"], Catalog.State.offline), ("nomodel", ["claude"], .empty), ("key", ["claude"], .auth), ("noharness", [], .ready), ("one", ["claude"], .ready)] {
             let one = mac(name, here: here, omlx: { tool in catalog == .ready ? Tests.stepCatalog(name == "one" ? [Tests.stepModels[1]] : Tests.stepModels, tool: tool) : Catalog(state: catalog) })
             await one.begin()
@@ -813,7 +1165,7 @@ extension Tests {
         all.append(("1-elsewhere", whole, elsewhere.state, at(.model)))
         let long = mac("sixty", omlx: { tool in Tests.stepCatalog((0 ..< 60).map { Tests.stepModel("Some-Very-Long-Name-Of-A-Model-With-Every-Suffix-\($0)B-A3B-oQ6e-mtp", gb: 9.4, k: $0 % 2 == 0 ? nil : 128) }, tool: tool) })
         await long.begin()
-        all.append(("1-sixty-778", narrow, long.state, at(.model)))
+        all.append(("1-sixty", whole, long.state, at(.model)))
         let looking = mac("looking", here: nil, omlx: { _ in Catalog(state: .checking) })
         looking.state.beginFirstSteps()
         looking.state.reload()

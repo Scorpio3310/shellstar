@@ -1,58 +1,38 @@
 import AppKit
 import SwiftUI
 
-// How the First Steps look: words and choices at the left, a living piece of the app at the right (FirstStepsPane.swift), in the
-// window itself, which has its sidebar back once they are over.
-
-/// What the window has in it: the steps, or everything else.
-struct MainView: View {
-    let state: PickerState
-
-    var body: some View {
-        Group {
-            if state.firstStep != nil { FirstStepsView(state: state) } else { PickerView(state: state) }
-        }
-        // Something was opened over them.
-        .onChange(of: state.firstStep == nil) { _, gone in if gone { state.firstStepsGiveWay() } }
-    }
-}
+// How the First Steps look: words and choices at the left, a living piece of the app at the right (FirstStepsPane.swift), in a window
+// of their own (FirstStepsWindow.swift).
 
 struct FirstStepsView: View {
     let state: PickerState
     @Environment(\.accessibilityReduceMotion) private var still
     @AccessibilityFocusState private var titled: Bool
 
-    /// The words' column, and what it is in a window near its narrowest.
-    static func column(_ width: CGFloat) -> CGFloat { width < 810 ? 312 : 344 }
-    /// The head is as tall as the bar with the window's three buttons.
+    /// The head is as tall as the bar with the window's red button.
     static let head: CGFloat = 52
-    @State private var full = false
     /// The words' column stands a little back, as the sidebar does.
     static let ground = ChatColumn.tone(NSColor(white: 0.965, alpha: 1), NSColor(white: 0.15, alpha: 1))
 
     var body: some View {
         let step = state.firstStep ?? .model
-        GeometryReader { room in
-            HStack(spacing: 0) {
-                left(step).frame(width: Self.column(room.size.width)).background(Self.ground)
-                Rectangle().fill(ChatColumn.line).frame(width: 1)
-                FirstStepsPane(state: state, step: step).frame(maxWidth: .infinity, maxHeight: .infinity).background(ChatColumn.page)
-            }
+        HStack(spacing: 0) {
+            left(step).frame(width: LauncherLayout.stepsWords).background(Self.ground)
+            Rectangle().fill(ChatColumn.line).frame(width: 1)
+            FirstStepsPane(state: state, step: step).frame(maxWidth: .infinity, maxHeight: .infinity).background(ChatColumn.page)
         }
-        // In full screen the window's bar lies over what is under it, and the count of the steps would be: there they begin below it.
-        .ignoresSafeArea(.container, edges: full ? [] : .top)
-        .navigationTitle(appName).toolbar(removing: .title)
-        // A bar with nothing in it, which keeps the window's three buttons where they stand over the sidebar.
-        .toolbar { ToolbarItem(placement: .primaryAction) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }.sharedBackgroundVisibility(.hidden) }
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .background { FirstTitleBar(full: $full) }
+        // Under the window's bar, which has nothing in it but the red button.
+        .ignoresSafeArea()
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize, reading: state.reading))
-        .sheet(isPresented: Binding(get: { state.screen == .models }, set: { if !$0, state.screen == .models { state.show(.projects) } })) { ModelBrowser(state: state) }
-        .modifier(UnloadConfirmation(state: state, screen: .projects))
-        .modifier(FirstQuestions(state: state))
-        .modifier(InstallNote(state: state))
-        .modifier(FirstModelNote(state: state))
-        .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
+        // What was asked for here comes up here. The main window has the same of its own (see `Asker`).
+        .sheet(isPresented: Binding(get: { state.firstSteps.browser != nil }, set: { if !$0 { state.firstSteps.browser = nil } })) {
+            if let browser = state.firstSteps.browser { ModelBrowser(state: state, browser: browser) }
+        }
+        .modifier(UnloadConfirmation(state: state, screen: .projects, asker: .steps))
+        .modifier(OutsideConfirmation(state: state, asker: .steps))
+        .modifier(InstallNote(state: state, asker: .steps))
+        .modifier(FirstModelNote(state: state, asker: .steps))
+        .dropDestination(for: URL.self) { urls, _ in state.dropOnFirstSteps(urls) }
         // With each answer of the engine, and as the person goes on: what they have not chosen is chosen for them.
         .task(id: Answer(state)) { state.settleFirstSteps() }
         .task(id: step == .model) {
@@ -64,8 +44,15 @@ struct FirstStepsView: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+        // Where the main window is on another engine, nobody else asks this one.
+        .task(id: state.steps.engine.identity) {
+            while !Task.isCancelled {
+                await state.followFirstSteps()
+                try? await Task.sleep(for: .seconds(6))
+            }
+        }
         .onChange(of: state.endpoint) { state.takeFirstServer() }
-        .onChange(of: state.installRequest?.id) { _, id in if let id { state.firstSteps.awaited = id } }
+        .onChange(of: state.installRequest?.id) { _, id in if let id, state.installAsker == .steps { state.firstSteps.awaited = id } }
         .onChange(of: step) { _, now in
             let place = state.firstStepsPlace(now)
             AccessibilityNotification.Announcement("Step \(place.at) of \(place.of). \(now.title)").post()
@@ -77,8 +64,9 @@ struct FirstStepsView: View {
     private struct Answer: Equatable {
         var step: FirstStep?, state: String, models: [String], found: [String]?, tool: String, engine: String
         @MainActor init(_ state: PickerState) {
-            (step, self.state, models) = (state.firstStep, "\(state.catalog.state)", state.catalog.models.map { "\($0.id) \($0.blocked)" })
-            (found, tool, engine) = (state.firstStepsFound?.filter(\.usable).map(\.id), state.tool, state.engine.identity)
+            let place = state.steps, catalog = place.catalog
+            (step, self.state, models) = (state.firstStep, "\(catalog.state)", catalog.models.map { "\($0.id) \($0.blocked)" })
+            (found, tool, engine) = (state.firstStepsFound?.filter(\.usable).map(\.id), place.tool, place.engine.identity)
         }
     }
 
@@ -135,70 +123,26 @@ struct FirstStepsView: View {
     private func foot(_ step: FirstStep) -> some View {
         HStack(spacing: 8) {
             Button(state.firstSteps.again ? "Close" : "Later") { state.leaveFirstSteps() }
-                .buttonStyle(ProjectChoiceStyle()).foregroundStyle(ChatInk.secondary).padding(.leading, -4)
-                .help(state.firstSteps.again ? "Goes back to where you were. What you changed holds." : "What you chose holds. A card in the sidebar goes on from here.")
+                .buttonStyle(ProjectChoiceStyle()).foregroundStyle(ChatInk.secondary)
+                .help(state.firstSteps.again ? "Closes this window. What you changed holds." : "What you chose holds. A card in the sidebar goes on from here.")
             Spacer(minLength: 0)
             if step != .model { Button("Back") { state.previousFirstStep() }.help("Shows the step before") }
+            // A sheet or a question in the main window is answered first: the last step leads there.
+            let leads = state.opensFirstSteps, waits = "Answer what the main window asks first"
             if step != .begin {
                 Button("Continue") { state.nextFirstStep() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             } else if state.firstSteps.begins == .folder {
                 Button("Open Folder…") { state.folderFromFirstSteps() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .help("Choose the folder of your first project")
+                    .disabled(!leads).help(leads ? "Choose the folder of your first project" : waits)
             } else {
                 let begins = FirstBeginStep.lacks(state) == nil ? "Start Chatting" : "Done"
                 Button(begins) { state.chatFromFirstSteps() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .disabled(!leads).help(leads ? "" : waits)
             }
         }
         .controlSize(.large).lineLimit(1).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 18)
     }
-}
-
-/// The questions that the window asks, which hang on `PickerView` and would be asked nowhere while the steps stand in its place: of an
-/// endpoint outside this Mac (Allow…, in the model's panel), and of the chats that go on behind a repeat.
-private struct FirstQuestions: ViewModifier {
-    let state: PickerState
-    func body(content: Content) -> some View {
-        content.modifier(OutsideConfirmation(state: state))
-            .modifier(CloseConfirmation(state: state)).modifier(MoveConfirmation(state: state)).modifier(BlockConfirmation(state: state))
-            .modifier(OlderConfirmation(state: state)).modifier(GatewayConfirmation(state: state))
-            .modifier(UnloadOthersConfirmation(state: state)).modifier(UpdateConfirmation(state: state))
-    }
-}
-
-/// No line under the window's bar while the steps are there: the right side draws its own. And on macOS 26 no ground of the bar's: it lies
-/// over the head of the steps, whatever the toolbar's background is told, unless the window says that its bar is clear.
-private struct FirstTitleBar: NSViewRepresentable {
-    /// Whether the window is in full screen.
-    @Binding var full: Bool
-    final class Look: NSView {
-        var tell: (Bool) -> Void = { _ in }
-        private weak var changed: NSWindow?
-        private var heard: [NSObjectProtocol] = []
-        private var was = NSTitlebarSeparatorStyle.automatic
-        override func viewWillMove(toWindow next: NSWindow?) {
-            super.viewWillMove(toWindow: next)
-            changed?.titlebarSeparatorStyle = was
-            if #unavailable(macOS 27) { changed?.titlebarAppearsTransparent = false }
-            changed = next
-            if let next { (was, next.titlebarSeparatorStyle) = (next.titlebarSeparatorStyle, .none) }
-            if #unavailable(macOS 27) { next?.titlebarAppearsTransparent = true }
-            heard.forEach(NotificationCenter.default.removeObserver)
-            heard = next.map { next in
-                [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.didExitFullScreenNotification, false)].map { name, full in
-                    NotificationCenter.default.addObserver(forName: name, object: next, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.tell(full) } }
-                }
-            } ?? []
-            let now = next?.styleMask.contains(.fullScreen) == true
-            DispatchQueue.main.async { [weak self] in self?.tell(now) }
-        }
-    }
-    func makeNSView(context: Context) -> Look {
-        let look = Look()
-        look.tell = { if full != $0 { full = $0 } }
-        return look
-    }
-    func updateNSView(_ view: Look, context: Context) {}
 }
 
 /// How far one is: a short bar for each step.
@@ -216,11 +160,11 @@ struct FirstBars: View {
     }
 }
 
-/// What the window has to say meanwhile, such as an engine that didn't start or a setting that couldn't be saved.
+/// What there is to say of something asked for here, such as an engine that didn't start or a setting that couldn't be saved.
 private struct FirstNotice: View {
     let state: PickerState
     var body: some View {
-        let words = state.settingsNotice.isEmpty ? state.notice : state.settingsNotice
+        let words = state.settingsNotice.isEmpty ? state.firstSteps.notice : state.settingsNotice
         if !words.isEmpty {
             Label(words, systemImage: "info.circle").font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
@@ -363,7 +307,9 @@ struct FirstCard: View {
 
 private struct FirstModelStep: View {
     let state: PickerState
-    private var panels: ChoicePanels { state.drafts.panels }
+    private var panels: ChoicePanels { state.firstSteps.panels }
+    /// What is chosen here is that of the chats without a project, whatever the main window shows.
+    private var place: ChoicePlace { state.steps }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -378,8 +324,8 @@ private struct FirstModelStep: View {
             .padding(.top, 16).padding(.bottom, 6)
             models
         }
-        .onChange(of: state.tool) { state.choseFirst() }
-        .onChange(of: state.chosen?.id) { _, id in
+        .onChange(of: place.tool) { state.choseFirst() }
+        .onChange(of: place.chosen?.id) { _, id in
             state.choseFirst()
             if id != nil, panels.open == nil, state.firstSteps.gone == id { state.firstSteps.gone = nil }
         }
@@ -388,25 +334,26 @@ private struct FirstModelStep: View {
     // The harnesses
 
     @ViewBuilder private var harnesses: some View {
+        let place = place
         if let found = state.stepHarnesses {
             if found.rows.isEmpty { missing } else {
                 let one = found.rows.count == 1
                 FirstBox {
                     ForEach(found.rows) { harness in
                         if harness.id != found.rows.first?.id { Divider() }
-                        FirstRow(name: harness.name, end: state.installedVersions[harness.id] ?? "", chosen: one ? nil : harness.id == state.tool, symbol: "terminal") { state.pickHarness(harness.id) }
+                        FirstRow(name: harness.name, end: state.installedVersions[harness.id] ?? "", chosen: one ? nil : harness.id == place.tool, symbol: "terminal") { place.pickHarness(harness.id) }
                     }
                 }
-                .modifier(FirstKeys(ids: found.rows.map(\.id), chosen: state.tool) { state.pickHarness($0) })
+                .modifier(FirstKeys(ids: found.rows.map(\.id), chosen: place.tool) { place.pickHarness($0) })
                 .accessibilityElement(children: .contain).accessibilityLabel("Harness")
                 // Its own settings may send its chats elsewhere than the engine.
-                ForEach(state.tool == Harness.standard ? state.claudeOverrides : []) { item in
+                ForEach(place.tool == Harness.standard ? place.overrides : []) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         FirstLine(item.line, warns: true)
-                        FirstLine(item.effect(state.engine.name))
+                        FirstLine(item.effect(place.engine.name))
                         ClaudeOverrideActions(state: state, item: item).controlSize(.small)
                     }
-                    .padding(.top, 9).help(ClaudeOverride.why(state.engine.name))
+                    .padding(.top, 9).help(ClaudeOverride.why(place.engine.name))
                 }
             }
             // Without any, the two that are named above are of them.
@@ -414,18 +361,18 @@ private struct FirstModelStep: View {
             if more > 0 {
                 FirstMore(title: "\(more) More…") { panels.open = .harness }
                     .help("Shows every harness, and how one is installed")
-                    .panel(isPresented: panels.shows(.harness), arrowEdge: .bottom) { HarnessPanel(state: state, panels: panels) }
+                    .panel(isPresented: panels.shows(.harness), arrowEdge: .bottom) { HarnessPanel(state: state, panels: panels, steps: true) }
             }
-        } else if state.absent || state.listed == nil && [.offline, .timeout, .auth, .invalid, .localOnly].contains(state.catalog.state) && !state.starting {
-            FirstBox { FirstRow(name: state.harness.name, line: "More are listed once \(state.engine.name) runs.", symbol: "terminal") {} }
+        } else if place.absent || place.listed == nil && [.offline, .timeout, .auth, .invalid, .localOnly].contains(place.catalog.state) && !place.starting {
+            FirstBox { FirstRow(name: place.harness.name, line: "More are listed once \(place.engine.name) runs.", symbol: "terminal") {} }
         } else { FirstLooking(words: "Looking…") }
     }
     /// None is here: two to begin with, each with the command that installs it.
     /// One that is here, where the person's own server speaks the way of none: another harness wouldn't help. On oMLX and Ollama one would.
-    private var unserved: Harness? { state.engine.kind == .endpoint ? state.firstStepsFound?.first(where: \.installed) : nil }
+    private var unserved: Harness? { place.engine.kind == .endpoint ? state.firstStepsFound?.first(where: \.installed) : nil }
     @ViewBuilder private var missing: some View {
         if let one = unserved {
-            FirstBox { FirstRow(name: "None that runs on \(state.engine.name)", line: "\(one.name) is here, but can’t use it. Choose another engine below.", symbol: "terminal") {} }.help(one.unavailable)
+            FirstBox { FirstRow(name: "None that runs on \(place.engine.name)", line: "\(one.name) is here, but can’t use it. Choose another engine below.", symbol: "terminal") {} }.help(one.unavailable)
         } else { installs }
     }
     private var installs: some View {
@@ -449,14 +396,14 @@ private struct FirstModelStep: View {
 
     // The engine, and its models
 
-    private var server: Requirement? { state.requirements.first { $0.kind == .server } }
+    private var server: Requirement? { place.requirements.first { $0.kind == .server } }
 
     /// How the engine is, in a word. Where it takes more to say, the row under it says it.
     private var word: String? {
         guard let server else { return nil }
         if server.met { return server.text.lowercasedFirst }
-        if state.starting { return "starting…" }
-        switch (server.remedy, state.catalog.state) {
+        if place.starting { return "starting…" }
+        switch (server.remedy, place.catalog.state) {
         case (_, .checking), (_, .loading): return "looking…"
         case (.start, _): return "not running"
         case (.download, _): return "not installed"
@@ -466,7 +413,7 @@ private struct FirstModelStep: View {
 
     private var engine: some View {
         Menu {
-            Picker("Engine", selection: Binding(get: { state.projectEngine }, set: state.pickFirst)) {
+            Picker("Engine", selection: Binding(get: { place.kind }, set: state.pickFirst)) {
                 ForEach(EngineKind.allCases, id: \.self) { Text(state.engineTitle($0)).tag($0) }
             }
             .pickerStyle(.inline).labelsHidden()
@@ -475,7 +422,7 @@ private struct FirstModelStep: View {
         } label: {
             HStack(spacing: 5) {
                 Circle().fill(server?.met == true ? AnyShapeStyle(Color.green) : AnyShapeStyle(ChatInk.warning)).frame(width: 7, height: 7)
-                Text(state.engine.name)
+                Text(place.engine.name)
                 if let word { Text(word).foregroundStyle(ChatInk.secondary).lineLimit(1) }
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(ChatInk.secondary)
             }
@@ -483,14 +430,15 @@ private struct FirstModelStep: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .help("What runs the models. Each project can use another.")
-        .accessibilityLabel("Engine").accessibilityValue(state.engine.name + ", " + (server?.text ?? ""))
+        .accessibilityLabel("Engine").accessibilityValue(place.engine.name + ", " + (server?.text ?? ""))
     }
 
     @ViewBuilder private var models: some View {
-        if state.starting { FirstLooking(words: "\(state.engine.name) is starting. Its models are listed in a moment.") } else {
-            switch state.catalog.state {
+        let place = place, catalog = place.catalog
+        if place.starting { FirstLooking(words: "\(place.engine.name) is starting. Its models are listed in a moment.") } else {
+            switch catalog.state {
             case .checking, .loading: FirstLooking(words: "Looking for models…")
-            case .ready where !state.catalog.models.isEmpty: listed
+            case .ready where !catalog.models.isEmpty: listed
             case .ready, .empty: none
             default: down
             }
@@ -498,21 +446,21 @@ private struct FirstModelStep: View {
     }
 
     @ViewBuilder private var listed: some View {
-        let found = state.stepModels, one = found.rows.count == 1, catalog = state.catalog, chosen = state.chosen.flatMap { $0.blocked ? nil : $0 }
-        if let gone = state.firstSteps.gone { FirstLine("\(gone) isn’t on \(state.engine.name) any more.", warns: true).padding(.bottom, 6) }
+        let place = place, found = state.stepModels, one = found.rows.count == 1, catalog = place.catalog, chosen = place.chosen.flatMap { $0.blocked ? nil : $0 }
+        if let gone = state.firstSteps.gone { FirstLine("\(gone) isn’t on \(place.engine.name) any more.", warns: true).padding(.bottom, 6) }
         FirstBox {
             ForEach(found.rows) { model in
                 if model.id != found.rows.first?.id { Divider() }
                 FirstRow(name: model.id, line: FirstStepsLists.meaning(model), warns: model.cloud, end: model.cloud ? "" : model.memory.map(Catalog.bytes) ?? "", under: model.limit.map(Catalog.size) ?? "",
-                         chosen: one ? nil : model.id == chosen?.id, refusal: FirstStepsLists.reason(model, in: catalog, for: state.harness), symbol: "cube") { pick(model.id) }
+                         chosen: one ? nil : model.id == chosen?.id, refusal: FirstStepsLists.reason(model, in: catalog, for: place.harness), symbol: "cube") { pick(model.id) }
             }
         }
-        .modifier(FirstKeys(ids: found.rows.filter { FirstStepsLists.reason($0, in: catalog, for: state.harness) == nil }.map(\.id), chosen: chosen?.id, choose: pick))
+        .modifier(FirstKeys(ids: found.rows.filter { FirstStepsLists.reason($0, in: catalog, for: place.harness) == nil }.map(\.id), chosen: chosen?.id, choose: pick))
         .accessibilityElement(children: .contain).accessibilityLabel("Model")
         if found.more > 0 {
             FirstMore(title: "All \(found.rows.count + found.more) Models…") { panels.open = .model }
                 .help("Shows the models of every engine, with a search")
-                .panel(isPresented: panels.shows(.model), arrowEdge: .bottom) { ModelPanel(state: state, chat: nil, conversation: nil, panels: panels) }
+                .panel(isPresented: panels.shows(.model), arrowEdge: .bottom) { ModelPanel(state: state, chat: nil, conversation: nil, panels: panels, steps: true) }
         }
         if chosen == nil, FirstStepsLists.own(catalog) == nil { unsuited } else if let chosen, !chosen.cloud, let ceiling = catalog.ceiling, let size = chosen.footprint ?? chosen.size, ceiling > 0 {
             HStack(spacing: 9) {
@@ -523,7 +471,7 @@ private struct FirstModelStep: View {
                 Text(Catalog.share(size, of: ceiling) + " for models").font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
             }
             .padding(.top, 9)
-            .help("What \(chosen.id) takes of the memory that \(state.engine.name) gives models")
+            .help("What \(chosen.id) takes of the memory that \(place.engine.name) gives models")
             .accessibilityElement(children: .ignore).accessibilityLabel("Memory for models").accessibilityValue(Catalog.share(size, of: ceiling))
         }
         // The two figures of a row, for who meets them here for the first time.
@@ -531,32 +479,33 @@ private struct FirstModelStep: View {
     }
     private func pick(_ id: String) {
         state.firstSteps.gone = nil
-        state.pickModel(id)
+        place.pickModel(id)
     }
     /// All are too small for the harness or too large for the Mac.
     @ViewBuilder private var unsuited: some View {
         let other = state.firstOther
-        FirstLine("None of these suits \(state.harness.name) on this Mac." + (other.map { " \($0.name) is here too and takes a shorter context." } ?? "")).padding(.top, 9).padding(.bottom, 7)
+        FirstLine("None of these suits \(place.harness.name) on this Mac." + (other.map { " \($0.name) is here too and takes a shorter context." } ?? "")).padding(.top, 9).padding(.bottom, 7)
         HStack(spacing: 8) {
-            if let other { Button("Use \(other.name)") { state.pickHarness(other.id) }.buttonStyle(.borderedProminent) }
-            ModelSourceButton(engine: state.engine)
+            if let other { Button("Use \(other.name)") { place.pickHarness(other.id) }.buttonStyle(.borderedProminent) }
+            ModelSourceButton(engine: place.engine)
         }
         .controlSize(.small)
     }
 
     /// The engine runs and has no model yet.
     @ViewBuilder private var none: some View {
-        if let said = state.firstModel {
-            FirstBox { row(said.title.keptGB, said.detail.keptGB) { if said.model != nil { Button("Get It…") { state.getFirstModel() }.buttonStyle(.borderedProminent).accessibilityLabel(said.spoken) } } }
+        let place = place
+        if let said = place.firstModel {
+            FirstBox { row(said.title.keptGB, said.detail.keptGB) { if said.model != nil { Button("Get It…") { place.asks { state.getFirstModel() } }.buttonStyle(.borderedProminent).accessibilityLabel(said.spoken) } } }
         } else {
-            let need = FirstModel.lines(state.catalog.need)
-            FirstBox { row(need.first.isEmpty ? "No model yet." : need.first, need.second) { ModelSourceButton(engine: state.engine) } }
+            let need = FirstModel.lines(place.catalog.need)
+            FirstBox { row(need.first.isEmpty ? "No model yet." : need.first, need.second) { ModelSourceButton(engine: place.engine) } }
         }
     }
     /// The engine doesn't answer, or isn't there.
     @ViewBuilder private var down: some View {
         if let server, server.remedy == .download {
-            if state.lacksOnlyOMLX {
+            if place.lacksOnlyOMLX {
                 FirstBox { row("oMLX is not installed. Ollama is.", "Either runs the models on this Mac.") { Button("Use Ollama") { state.pickFirst(.ollama) }.buttonStyle(.borderedProminent) } }
             } else {
                 FirstLine("An engine runs the models on this Mac, and there is none yet. Either will do. Once it is there, this goes on by itself.").padding(.bottom, 7)
@@ -574,9 +523,9 @@ private struct FirstModelStep: View {
             FirstBox {
                 row(server.remedy == .start ? "Its models are listed once it runs." : server.text, "") {
                     switch server.remedy {
-                    case .start: Button("Start \(state.engine.name)") { state.startServer() }.buttonStyle(.borderedProminent)
+                    case .start: Button("Start \(place.engine.name)") { place.start() }.buttonStyle(.borderedProminent)
                     case .configure: Button("Settings…") { state.openSettings(pane: .engine) }.help("Opens Settings › Engine, where the endpoint's address and key are")
-                    default: Button("Reload") { state.perform(.reload) }
+                    default: Button("Reload") { place.reload() }
                     }
                 }
             }
@@ -614,11 +563,11 @@ private struct FirstPlaceStep: View {
     let state: PickerState
 
     var body: some View {
-        let viewed = ChatSurface.begins(state.tool), place = state.firstPlace
+        let harness = state.steps.harness, viewed = ChatSurface.begins(harness.id), place = state.firstPlace
         VStack(alignment: .leading, spacing: 9) {
-            Text(viewed ? "The same harness, in two ways. You can switch in any chat with ⌘J." : "\(state.harness.name) has only its own screen.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 5)
+            Text(viewed ? "The same harness, in two ways. You can switch in any chat with ⌘J." : "\(harness.name) has only its own screen.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 5)
             VStack(spacing: 9) {
-                FirstCard(symbol: "bubble.left", title: "Chat", line: viewed ? "Replies, files and questions, easy to read." : "\(state.harness.name) has no Chat view.",
+                FirstCard(symbol: "bubble.left", title: "Chat", line: viewed ? "Replies, files and questions, easy to read." : "\(harness.name) has no Chat view.",
                           chosen: place == .chat, off: !viewed) { state.setNewChats(.chat) }
                 FirstCard(symbol: "terminal", title: "Terminal", line: "The harness’s own screen, as in the Terminal app.", chosen: place == .terminal) { if viewed { state.setNewChats(.terminal) } }
             }
@@ -629,6 +578,23 @@ private struct FirstPlaceStep: View {
 }
 
 // MARK: - 3: how it looks
+
+/// The styles of a reply that the step offers. Which there are, and how one is chosen from them, is said here alone.
+struct FirstStyles: View {
+    let state: PickerState
+    static let offered: [ChatReading] = [.plain, .colour]
+
+    var body: some View {
+        FirstBox {
+            ForEach(Self.offered, id: \.self) { reading in
+                if reading != Self.offered.first { Divider() }
+                FirstRow(name: reading.name, line: reading.line, chosen: state.reading == reading) { state.setReading(reading) }
+            }
+        }
+        .modifier(FirstKeys(ids: Self.offered.map(\.rawValue), chosen: state.reading.rawValue) { if let next = ChatReading(rawValue: $0) { state.setReading(next) } })
+        .accessibilityElement(children: .contain).accessibilityLabel("Reading")
+    }
+}
 
 private struct FirstLookStep: View {
     let state: PickerState
@@ -643,14 +609,7 @@ private struct FirstLookStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("You see it on the right. All of it is in Settings too.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 13)
-            FirstBox {
-                ForEach(ChatReading.allCases, id: \.self) { reading in
-                    if reading != ChatReading.allCases.first { Divider() }
-                    FirstRow(name: reading.name, line: reading.line, chosen: state.reading == reading) { state.setReading(reading) }
-                }
-            }
-            .modifier(FirstKeys(ids: ChatReading.allCases.map(\.rawValue), chosen: state.reading.rawValue) { if let next = ChatReading(rawValue: $0) { state.setReading(next) } })
-            .accessibilityElement(children: .contain).accessibilityLabel("Reading")
+            FirstStyles(state: state)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { Text("Appearance").fixedSize(); Spacer(minLength: 0); appearance }
                 VStack(alignment: .leading, spacing: 6) { Text("Appearance"); appearance }
@@ -703,9 +662,9 @@ struct FirstNetworkStep: View {
     let state: PickerState
 
     var body: some View {
-        let blocked = state.network.newChat.blocked, outside = state.firstOutside, name = state.harness.name
+        let harness = state.steps.harness, blocked = state.network.newChat.blocked, outside = state.firstOutside
         // One program of the harness's own runs the tools of all its chats: no site can be told apart there.
-        let single = !NetworkGateway.harnesses.contains(state.tool)
+        let single = !NetworkGateway.harnesses.contains(harness.id)
         let untold = NetworkWords.untold(project: state.networks.reading, locked: state.networks.locked)
         VStack(alignment: .leading, spacing: 0) {
             Text(outside.map(FirstNetworkStep.sentence) ?? state.firstElsewhere ?? "The model runs on this Mac. A harness and its tools can still use the internet.").fixedSize(horizontal: false, vertical: true).padding(.bottom, 14)
@@ -729,15 +688,15 @@ struct FirstNetworkStep: View {
                     FirstLine("Chats open in the Terminal app, which can’t be blocked. No new chat starts while this is on.", warns: true)
                 } else {
                     FirstLine("Installing packages, web pages and web search then don’t work" + (single ? " until you allow them." : "."))
-                    if !single { FirstLine(NetworkWords.gateway(name)) }
+                    if !single { FirstLine(NetworkWords.gateway(harness.name)) }
                 }
-                if outside == nil, let gap = NetworkBlock.gaps[state.tool] { FirstLine(gap) }
+                if outside == nil, let gap = NetworkBlock.gaps[harness.id] { FirstLine(gap) }
             }
             .padding(.top, 9).padding(.horizontal, 2)
             Divider().padding(.vertical, 13)
             VStack(alignment: .leading, spacing: 7) {
                 FirstLine("Each chat’s Network page shows what it reached.")
-                if Fence.availability(state.tool).offered { FirstLine("Under the field of each project you can keep its chats to their folder as well.") }
+                if Fence.availability(harness.id).offered { FirstLine("Under the field of each project you can keep its chats to their folder as well.") }
             }
             .padding(.horizontal, 2)
         }
@@ -758,12 +717,12 @@ struct FirstBeginStep: View {
 
     /// What a first chat still lacks. Nil where it can begin.
     static func lacks(_ state: PickerState) -> String? {
-        let needs = state.requirements, engine = state.engine.name
+        let place = state.steps, needs = place.requirements, engine = place.engine.name, harness = place.harness, catalog = place.catalog
         if let server = needs.first(where: { $0.kind == .server }), !server.met { return server.remedy == .download ? "There is no engine yet." : server.remedy == .start ? "\(engine) doesn’t run yet." : server.text + (server.text.hasSuffix(".") ? "" : ".") }
         if let found = state.firstStepsFound, !found.contains(where: \.usable) { return found.contains(where: \.installed) ? "No harness on this Mac can run on \(engine)." : "There is no harness yet." }
-        if !state.harness.unavailable.isEmpty { return "\(state.harness.name) can’t run on \(engine)." }
-        if state.catalog.state == .empty { return "There is no model yet." }
-        return state.chosen.map { $0.blocked || !state.catalog.fits($0) } ?? true ? "No model suits \(state.harness.name) yet." : nil
+        if !harness.unavailable.isEmpty { return "\(harness.name) can’t run on \(engine)." }
+        if catalog.state == .empty { return "There is no model yet." }
+        return place.chosen.map { $0.blocked || !catalog.fits($0) } ?? true ? "No model suits \(harness.name) yet." : nil
     }
     /// What keeps these chats from starting, although nothing is missing.
     static func held(_ state: PickerState) -> String? {
@@ -794,7 +753,7 @@ struct FirstBeginStep: View {
             .modifier(FirstKeys(ids: ["chat", "folder"], chosen: begins == .chat ? "chat" : "folder") { state.firstSteps.begins = $0 == "chat" ? .chat : .folder })
             VStack(alignment: .leading, spacing: 7) {
                 // The view and the folder are two things: neither of the cards is the one or the other.
-                if lacks == nil, held == nil, ChatSurface.begins(state.tool) { FirstLine("Both run on the harness and model you chose, and can be seen as Chat or Terminal.") }
+                if lacks == nil, held == nil, ChatSurface.begins(state.steps.tool) { FirstLine("Both run on the harness and model you chose, and can be seen as Chat or Terminal.") }
                 if let held { FirstLine(held, warns: true) }
                 FirstLine(honest.words, warns: honest.warns)
             }
@@ -815,25 +774,26 @@ struct FirstBeginStep: View {
 
 // MARK: - What is left of them
 
-/// In the sidebar, over Open Folder…, while the steps were left half way.
+/// In the sidebar, over Open Folder…, while the steps were left half way, and while they are open, in case their window is behind.
 struct FirstStepsCard: View {
     let state: PickerState
     let step: FirstStep
 
     var body: some View {
-        let place = state.firstStepsPlace(step)
+        let place = state.firstStepsPlace(step), open = state.firstSteps.open
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("First Steps").fontWeight(.medium)
                 Spacer(minLength: 0)
-                Button { state.forgetFirstSteps() } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(ChatInk.secondary).frame(width: 18, height: 18).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).help("Puts this away. Help › First Steps… opens them again.").accessibilityLabel("Put First Steps away")
+                if !open { Button { state.forgetFirstSteps() } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(ChatInk.secondary).frame(width: 18, height: 18).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Puts this away. Help › First Steps… opens them again.").accessibilityLabel("Put First Steps away") }
             }
             // Not of a fixed height: asked for its least, the window would be as tall as this is with a letter in each line.
             Text("Next: \(step.next). \(place.left) of \(place.of) left.").font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2)
             HStack(spacing: 10) {
                 FirstBars(at: 0, done: place.at - 1, of: place.of)
-                Button("Go On") { state.resumeFirstSteps() }.controlSize(.small).disabled(!state.opensFirstSteps)
+                Button(open ? "Open" : "Go On") { state.resumeFirstSteps() }.controlSize(.small).disabled(!open && !state.opensFirstSteps)
+                    .help(open ? "Brings the window of the First Steps forward" : "Goes on with the First Steps in their window")
             }
             .padding(.top, 4)
         }

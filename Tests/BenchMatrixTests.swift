@@ -625,7 +625,7 @@ extension Tests {
         check(classic.suite.label == "Classic Quick" && whole.suite.label == "Classic" && model.resumable(whole), "It keeps its name, and one that was paused goes on")
 
         // The questions from a project's rows.
-        let harnesses = picker.harnessesQuestion, models = picker.modelsQuestion
+        let harnesses = picker.page.harnessesQuestion, models = picker.page.modelsQuestion
         check(harnesses == BenchPreset(models: [large], harnesses: nil, tier: .quick, project: folders[0].path)
               && models == BenchPreset(models: [large, medium, "Qwen4-35B-A3B-Dflash2"], harnesses: ["claude"], tier: .quick, project: folders[0].path),
               "Compare Harnesses asks every harness on the project's model; Compare Models asks its harness on it and two more that suit it")
@@ -639,14 +639,14 @@ extension Tests {
         let delegate = AppDelegate(forceWindow: true, state: picker)
         delegate.front = { _, _ in }
         delegate.benchmark().coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }
-        picker.compareModels()
+        picker.page.compareModels()
         let shown = delegate.benchmark()
         // The checks' app has no suites of its own: Quick where it is offered.
         check(shown.lineup.map(\.id) == [large, medium, "Qwen4-35B-A3B-Dflash2"] && shown.chosen == ["claude"]
               && shown.suiteChoice == (shown.choices.contains(.quick) ? .quick : shown.defaultChoice)
               && shown.project == folders[0].path && shown.selection == .new && delegate.benchmarkWindow != nil,
               "The Harness row's Compare Models for Claude Code… opens the window set up for it")
-        picker.compareHarnesses()
+        picker.page.compareHarnesses()
         check(shown.lineup.map(\.id) == [large] && shown.chosen.count == BenchHarness.supported.count, "and Compare Harnesses on the model… for that")
         delegate.benchmarkWindow?.contentViewController = nil
         delegate.benchmarkWindow?.close()

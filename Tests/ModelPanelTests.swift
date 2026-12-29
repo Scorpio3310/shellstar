@@ -606,7 +606,7 @@ extension Tests {
             let panels = ChoicePanels()
             panels.open = .model
             panels.find = find
-            panels.last = state.lasts()
+            panels.last = state.lasts(state.path)
             if let spot { panels.spot = .init(area: .model, id: spot) }
             return lifted(words, ModelPanel(state: state, chat: nil, conversation: state.draft?.conversation, panels: panels))
         }

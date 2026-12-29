@@ -7,7 +7,8 @@ import SwiftUI
 extension PickerState {
     /// The page of the chats without a project is shown before there are any: Chats is not in the list, and nothing of it is on the
     /// disk before its first chat begins (`beginChats`). Its row stands in the sidebar all the same.
-    var unmade: Bool { !path.isEmpty && LooseChats.is(path) && !projects.contains { $0.path == path } }
+    var unmade: Bool { unmade(path) }
+    func unmade(_ folder: String) -> Bool { !folder.isEmpty && LooseChats.is(folder) && !projects.contains { $0.path == folder } }
     /// That page stands for a window without a project.
     var starts: Bool { unmade && projects.isEmpty }
     /// No project is chosen: there is none, or the chosen one has gone. The page is there to write on.
@@ -109,7 +110,7 @@ struct StartFoot: View {
             case .systemSettings: link("Notifications Are Off…", "Opens System Settings › Notifications, where they are off for \(appName)") { state.openNotificationSettings() }
             case nil: EmptyView()
             }
-            link("First Steps…", "The model, the harness and how it looks, one step at a time") { state.openFirstSteps() }.disabled(!state.opensFirstSteps)
+            link("First Steps…", "The model, the harness and how it looks, one step at a time") { state.openFirstSteps() }.disabled(!state.opensFirstSteps && state.firstStep == nil)
         }
         .font(.system(size: ProjectLineType.size)).lineLimit(1)
         .frame(maxWidth: .infinity).padding(.horizontal, ChatColumn.margin).padding(.top, 8).padding(.bottom, 14)

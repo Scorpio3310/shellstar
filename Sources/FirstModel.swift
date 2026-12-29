@@ -142,8 +142,9 @@ final class FirstModelDesk {
     /// The engine, by its identity, that a model may be suggested for: it lists none, this Mac's other one has none either, and none was
     /// ever chosen in this app.
     fileprivate(set) var bare: String?
-    /// What the alert says.
-    var asked: FirstModel.Said?
+    /// What the alert says, and the window that asked for it.
+    var asked: FirstModel.Said? { didSet { if asked != nil { asker = .now } } }
+    private(set) var asker = Asker.main
     /// Whether an engine has a model on this Mac, as it last said, by its identity. The other one of the two is asked once.
     @ObservationIgnored fileprivate var found: [String: Bool] = [:]
     @ObservationIgnored fileprivate var asking: Set<String> = []
@@ -212,10 +213,12 @@ extension String {
 /// How the engine gets the model, with what it needs for that on the clipboard after the first button. Shellstar downloads nothing.
 struct FirstModelNote: ViewModifier {
     let state: PickerState
+    /// The window it hangs on: the main one, or the First Steps.
+    var asker = Asker.main
 
     func body(content: Content) -> some View {
         content.alert(state.firstModels.asked?.heading ?? "Get a model", isPresented: Binding(
-            get: { state.firstModels.asked != nil && state.screen == .projects },
+            get: { state.firstModels.asked != nil && state.firstModels.asker == asker && (asker == .steps || state.screen == .projects) },
             set: { if !$0 { state.firstModels.asked = nil } }), presenting: state.firstModels.asked) { said in
             Button(said.take) { state.copyFirstModel(said) }.keyboardShortcut(.defaultAction)
             if let page = said.page { Button("Model Page") { state.firstModels.open(page) } }

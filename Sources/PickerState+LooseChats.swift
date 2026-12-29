@@ -55,7 +55,6 @@ extension PickerState {
     /// Shows the page of the chats without a project, with the keyboard in its field. The chat begins there with what is
     /// written, as on a project's page: before something is said there is none.
     func openLoose() async {
-        firstStepsGiveWay()
         let desk = loose
         guard !desk.starting, desk.going == nil, !launchPending, closeRequest == nil, screen == .projects else { return }
         desk.starting = true
@@ -174,9 +173,10 @@ extension PickerState {
         } catch {}
     }
 
-    /// Whether the page of these chats waits for its first harness or model, and the engine has said what there is.
+    /// Whether the page of these chats waits for its first harness or model, and the engine has said what there is. While the First Steps
+    /// are open the person chooses there.
     var looseUnsettled: Bool {
-        LooseChats.is(path) && terminals.shownID == nil && catalog.state == .ready && listed != nil
+        LooseChats.is(path) && terminals.shownID == nil && !firstSteps.open && catalog.state == .ready && listed != nil
             && (uses[path] == nil || saved[path] == nil && chosen?.blocked != false)
     }
     /// Chooses them on the page, where it came before the engine's answer.
@@ -185,7 +185,7 @@ extension PickerState {
         guard LooseChats.is(folder), !loose.settling, !firstSteps.open else { return }
         loose.settling = true
         defer { loose.settling = false }
-        // First Steps may have come over the page meanwhile: there the person chooses.
+        // The First Steps may have been opened meanwhile: there the person chooses.
         if await known(folder, patience: loose.patience), catalog.state == .ready, !firstSteps.open { await settle(folder) }
     }
 

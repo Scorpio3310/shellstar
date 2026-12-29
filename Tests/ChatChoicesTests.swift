@@ -228,7 +228,7 @@ extension Tests {
 
         // The one that was used there last says so.
         panels.open = .model
-        panels.last = state.lasts()
+        panels.last = state.lasts(state.path)
         await look()
         check(choices().part(.omlx)?.rows.map(\.line) == ["Used here last · 128K", "128K"] && choices().part(.ollama)?.rows.map(\.line) == ["128K", "128K"] && state.projectEngine == .ollama,
               "Back there, the model it had is named: \(String(describing: choices().part(.omlx)?.rows))")

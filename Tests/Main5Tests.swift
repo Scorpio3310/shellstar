@@ -207,7 +207,7 @@ extension Tests {
         press("l")
         window.show(.projects)
         check(!window.canChange(current("big")) && !window.canChange(current("tiny")) && window.hint(current("big")) == wait
-              && window.hint(current("idle")) == "Load the model now" && window.hint(current("idle"), load: "Sooner") == "Sooner"
+              && window.hint(current("idle")) == "Load the model now. It takes about 40 s"
               && window.transitions.isEmpty && calls().isEmpty,
               "While oMLX loads a model, no other can be unloaded: not by the button, not by L, and the tooltip says why")
         // The rest is tried without that load, until the checks that are about it.

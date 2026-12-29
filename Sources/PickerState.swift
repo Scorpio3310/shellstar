@@ -3902,9 +3902,9 @@ final class PickerState {
             && (model.loaded ? !loadingAny(on: target, list) : !model.blocked && !model.cloud)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
-    func hint(_ model: Model, load: String = "Load the model now") -> String { hint(model, load: load, on: engine, in: catalog) }
-    func hint(_ model: Model, load: String = "Load the model now", on target: any Engine, in list: Catalog) -> String {
-        guard model.loaded else { return load + (Self.usual(model, in: list).map { ". It takes " + $0 } ?? "") }
+    func hint(_ model: Model) -> String { hint(model, on: engine, in: catalog) }
+    func hint(_ model: Model, on target: any Engine, in list: Catalog) -> String {
+        guard model.loaded else { return "Load the model now" + (Self.usual(model, in: list).map { ". It takes " + $0 } ?? "") }
         return change(of: model.id, on: target) == nil && loadingAny(on: target, list) ? "\(target.name) is loading a model. Unload this one when that has finished."
             : "Free the memory this model uses"
     }

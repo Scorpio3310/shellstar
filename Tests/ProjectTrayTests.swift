@@ -250,6 +250,21 @@ extension Tests {
         check(await traySoon { first.says("1 other folder") } && first.elements.first { $0.role == "AXButton" && $0.text.hasPrefix(ProjectFolderPanel.foot) }?.press() == true && more == 1, "Its last line says how many folders are allowed besides, and opens the sheet that has them")
         check(row(first, "Files anywhere")?.press() == true && state.store.fence(for: shop) == .init(.off, also: [other]), "Off, the folders that were allowed are kept for the next time: \(state.store.fence(for: shop))")
         first.end()
+        // The keys are the open popover's: Return behind it would send what is written, and an arrow leave the page.
+        state.setFence(shop, Fence.Setting(.off))
+        let panels = state.drafts.panels
+        panels.open = .folder
+        check(state.openPanels === panels && panels.open?.setting == .fence && state.runsKey(125) && panels.spot == ProjectFolderPanel.spot(.off), "The arrows begin at the choice that is in force: \(String(describing: panels.spot))")
+        _ = state.runsKey(126)
+        check(panels.spot == ProjectFolderPanel.spot(.off) && state.runsKey(125) && panels.spot == ProjectFolderPanel.spot(.keep) && state.fence(for: shop).choice == .off, "go through the three, and choose nothing by themselves")
+        check(state.runsKey(36) && panels.open == nil && state.fence(for: shop).choice == .keep, "Return chooses, and closes it: \(state.fence(for: shop).choice)")
+        panels.open = .folder
+        check(state.runsKey(36) && panels.open == nil && state.fence(for: shop).choice == .keep, "Return alone changes nothing, and is nobody else's")
+        for each in [ChoicePanels.Panel.network, .check] {
+            panels.open = each
+            check(state.runsKey(125) && state.runsKey(126) && panels.open == each && state.runsKey(36) && panels.open == nil, "Nor is a key of the other two: \(each)")
+        }
+        check([ProjectSetting.Kind.instructions, .options].allSatisfy { ChoicePanels.Panel($0) == nil }, "Instructions and launch options have no popover")
         let home = folder(Fence.home)
         check(home.says("This folder holds your home folder") && row(home, "Files anywhere")?.enabled == true && row(home, "This folder only")?.enabled == false && !home.says(ProjectFolderPanel.foot), "A folder that is the home folder can't be kept, and says why: \(home.elements.map(\.text))")
         home.end()

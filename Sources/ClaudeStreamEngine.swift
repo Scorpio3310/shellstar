@@ -1606,8 +1606,14 @@ enum ClaudeStreamTools {
         if !result.isError, launched(result.text) { return "" }
         guard result.isError, result.text.count < 2_000, let start = result.text.firstIndex(of: "{"), ["", "Error: "].contains(result.text[..<start]),
               let told = try? JSONSerialization.jsonObject(with: Data(result.text[start...].utf8)) as? [String: Any],
-              told["error_type"] as? String == "EGRESS_BLOCKED", let site = told["domain"] as? String, !site.isEmpty, site.count < 254 else { return result.text }
+              told["error_type"] as? String == "EGRESS_BLOCKED", let site = told["domain"] as? String, !site.isEmpty, site.count < 254 else { return result.isError ? bare(result.text) : result.text }
         return "\(site) is blocked for this chat. See its Network page."
+    }
+
+    /// Why a call failed, without the marks that Claude Code puts around it for the model.
+    static func bare(_ text: String) -> String {
+        let open = "<tool_use_error>", close = "</tool_use_error>"
+        return text.hasPrefix(open) && text.hasSuffix(close) && text.count >= open.count + close.count ? String(text.dropFirst(open.count).dropLast(close.count)) : text
     }
 
     /// The result of a subagent or a workflow that works on in the background: a note to the model that it does, with ids and

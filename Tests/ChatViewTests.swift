@@ -604,6 +604,9 @@ extension Tests {
               "Claude Code's words for a refused or stopped call are known")
         // An address that the chat's proxy refused, as Claude Code 2.1.353 tells the model of it.
         func shown(_ text: String, failed: Bool = true) -> String { ClaudeStreamTools.output(ClaudeStreamToolResult(toolUseID: "fetch-1", content: [.text(text)], isError: failed)) }
+        func failed(_ text: String, _ error: Bool = true) -> String { ClaudeStreamTools.output(ClaudeStreamToolResult(toolUseID: "t", content: [.text(text)], isError: error)) }
+        check(failed("<tool_use_error>String to replace not found in file.</tool_use_error>") == "String to replace not found in file." && failed("<tool_use_error>", true) == "<tool_use_error>" && failed("<tool_use_error>a</tool_use_error>", false) == "<tool_use_error>a</tool_use_error>",
+              "Why an edit failed is said without Claude Code's marks: \(failed("<tool_use_error>String to replace not found in file.</tool_use_error>"))")
         let told = #"{"error_type":"EGRESS_BLOCKED","domain":"www.youtube.com","message":"Access to www.youtube.com is blocked by the network egress proxy."}"#
         check(shown(told) == "www.youtube.com is blocked for this chat. See its Network page." && shown("Error: " + told) == shown(told), "A blocked address is told to the person in a sentence: \(shown(told))")
         check([shown(told, failed: false) == told, shown("It says " + told) == "It says " + told, shown(#"{"error_type":"OTHER","domain":"a.example"}"#).hasPrefix("{"), shown("exit 1") == "exit 1"].allSatisfy { $0 },

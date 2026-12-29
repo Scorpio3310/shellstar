@@ -95,7 +95,8 @@ struct ModelChoices: Equatable {
             let target = state.engine(kind, under: chat), moves = target.identity != own.identity
             var part = Part(kind: kind)
             guard state.describe(&part, target, own: !moves, chat: chat, asked: asked.contains(kind)) else {
-                part.takes = moves && chat == nil
+                // An endpoint without an address has nothing to ask, and its button leads to where one is set.
+                part.takes = moves && chat == nil && (kind != .endpoint || state.endpoint?.address != nil)
                 if words.isEmpty { parts.append(part) }
                 continue
             }
@@ -121,10 +122,12 @@ struct ModelChoices: Equatable {
             part.rows = rows.filter { !holds($0) }
             if catalog.state == .ready, target.has(.loadUnload), catalog.models.contains(where: { !$0.served && !$0.cloud }) {
                 keeps = true
+                // oMLX says for all of them a little less than for each, and one row under it would say more than the sum.
+                let used = max(catalog.used, catalog.models.filter { $0.loaded && !$0.cloud }.compactMap(\.memory).reduce(0, +))
                 if let ceiling = catalog.ceiling, ceiling > 0 {
-                    figures.append((kind, catalog.used > 0 ? Catalog.share(catalog.used, of: ceiling) : "0 of " + Catalog.bytes(ceiling)))
+                    figures.append((kind, used > 0 ? Catalog.share(used, of: ceiling) : "0 of " + Catalog.bytes(ceiling)))
                     bar = Self.bar(catalog, ceiling, loading: { state.loading($0, on: target) })
-                } else if catalog.used > 0 { figures.append((kind, Catalog.bytes(catalog.used))) }
+                } else if used > 0 { figures.append((kind, Catalog.bytes(used))) }
             }
             // One that was chosen and that it doesn't list now.
             if !moves, !current.isEmpty, catalog.model(current) == nil, [.ready, .empty].contains(catalog.state) {
@@ -233,6 +236,8 @@ struct ModelPanel: View {
     @FocusState private var typing: Bool
     /// The row under the pointer.
     @State private var over: String?
+    /// What was said before the panel opened: nothing of its.
+    @State private var known = ""
 
     private var choices: ModelChoices { ModelChoices(state, chat: chat, conversation: conversation, find: panels.find, asked: panels.asked, last: panels.last) }
 
@@ -242,6 +247,14 @@ struct ModelPanel: View {
             search
             ChoiceLook.line
             list(choices)
+            // The page and the chat say it as well, behind this panel or far from the button that was pressed.
+            if !state.notice.isEmpty, state.notice != known {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).accessibilityHidden(true)
+                    Text(state.notice).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 12)).foregroundStyle(ChatInk.warning).padding(.horizontal, 13).padding(.top, 8).accessibilityElement(children: .combine)
+            }
             ChoiceLook.line.padding(.top, 6)
             foot
         }
@@ -250,9 +263,10 @@ struct ModelPanel: View {
         .background(PanelKeys())
         .defaultFocus($typing, true)
         .onAppear {
-            typing = true
+            (typing, known) = (true, state.notice)
             if chat == nil { panels.last = state.lasts() }
         }
+        .onChange(of: state.notice) { _, now in if now.isEmpty { known = "" } }
         // The question before an unload stands over the window, and is to be seen.
         .onChange(of: state.unloadRequest?.id) { _, asks in if asks != nil { panels.open = nil } }
         .task { await state.keepLists(chat, panels) }
@@ -603,6 +617,13 @@ extension PickerState {
             guard enter else { if down != 0 { panels.spot = choices.moved(panels.spot, down: down, open: panels.more) }; return true }
             if panels.spot?.area == .more { panels.more.toggle() }
             else if let row = panels.spot.flatMap({ choices.row($0.id) }), !row.chosen { pick(harness: row.id) } else { panels.open = nil }
+        case .folder:
+            let free = ProjectFolderPanel.free(self, path), at = free.firstIndex { ProjectFolderPanel.spot($0) == panels.spot }
+            guard enter else { if down != 0 { panels.spot = ProjectFolderPanel.spot(at.map { free[min(max($0 + down, 0), free.count - 1)] } ?? ProjectFolderPanel.chosen(self, path)) }; return true }
+            if let at { ProjectFolderPanel.choose(free[at], self, path) }
+            panels.open = nil
+        // Switches and buttons, for the pointer and for Tab. Neither Return nor an arrow is for what is behind.
+        case .network, .check: if enter { panels.open = nil }
         case .effort:
             guard let conversation else { panels.open = nil; return true }
             let choices = EffortChoices(self, conversation, chat: chat)

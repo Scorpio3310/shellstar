@@ -41,7 +41,6 @@ struct ProjectPage: View {
     let state: PickerState
     let project: Project
     /// The popover of the tray that is open.
-    @State private var setting: ProjectSetting.Kind?
     /// The sheet of Keep to This Folder.
     @State private var keeping = false
     /// The sheet of the project's Network.
@@ -101,7 +100,7 @@ struct ProjectPage: View {
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
         // The chat that is written here is the project's as it is now: its harness, its model and its engine.
         .onChange(of: Basis(state), initial: true) { state.settleDraft() }
-        .onChange(of: project.path) { state.drafts.choosing = false; setting = nil; state.worktreeFault = "" }
+        .onChange(of: project.path) { state.drafts.choosing = false; state.worktreeFault = "" }
         .task(id: project.path) {
             let path = project.path
             state.refreshInstructions(path)
@@ -153,7 +152,7 @@ struct ProjectPage: View {
         VStack(spacing: 18) {
             ChatOpening.Title(folder: project.path)
             VStack(alignment: .leading, spacing: 12) {
-                ProjectTray(state: state, width: width, open: $setting, show: open) {
+                ProjectTray(state: state, width: width, open: setting, show: open) {
                     if !state.takesWords || state.draft == nil {
                         ProjectTerminalField(state: state, field: field)
                     } else if let draft = state.draft, let conversation = draft.conversation {
@@ -179,6 +178,11 @@ struct ProjectPage: View {
         .zIndex(1)
         // A note has its place in the room over the chats, so that they stay where they are.
         notes.padding(.top, 10).padding(.bottom, 10).frame(minHeight: 40, alignment: .top)
+    }
+
+    /// Which place of the tray has its popover open. It is one of the page's panels: they have the keys while they are open.
+    private var setting: Binding<ProjectSetting.Kind?> {
+        Binding { state.drafts.panel?.setting } set: { state.drafts.panel = $0.flatMap(ChoicePanels.Panel.init) }
     }
 
     /// Opens the panel where what is wrong is chosen: the harness's or the model's.
@@ -216,7 +220,7 @@ struct ProjectPage: View {
 
     /// Opens a setting's own window over this one, once the popover is on its way out: a sheet can't hang on a popover that closes.
     private func open(_ kind: ProjectSetting.Kind) {
-        setting = nil
+        setting.wrappedValue = nil
         switch kind {
         case .instructions: state.showInstructions()
         case .options: state.show(.options)

@@ -144,6 +144,7 @@ struct EffortPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch).controlSize(.mini).disabled(choices.needs != nil)
+        .accessibilityLabel(ChatEffort.ultracode).accessibilityHint(choices.needs ?? choices.splits)
         .padding(.leading, 35).padding(.trailing, 13).padding(.vertical, 8)
         .overlay { if panels.spot?.area == .ultracode { RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.5).padding(4) } }
     }

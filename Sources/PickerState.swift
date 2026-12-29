@@ -4044,7 +4044,7 @@ final class PickerState {
         changesElsewhere[Self.place(id, engine)] = nil
         switch outcome {
         case .done: catalog.mark(id, loaded: change == .load)
-        case .failed(let message): notice = message
+        case .failed(let message): notice = Self.named(message, id)
         case .pending: break
         }
         await renew()
@@ -4056,6 +4056,9 @@ final class PickerState {
         // The window may have gone to another engine while the list was asked for, and taken the change along as one of this one's.
         (transitions[id], changesElsewhere[Self.place(id, engine)], startsElsewhere[Self.place(id, engine)]) = (nil, nil, nil)
     }
+
+    /// Any model can be loaded, not only the chosen one: a sentence about "this model" says which.
+    private static func named(_ message: String, _ id: String) -> String { message.replacingOccurrences(of: "this model", with: id) }
 
     // MARK: Model memory on another engine
 
@@ -4098,7 +4101,7 @@ final class PickerState {
         changesElsewhere[Self.place(id, target)] = change == .load ? .loading : .unloading
         if change == .load { startsElsewhere[Self.place(id, target)] = Date() }
         let outcome = await (change == .load ? services.load : services.unload)(target, id)
-        if case .failed(let message) = outcome { notice = message }
+        if case .failed(let message) = outcome { notice = Self.named(message, id) }
         await overElsewhere(change, id, outcome, on: target, for: tool)
     }
     /// The end of a change on an engine that isn't the window's, or wasn't when it began.

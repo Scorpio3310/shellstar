@@ -7,7 +7,15 @@ import SwiftUI
 
 /// Which panel of a field is open, and where the arrow keys are in it. The page has one, and each conversation has its own.
 @MainActor @Observable final class ChoicePanels {
-    enum Panel: Equatable { case harness, model, effort }
+    /// Those of the field, and on a page those of the tray under it.
+    enum Panel: Equatable {
+        case harness, model, effort, folder, network, check
+
+        /// The place of the tray that it hangs on.
+        var setting: ProjectSetting.Kind? { switch self { case .folder: .fence; case .network: .network; case .check: .check; default: nil } }
+        /// The others have their window alone.
+        init?(_ setting: ProjectSetting.Kind) { switch setting { case .fence: self = .folder; case .network: self = .network; case .check: self = .check; default: return nil } }
+    }
     var open: Panel? { didSet { if open != oldValue { (spot, find, asked, last, more) = (nil, "", [], [:], false) } } }
     /// Where the arrow keys are. Nil in the model's panel: in its search field.
     var spot: ChoiceSpot?
@@ -31,7 +39,7 @@ import SwiftUI
 /// A row, a button or a switch of a panel, for the arrow keys.
 struct ChoiceSpot: Equatable {
     /// `engine`: what an engine that isn't just running has for a button. `memory`: Load or Unload in a model's row.
-    enum Area: Equatable { case harness, more, engine, model, memory, effort, ultracode }
+    enum Area: Equatable { case harness, more, engine, model, memory, effort, ultracode, folder }
     var area: Area
     var id = ""
 }

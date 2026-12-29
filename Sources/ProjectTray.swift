@@ -258,7 +258,16 @@ struct ProjectFolderPanel: View {
             // Where it can't be, there is nothing more to choose.
             if !home, can.offered { ProjectPanelFoot(title: Self.foot, note: setting.on ? Self.also(setting.also.count) : "", act: more) }
         }
-        .frame(width: Self.width)
+        .frame(width: Self.width).background(PanelKeys())
+    }
+
+    /// The choices that can be had here, for the arrow keys.
+    static func free(_ state: PickerState, _ path: String) -> [Fence.Setting.Choice] { Fence.holdsHome(path) || !Fence.availability(state.tool).offered ? [.off] : [.off, .keep, .keepUnasked] }
+    static func chosen(_ state: PickerState, _ path: String) -> Fence.Setting.Choice { Fence.holdsHome(path) ? .off : state.fence(for: path).choice }
+    static func spot(_ choice: Fence.Setting.Choice) -> ChoiceSpot { ChoiceSpot(area: .folder, id: "\(choice)") }
+    /// The folders that were also allowed stay, for when it is kept again: in the sheet one sees them go, and here one doesn't.
+    static func choose(_ value: Fence.Setting.Choice, _ state: PickerState, _ path: String) {
+        if value != chosen(state, path) { state.setFence(path, Fence.Setting(value, also: state.fence(for: path).also)) }
     }
 
     /// What doesn't hold, or why it can't be.
@@ -270,9 +279,8 @@ struct ProjectFolderPanel: View {
     static func also(_ count: Int) -> String { count == 0 ? "No other folder" : count == 1 ? "1 other folder" : "\(count) other folders" }
 
     private func row(_ value: Fence.Setting.Choice, _ chosen: Fence.Setting.Choice, _ title: String, _ line: String, off: Bool = false) -> some View {
-        ProjectFolderRow(title: title, line: line, chosen: value == chosen, off: off) {
-            // The folders that were also allowed stay, for when it is kept again: in the sheet one sees them go, and here one doesn't.
-            if value != chosen { state.setFence(path, Fence.Setting(value, also: state.fence(for: path).also)) }
+        ProjectFolderRow(title: title, line: line, chosen: value == chosen, off: off, marked: state.drafts.panels.spot == Self.spot(value)) {
+            Self.choose(value, state, path)
             close()
         }
     }
@@ -281,6 +289,8 @@ struct ProjectFolderPanel: View {
 private struct ProjectFolderRow: View {
     let title: String, line: String
     let chosen: Bool, off: Bool
+    /// The arrow keys are here.
+    var marked = false
     let pick: () -> Void
     @State private var over = false
 
@@ -295,7 +305,9 @@ private struct ProjectFolderRow: View {
                 Spacer(minLength: 0)
             }
             .font(.system(size: 13)).padding(.horizontal, 8).padding(.vertical, 6)
-            .background(over && !off ? ChatColumn.well : .clear, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous)).contentShape(Rectangle())
+            .background(over && !off || marked ? ChatColumn.well : .clear, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
+            .overlay { if marked { RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.5) } }
+            .contentShape(Rectangle())
         }
         .buttonStyle(ProjectRowStyle()).disabled(off).opacity(off ? 0.45 : 1)
         .onHover { over = $0 }
@@ -325,7 +337,7 @@ struct ProjectCheckPanel: View {
             .buttonStyle(ProjectRowStyle()).onHover { over = $0 }.padding(.horizontal, 6).padding(.bottom, 6)
             ProjectPanelFoot(title: Self.foot, act: more)
         }
-        .frame(width: Self.width)
+        .frame(width: Self.width).background(PanelKeys())
     }
 }
 
@@ -350,7 +362,7 @@ struct ProjectNetworkPanel: View {
             } else { sites.disabled(known.doubted) }
             ProjectPanelFoot(title: known.doubted ? Self.doubted : Self.foot, act: more)
         }
-        .frame(width: Self.width)
+        .frame(width: Self.width).background(PanelKeys())
     }
     private var sites: some View { ProjectSites(state: state, path: path, flat: true).padding(.top, 6).padding(.bottom, 8) }
 }

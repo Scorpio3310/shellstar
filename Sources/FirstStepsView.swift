@@ -354,7 +354,15 @@ private struct FirstModelStep: View {
                 }
                 .modifier(FirstKeys(ids: found.rows.map(\.id), chosen: state.tool) { state.pickHarness($0) })
                 .accessibilityElement(children: .contain).accessibilityLabel("Harness")
-                ForEach(state.tool == Harness.standard ? state.claudeOverrides : []) { ClaudeOverrideRow(state: state, item: $0).controlSize(.small).padding(.top, 8) }
+                // Its own settings may send its chats elsewhere than the engine.
+                ForEach(state.tool == Harness.standard ? state.claudeOverrides : []) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        FirstLine(item.line, warns: true)
+                        FirstLine(item.effect(state.engine.name))
+                        Button("Show in Finder") { state.revealClaudeSettings(item) }.controlSize(.small).help("Shows \(shortened(item.file)) in Finder")
+                    }
+                    .padding(.top, 9).help(ClaudeOverride.why(state.engine.name))
+                }
             }
             // Without any, the two that are named above are of them.
             let more = found.rows.isEmpty ? found.more - 2 : found.more
@@ -391,6 +399,19 @@ private struct FirstModelStep: View {
 
     private var server: Requirement? { state.requirements.first { $0.kind == .server } }
 
+    /// How the engine is, in a word. Where it takes more to say, the row under it says it.
+    private var word: String? {
+        guard let server else { return nil }
+        if server.met { return server.text.lowercasedFirst }
+        if state.starting { return "starting…" }
+        switch (server.remedy, state.catalog.state) {
+        case (_, .checking), (_, .loading): return "looking…"
+        case (.start, _): return "not running"
+        case (.download, _): return "not installed"
+        default: return nil
+        }
+    }
+
     private var engine: some View {
         Menu {
             Picker("Engine", selection: Binding(get: { state.projectEngine }, set: state.pickFirst)) {
@@ -403,7 +424,7 @@ private struct FirstModelStep: View {
             HStack(spacing: 5) {
                 Circle().fill(server?.met == true ? AnyShapeStyle(Color.green) : AnyShapeStyle(ChatInk.warning)).frame(width: 7, height: 7)
                 Text(state.engine.name)
-                Text((server?.text ?? "").lowercasedFirst).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail)
+                if let word { Text(word).foregroundStyle(ChatInk.secondary).lineLimit(1) }
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(ChatInk.secondary)
             }
             .contentShape(Rectangle())
@@ -430,7 +451,7 @@ private struct FirstModelStep: View {
         FirstBox {
             ForEach(found.rows) { model in
                 if model.id != found.rows.first?.id { Divider() }
-                FirstRow(name: model.id, line: FirstStepsLists.meaning(model), warns: model.cloud, end: model.size.map(Catalog.bytes) ?? "", under: model.limit.map(Catalog.size) ?? "",
+                FirstRow(name: model.id, line: FirstStepsLists.meaning(model), warns: model.cloud, end: model.cloud ? "" : model.size.map(Catalog.bytes) ?? "", under: model.limit.map(Catalog.size) ?? "",
                          chosen: one ? nil : model.id == chosen?.id, refusal: FirstStepsLists.reason(model, in: catalog, for: state.harness), symbol: "cube") { pick(model.id) }
             }
         }
@@ -554,6 +575,12 @@ private struct FirstPlaceStep: View {
 
 private struct FirstLookStep: View {
     let state: PickerState
+    private var appearance: some View {
+        Picker("Appearance", selection: Binding(get: { state.appearance }, set: state.setAppearance)) {
+            ForEach(Appearance.allCases, id: \.self) { Text($0.name).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
     static let acts: [(scene: AsterScene, word: String)] = [(.thinks, "thinks"), (.reads, "reads"), (.edits, "edits"), (.runs, "runs a command"), (.browses, "browses"), (.asks, "asks you"), (.done, "is done")]
 
     var body: some View {
@@ -567,13 +594,9 @@ private struct FirstLookStep: View {
             }
             .modifier(FirstKeys(ids: ChatReading.allCases.map(\.rawValue), chosen: state.reading.rawValue) { if let next = ChatReading(rawValue: $0) { state.setReading(next) } })
             .accessibilityElement(children: .contain).accessibilityLabel("Reading")
-            HStack {
-                Text("Appearance")
-                Spacer(minLength: 8)
-                Picker("Appearance", selection: Binding(get: { state.appearance }, set: state.setAppearance)) {
-                    ForEach(Appearance.allCases, id: \.self) { Text($0.name).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { Text("Appearance").fixedSize(); Spacer(minLength: 0); appearance }
+                VStack(alignment: .leading, spacing: 6) { Text("Appearance"); appearance }
             }
             .padding(.top, 15)
             Divider().padding(.vertical, 13)
@@ -703,7 +726,7 @@ struct FirstBeginStep: View {
             .modifier(FirstKeys(ids: ["chat", "folder"], chosen: begins == .chat ? "chat" : "folder") { state.firstSteps.begins = $0 == "chat" ? .chat : .folder })
             VStack(alignment: .leading, spacing: 7) {
                 // The view and the folder are two things: neither of the cards is the one or the other.
-                if ChatSurface.begins(state.tool) { FirstLine("Both run on the harness and model you chose, and can be seen as Chat or Terminal.") }
+                if lacks == nil, ChatSurface.begins(state.tool) { FirstLine("Both run on the harness and model you chose, and can be seen as Chat or Terminal.") }
                 FirstLine(honest.words, warns: honest.warns)
             }
             .padding(.horizontal, 2).padding(.top, 12)

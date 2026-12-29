@@ -228,7 +228,8 @@ struct FirstTerminal: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 15)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(Color(nsColor: TerminalTheme.color(theme.background)))
+        // Not under the bar over it.
+        .background(Color(nsColor: TerminalTheme.color(theme.background)), ignoresSafeAreaEdges: [])
         .accessibilityElement(children: .contain).accessibilityLabel("Example of a chat in its terminal")
     }
 }

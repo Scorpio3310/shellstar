@@ -70,7 +70,7 @@ extension Tests {
             services.version = { command, _ in command.contains { $0.contains("claude") } ? "2.1.346" : "0.153.0" }
             services.newest = { _ in npm.update { $0 += 1 }; return nil }
             state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services, engines: { kind, _ in
-                FakeEngine(kind: kind, answer: { tool in answers.get()[kind]?(tool) ?? Catalog(state: .offline) })
+                FakeEngine(kind: kind, capabilities: [.details, .loadUnload, .start], answer: { tool in answers.get()[kind]?(tool) ?? Catalog(state: .offline) })
             })
             (state.firstModels.memory, state.firstModels.chip) = (24, "Apple M4 Pro")
             state.firstSteps.ask = { _ in Tests.check(false, "No folder is asked for without a click") }
@@ -535,6 +535,8 @@ extension Tests {
         all.append(("4-blocked", whole, usual.state, at(.network) { $0.setReading(.plain); $0.network.policy.blockNewChats = true }))
         all.append(("4-blocked-778", narrow, usual.state, at(.network)))
         all.append(("5-folder", whole, usual.state, at(.begin) { $0.network.policy.blockNewChats = false; $0.firstSteps.begins = .folder }))
+        all.append(("1-asks", whole, usual.state, at(.model) { $0.firstSteps.begins = .chat; $0.setAsterMoves(false) }))
+        all.append(("2-terminal-asks", whole, usual.state, at(.place) { $0.setNewChats(.terminal) }))
         all.append(("left", whole, usual.state, at(.look) { $0.firstSteps.open = false }))
 
         let none = mac("none", here: nil, omlx: { _ in Catalog(state: .offline) })

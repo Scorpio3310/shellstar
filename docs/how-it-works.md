@@ -290,6 +290,17 @@ When git is done the new folder gets the model, the harness and the launch optio
 - **The same failure** is told by a digest of the output without its times, numbers and temporary paths.
 - **After it** one more picture is taken, so that what the check wrote is part of the turn.
 
+## First Steps
+
+What somebody new chooses before the window is the window. `Sources/FirstSteps.swift` has the steps, their record and the two lists; `PickerState+FirstSteps.swift` how the window goes into them, through them and out; `FirstStepsView.swift` the words' column and `FirstStepsPane.swift` the made-up piece of the app beside it.
+
+- **Who sees them.** `Store.isNew` asks, before anything is read, whether one of the files is there that a person's doing writes: a folder opened, a choice in the window, in Settings or in the Terminal menu, chats that were open. It is asked first, as `goByWhatIsThere` and `goByWhatIsInstalled` write down an engine and a harness by themselves within the first seconds. `first-steps` in the settings folder is written as they open, with the step one is at, so that a crash leaves the card in the sidebar and never all of them again. `done` ends it. `SHELLSTAR_FIRST_STEPS=0` leaves them out and `=1` has them; the checks are without them unless they ask.
+- **Where they stand.** `MainView` shows them in place of `PickerView`, over the page of the chats without a project: what is chosen there is chosen by the same ways (`pickHarness`, `pickModel`, the two panels). `keepFirstSteps` then makes the engine and the harness those of new projects. There is no model of new projects: it stands on the second line of `first-steps` until the first folder is opened, which gets it (`giveFirstModel`), and no other.
+- **Nothing acts behind them.** `PickerState.firstStep` is nil as soon as another folder, a chat or a task is shown, from wherever it was opened, and they are left as by **Later**. In the menus only `besideFirstSteps` is on meanwhile.
+- **Which steps come.** `firstStepsFlow` leaves out what an earlier answer has decided: how it looks where new chats begin in the terminal, and what may go online where the harness (`NetworkBlock.unheld`), a cloud model or an engine on another computer can't be kept off the internet, unless **Block Internet in New Chats** is on, which can be switched off there.
+- **What they ask.** The engine of the window, as always, the harnesses' own `--version`, and without an engine the app's helper for the harnesses that are here. Neither npm (`checkVersion(registry:)`) nor GitHub (`updates.held`) is asked anything.
+- **Again.** **Show Again…** remembers where one was and what the engine and the harness were (`Basis`). Only what differs from that at the end is kept, and no project's own choice is touched.
+
 ## The Settings window
 
 Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane, its section, its title, the line under the title, the longer text that shows when the pointer rests on it, and words it is also found by. The panes, the search and the checks all read that table, and a check makes sure that every path into Settings that this file, the guide, the README and the app's own words give, such as **Settings › Chats › Open Chats In**, names a pane and a row that are there.
@@ -1751,7 +1762,7 @@ A row opens its chat in the Chat view, or shows the one that is open, with the f
 
 The app has an updater of its own, in `Sources/SoftwareUpdate.swift`, `UpdateInstall.swift` and `UpdateWindow.swift`. Nothing of it runs in the Terminal menu, in the app's command-line modes or in the checks.
 
-**The check.** Five seconds after the start, and then every hour with some leeway for macOS, the app looks whether a day has passed since GitHub last answered, and if so, and **Settings › About › Check for Updates Automatically** is on, and the project list is not empty (on a first start the welcome screen shows that switch first, and the first project opened lets the check go ahead at once), it asks:
+**The check.** Five seconds after the start, and then every hour with some leeway for macOS, the app looks whether a day has passed since GitHub last answered, and if so, and **Settings › About › Check for Updates Automatically** is on, and the project list is not empty (on a first start the First Steps show that switch first, and the first project opened lets the check go ahead at once), it asks:
 
 ```
 GET https://api.github.com/repos/Scorpio3310/shellstar/releases?per_page=20

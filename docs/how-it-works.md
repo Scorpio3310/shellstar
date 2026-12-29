@@ -1835,6 +1835,13 @@ swift -O docs/images/frame.swift main.png docs/images/dialog-light.png --over di
 
 `--over` lays a second window's capture on the first, its top left corner that many pixels from the first window's, and `--focus` and `--room` choose the part of the window that the picture is about and the room around it; the top of the script says more. A window is never drawn larger than it was captured, and the picture is written without losing anything. The README shows the light or the dark picture as the reader's system is. The raw captures are not kept in the repository.
 
+The picture of **How it works** is no capture: `docs/images/how-it-works.html` is its source, the same as on the website, and `docs/images/page.swift` draws it three times as dense. It stands beside words that say the same, and so does its description.
+
+```bash
+swift docs/images/page.swift docs/images/how-it-works.html 840 docs/images/how-it-works-light.png
+swift docs/images/page.swift docs/images/how-it-works.html 840 docs/images/how-it-works-dark.png --dark
+```
+
 The tiles of **Why Shellstar** at the top of the README are parts of the same captures, cut before framing by `docs/images/tile.swift`: 16:10, at least 760 pixels wide for the 400 points the README gives them, with round corners and a hairline border of their own, transparent outside the corners.
 
 ```bash

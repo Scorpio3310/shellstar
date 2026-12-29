@@ -19,18 +19,27 @@
 </picture></p>
 
 <p align="center">
+  <a href="#how-it-works">How it works</a> ·
   <a href="#why-shellstar">Why Shellstar</a> ·
   <a href="#install">Install</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#features">Features</a> ·
   <a href="docs/guide.md">Full guide</a> ·
-  <a href="docs/how-it-works.md">How it works</a> ·
   <a href="#development">Development</a>
 </p>
 
-## Why Shellstar
+## How it works
 
-A coding harness is the program that lets a model work in your project: read the files, change them, run the tests. Claude Code is one. Shellstar starts the one you choose on a model of your own, and keeps every chat in view.
+A coding agent is the program that lets a model work in your project: read the files, change them, run the tests. Claude Code is one. An engine, such as oMLX or Ollama, runs the model. You bring all three. Shellstar starts the agent on your model, shows what it does and lists the sites it reaches. The app, and the rest of this page, call an agent a **harness**.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.png">
+  <img src="docs/images/how-it-works-light.png" alt="How the parts fit together. On your Mac: Shellstar, with your chats, what each one does and what it reaches, stands around the agent, such as Claude Code, Codex or OpenCode, which reads and changes your files and runs the tests. The agent talks to the engine, such as oMLX, Ollama, LM Studio or llama-server, which runs the model you chose. You bring the agent, the engine and the model. One line leaves the Mac, from the agent through the switch Block Internet to the internet, for pages, packages and statistics: listed for each chat, or blocked" width="840">
+</picture></p>
+
+The engine can go online too, for models or a web search. A chat with **Block Internet** can't use it for that.
+
+## Why Shellstar
 
 <table>
 <tbody><tr>
@@ -226,7 +235,7 @@ git clone https://github.com/Scorpio3310/shellstar.git && cd shellstar
 ./Tests/demo.sh    # the app with example projects and pretend chats
 ```
 
-The checks use throwaway data, run no model and read none of your conversations. [Building and checking](docs/how-it-works.md#building-and-checking) has the rest, down to releases and the layout of the repository.
+The checks use throwaway data, run no model and read none of your conversations. [Building and checking](docs/how-it-works.md#building-and-checking) has the rest, down to releases and the layout of the repository, and [the notes before it](docs/how-it-works.md) say what happens between a click and a running chat.
 
 ## License
 

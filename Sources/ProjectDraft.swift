@@ -120,8 +120,9 @@ extension PickerState {
 
     /// Return on the page: the chat begins with what its composer holds, where it is to work (`ProjectPlace`). With nothing
     /// written there is nothing to begin with, but a terminal opens empty: the first message is as well written there. What
-    /// stands in the way is said, and the words stay in the field.
-    func begin(_ chat: OpenChat) {
+    /// stands in the way is said, and the words stay in the field. `settled`: the first harness and model of the chats without a
+    /// project have been chosen for it (`beginSettled`).
+    func begin(_ chat: OpenChat, settled: Bool = false) {
         guard drafts.chats[chat.folder] === chat, chat.folder == path, !launchPending, !worktreeBusy, let conversation = chat.conversation else { return }
         // Nothing begins with the name of a kept prompt: its words come into the field first.
         if insertsCalled(in: conversation, again: { [weak self] in self?.begin(chat) }) { return }
@@ -141,6 +142,8 @@ extension PickerState {
             if stopped, !starting { startServer() }
             return
         }
+        // They come with the engine's answer, for which the words may have waited.
+        if looseUnsettled, !settled { return beginSettled(chat) }
         // Without a model that can be used, the models show first (`launch`), and this is asked again.
         if place != .here, catalog.state == .ready, chosen?.blocked == false { return beginElsewhere() }
         launch("new", draft: chat)

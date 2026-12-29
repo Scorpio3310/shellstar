@@ -1,7 +1,7 @@
 import SwiftUI
 
 // The views of the chats without a project: the sheet Go On in a Project with its button and the line it leaves behind,
-// the head of the folder's own page, Just Chat on the welcome screen, and the banner for a folder that can't be made.
+// the head of the folder's own page, and the banner for a folder that can't be made.
 
 /// What the sheet Go On in a Project holds while it is up: the project chosen, and which files go along.
 @MainActor @Observable final class GoOnEditor: Identifiable {
@@ -252,18 +252,7 @@ struct GoneOnWords: View {
     }
 }
 
-// MARK: - The welcome screen and the banner
-
-/// Just Chat, beside Open Folder… on the welcome screen. Off until the engine, the harness and the models are there.
-struct JustChatButton: View {
-    let state: PickerState
-
-    var body: some View {
-        Button("Just Chat") { state.chatWithoutProject() }
-            .disabled(!LooseChats.ready(state.requirements))
-            .help(LooseChats.need(state.requirements) ?? "Ask something without choosing a folder (⌃⌘N)")
-    }
-}
+// MARK: - The banner
 
 /// Over the window's page: the folder for the chats could not be made, and why.
 struct LooseChatsBanner: View {

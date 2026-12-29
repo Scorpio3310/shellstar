@@ -105,7 +105,7 @@ It needs:
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">
-  <img src="docs/images/welcome-light.png" alt="The welcome screen: the rows for the engine, the harness and the model, and Check Setup, Just Chat and Open Folder" width="840">
+  <img src="docs/images/welcome-light.png" alt="A window without a project: a field that asks what you would like to do, with the harness and the model in it, and Open Folder under it" width="840">
 </picture></p>
 
 ## Features
@@ -143,7 +143,7 @@ A chat in a worktree (⌥⌘N) works on a branch of its own, beside the others. 
 
 ### Just a question
 
-A chat needs no project. **Just Chat** (⌃⌘N) brings a page to write your question on, and a shortcut you record brings up a small window for it [over any app](docs/guide.md#chats-without-a-project). When it turns into work, **Go On in a Project…** takes it along.
+A chat needs no project. **New Chat Without a Project** (⌃⌘N) brings a page to write your question on, and a shortcut you record brings up a small window for it [over any app](docs/guide.md#chats-without-a-project). When it turns into work, **Go On in a Project…** takes it along.
 
 ### Engines, harnesses and instructions
 

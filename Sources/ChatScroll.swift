@@ -86,6 +86,8 @@ import AppKit
 
     /// What shows of the column is tall enough for Aster to stand at its foot (`AsterPlace`).
     private(set) var roomy = false
+    /// For Aster on a page that has no column (StartPage.swift): there is always the room over the field.
+    static let page: ChatScroll = { let page = ChatScroll(); page.roomy = true; return page }()
     /// What lies behind Aster is told how far the column is from its end: words pass there then.
     @ObservationIgnored let ground = AsterGround()
     /// So tall what shows of the column has to be.

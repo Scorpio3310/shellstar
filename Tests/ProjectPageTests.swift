@@ -669,15 +669,13 @@ extension Tests {
               "The page of the chats without a project asks for a question, not for a task")
         check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its tray has no instructions, no check and no network of a project: there is none for them to be about")
         check(!ProjectPage.lists(state, folder), "Without a chat there is no heading over nothing")
-        // No model is chosen there yet: Return asks for one, and goes on with what was written.
+        // No model is chosen there yet: Return takes the one that a first chat takes, and asks for none.
         try fm.removeItem(atPath: folder)
         mac.words = "What is a monad?"
         state.begin(state.draft!)
         await state.settled()
-        check(state.screen == .models && state.terminals.chats.isEmpty && mac.words == "What is a monad?", "Without a model Return shows the models, and the words stay")
-        state.pickModel(large)
-        await state.settled()
-        check(await soon { await mac.engines.first?.asked.contains("send What is a monad?") == true } && fm.fileExists(atPath: folder) && state.terminals.shown?.folder == folder,
+        check(await soon { await mac.engines.first?.asked.contains("send What is a monad?") == true } && fm.fileExists(atPath: folder) && state.terminals.shown?.folder == folder
+              && state.screen == .projects && state.terminals.shown?.model == large,
               "A chat begins there with what was written, and the folder is made again when it is gone")
         await mac.end()
     }

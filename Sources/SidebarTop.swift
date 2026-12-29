@@ -32,12 +32,8 @@ extension PickerState {
         let place = terminals.shown.map { Project(path: $0.folder) } ?? selected
         return place.flatMap { LooseChats.is($0.path) ? nil : $0 }
     }
-    /// What New Chat's click does: a chat where the person is. Before there is a project, one without a project, or where
-    /// that can't begin yet, a folder first.
-    var newChatCommand: Command {
-        if newChatPlace != nil { return .newChat }
-        return terminals.shown == nil && selected == nil && !enabled(.looseChat) ? .openFolder : .looseChat
-    }
+    /// What New Chat's click does: a chat where the person is. Without a project, one without a project.
+    var newChatCommand: Command { newChatPlace != nil ? .newChat : .looseChat }
     /// The other projects its menu offers, the one used last first. A worktree's folder is not one of them.
     var newChatPlaces: [Project] {
         let here = newChatPlace?.path

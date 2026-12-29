@@ -451,12 +451,9 @@ extension Tests {
               && needs(Catalog(state: .auth), nil)[0] == "Check the oMLX API key|false|none"
               && needs(Catalog(state: .empty), nil) == ["Running|true|none", "Claude Code|true|none", "None yet|false|model"],
               "What oMLX is doing is said in the window's own words, and a server without models needs one")
-        check(NotificationStatus.of(.unknown, appOn: true) == nil
-              && NotificationStatus.of(.notAsked, appOn: true) == NotificationStatus(text: "", on: false, remedy: .allow)
-              && NotificationStatus.of(.allowed, appOn: true) == NotificationStatus(text: "On", on: true, remedy: .none)
-              && NotificationStatus.of(.denied, appOn: true) == NotificationStatus(text: "Off in System Settings", on: false, remedy: .systemSettings)
-              && NotificationStatus.of(.allowed, appOn: false)?.remedy == .turnOn && NotificationStatus.of(.denied, appOn: false)?.remedy == .turnOn,
-              "A first start says whether chats can notify: Allow… before macOS has asked, System Settings where leave was refused, Turn On where the app's own switch is off")
+        check(NotificationOffer.of(.unknown, appOn: true) == nil && NotificationOffer.of(.notAsked, appOn: true) == .allow && NotificationOffer.of(.allowed, appOn: true) == nil
+              && NotificationOffer.of(.denied, appOn: true) == .systemSettings && [.unknown, .notAsked, .allowed, .denied].allSatisfy { NotificationOffer.of($0, appOn: false) == nil },
+              "A window without a project offers to allow notifications before macOS has asked, and System Settings where leave was refused; nothing where they are on, or off in the app")
         check(needs(result, some, standard: "vibe")[1] == "Mistral Vibe is not installed|false|install"
               && needs(result, Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (not installed)"))[1] == "Claude Code|true|none",
               "The harness that new projects start with has to be one of those installed")

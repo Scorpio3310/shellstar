@@ -114,7 +114,7 @@ It needs:
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">
-  <img src="docs/images/welcome-light.png" alt="The first of the First Steps, Your harness and model: at the left the harnesses, with Claude Code chosen over Codex and OpenCode, and the models of oMLX, which is running, with the one in memory chosen and 17 of 48 GB taken, then Later and Continue; at the right an example of a chat that reads a file, with Aster over the composer" width="840">
+  <img src="docs/images/welcome-light.png" alt="The first of the First Steps, Your harness and model: at the left the harnesses, with Claude Code chosen over Codex and Pi, and the models of oMLX, which is running, with the one in memory chosen and 29 of 48 GB taken, then Later and Continue; at the right an example of a chat that reads a file, with Aster over the composer" width="840">
 </picture></p>
 
 ## Features

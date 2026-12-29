@@ -22,6 +22,17 @@ struct MenuLines: View {
         return line
     }
 
+    /// How wide a second line may be before macOS breaks it, and gives what is left a whole line of the title's height.
+    static let widest: CGFloat = 272
+    static func wide(_ note: String) -> CGFloat { ceil((note as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width) }
+    /// A harness's own words for one of its modes, cut after a word where they are longer. The app's own fit as they are.
+    static func fit(_ note: String) -> String {
+        guard wide(note) > widest else { return note }
+        var words = note.split(separator: " ")
+        while words.count > 1, wide(words.joined(separator: " ") + "…") > widest { words.removeLast() }
+        return words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters) + "…"
+    }
+
     var body: some View {
         let first = if joined, let note { Text("\(Text(verbatim: title))\n\(Text(Self.line(note)))") } else { Text(verbatim: title) }
         if let symbol { Label { first } icon: { Image(systemName: symbol) } } else { first }

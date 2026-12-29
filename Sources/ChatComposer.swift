@@ -888,7 +888,7 @@ struct ChatQueuedRow: View {
     @ViewBuilder private func choices(_ time: ChatQueuedTime, _ now: Date) -> some View {
         if let answers = time.answers { Button(answers, action: sendNow); Divider() }
         if time.steps {
-            MenuSwitch(title: "After This Step", note: "\(time.name) reads it before its next step, and goes on", on: chosen(.step, time))
+            MenuSwitch(title: "After This Step", note: "\(time.name) reads it before its next step", on: chosen(.step, time))
             MenuSwitch(title: "When It Finishes", note: "It is sent as the next message", on: chosen(.end, time))
         }
         if let stop = time.stop {
@@ -1128,14 +1128,14 @@ struct ChatModeMenu: View {
     var short = false
 
     var body: some View {
-        let kept = conversation.keeping.on()
+        let kept = conversation.keeping.on(), chat = state.terminals.chats.first { $0.conversation === conversation }
         Menu {
             ForEach(conversation.permissionModes) { mode in
-                let needs = mode.permission == .inFolder && !kept
-                MenuSwitch(title: mode.title, note: needs ? "Needs Keep to This Folder" : mode.permission == .inFolder ? current.asks.map(FenceWords.asks) ?? mode.note : mode.note,
-                           on: Binding(get: { mode.permission == current.permission }, set: { if $0 { choose(mode.permission) } }), off: needs)
+                let needs = mode.permission == .inFolder && !kept, way = needs ? FenceWords.way(state, conversation, chat) : nil
+                MenuSwitch(title: mode.title, note: way?.note ?? (mode.permission == .inFolder ? current.asks.map(FenceWords.asks) ?? mode.note : mode.note),
+                           on: Binding(get: { mode.permission == current.permission }, set: { if $0 { if needs { ProjectFolderPanel.choose(.keepUnasked, state, state.path) } else { choose(mode.permission) } } }), off: way?.off == true)
             }
-            if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
+            if let chat {
                 Divider()
                 FenceToggle(state: state, chat: chat, on: kept)
             }

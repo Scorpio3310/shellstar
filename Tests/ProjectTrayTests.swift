@@ -265,6 +265,18 @@ extension Tests {
             check(state.runsKey(125) && state.runsKey(126) && panels.open == each && state.runsKey(36) && panels.open == nil, "Nor is a key of the other two: \(each)")
         }
         check([ProjectSetting.Kind.instructions, .options].allSatisfy { ChoicePanels.Panel($0) == nil }, "Instructions and launch options have no popover")
+        // Don't Ask in This Folder in the mode's menu turns on what it needs, and isn't grey for the want of it.
+        state.setFence(shop, Fence.Setting(.off))
+        state.settleDraft()
+        if let draft = state.draft?.conversation {
+            state.followFence()
+            let way = FenceWords.way(state, draft, nil), before = draft.permission
+            ProjectFolderPanel.choose(.keepUnasked, state, shop)
+            state.followFence()
+            check(!way.off && way.note == "Turns on Keep to This Folder as well" && before != .inFolder && draft.permission == .inFolder && state.fence(for: shop).choice == .keepUnasked, "One choice, and the project keeps its chats and doesn't ask: \(way) \(draft.permission.rawValue)")
+            state.setFence(shop, Fence.Setting(.off, also: [other]))
+            state.followFence()
+        } else { check(false, "The page has its chat") }
         let home = folder(Fence.home)
         check(home.says("This folder holds your home folder") && row(home, "Files anywhere")?.enabled == true && row(home, "This folder only")?.enabled == false && !home.says(ProjectFolderPanel.foot), "A folder that is the home folder can't be kept, and says why: \(home.elements.map(\.text))")
         home.end()

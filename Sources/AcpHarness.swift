@@ -514,33 +514,33 @@ enum AcpHarness {
         ],
         "qwen": [
             ChatModeOption(id: "plan", name: "Plan", description: "Reads and plans, and changes nothing", nearest: .plan),
-            ChatModeOption(id: "default", name: ChatPermissionMode.askFirst, description: "Qwen Code’s Default: asks before each edit and each command", nearest: .ask),
-            ChatModeOption(id: "auto-edit", name: ChatPermissionMode.acceptEdits, description: "Qwen Code’s Auto Edit: edits files without asking, and asks for commands", nearest: .acceptEdits),
+            ChatModeOption(id: "default", name: ChatPermissionMode.askFirst, description: "Asks before each edit and each command", nearest: .ask),
+            ChatModeOption(id: "auto-edit", name: ChatPermissionMode.acceptEdits, description: "Edits files without asking, asks before commands", nearest: .acceptEdits),
             ChatModeOption(id: "auto", name: "Auto", description: "Qwen Code decides what needs asking", nearest: .auto),
-            ChatModeOption(id: "yolo", name: ChatPermissionMode.neverAsk, description: "Qwen Code’s YOLO: never asks before it acts", nearest: .bypass),
+            ChatModeOption(id: "yolo", name: ChatPermissionMode.neverAsk, description: "YOLO: never asks before it acts", nearest: .bypass),
         ],
         "vibe": [
             ChatModeOption(id: "ask", name: ChatPermissionMode.askFirst, description: "Asks before each tool it runs", nearest: .ask),
             ChatModeOption(id: "accept-edits", name: "Accept Edits", description: "Edits files without asking, and asks for the rest", nearest: .acceptEdits),
-            ChatModeOption(id: "auto-approve", name: ChatPermissionMode.neverAsk, description: "Vibe’s Auto Approve: never asks before it acts", nearest: .bypass),
+            ChatModeOption(id: "auto-approve", name: ChatPermissionMode.neverAsk, description: "Auto Approve: never asks before it acts", nearest: .bypass),
         ],
         "omp": [
             ChatModeOption(id: "default", name: ChatPermissionMode.askFirst, description: "Asks before it acts", nearest: .ask),
             ChatModeOption(id: "plan", name: "Plan", description: "Reads and drafts a plan, and changes nothing", nearest: .plan),
         ],
         "goose": [
-            ChatModeOption(id: "approve", name: ChatPermissionMode.askFirst, description: "Goose’s Approve: asks before each tool it runs", nearest: .ask),
+            ChatModeOption(id: "approve", name: ChatPermissionMode.askFirst, description: "Approve: asks before each tool it runs", nearest: .ask),
             ChatModeOption(id: "smart_approve", name: "Smart Approve", description: "Asks only before tools it thinks sensitive", nearest: .auto),
-            ChatModeOption(id: "auto", name: ChatPermissionMode.neverAsk, description: "Goose’s Auto: never asks before it acts", nearest: .bypass),
+            ChatModeOption(id: "auto", name: ChatPermissionMode.neverAsk, description: "Auto: never asks before it acts", nearest: .bypass),
         ],
         "opencode": [
-            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files, runs commands, fetches pages or uses added tools", nearest: .ask),
+            ChatModeOption(id: "build", name: "Build", description: "Asks before edits, commands, web pages and MCP", nearest: .ask),
             ChatModeOption(id: "plan", name: "Plan", description: "Reads and plans, and changes nothing", nearest: .plan),
         ],
         "hermes": [
-            ChatModeOption(id: "default", name: ChatPermissionMode.askFirst, description: "Asks before edits. " + hermesCommands, nearest: .ask),
-            ChatModeOption(id: "accept_edits", name: "Accept Edits", description: "Edits project files without asking. " + hermesCommands, nearest: .acceptEdits),
-            ChatModeOption(id: "dont_ask", name: "Don't Ask", description: "Edits files without asking, but for sensitive ones. " + hermesCommands, nearest: .auto),
+            ChatModeOption(id: "default", name: ChatPermissionMode.askFirst, description: "Asks before edits, not before most commands", nearest: .ask),
+            ChatModeOption(id: "accept_edits", name: "Accept Edits", description: "Edits and most commands run without asking", nearest: .acceptEdits),
+            ChatModeOption(id: "dont_ask", name: "Don't Ask", description: "Edits and most commands run, sensitive files ask", nearest: .auto),
         ],
     ]
 }

@@ -212,6 +212,8 @@ struct GoOnFileRow: View {
 /// On the card of what a turn changed, the newest one, in a chat without a project: Go On in a Project…, where a project's card has
 /// Commit….
 struct GoOnButton: View {
+    /// Why it can't be had now, in one line of a menu.
+    static func note(_ why: String?, _ chat: OpenChat) -> String? { why.map { chat.conversation == nil ? "Only from the Chat view" : GitOffer.under($0) } }
     nonisolated static let title = "Go On in a Project…"
     let state: PickerState
     let conversation: ChatSessionController

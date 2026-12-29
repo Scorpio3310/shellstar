@@ -31,12 +31,14 @@ struct HeaderMenu: View {
         Section {
             let git = state.gitChat(chat)
             if let conversation = chat.conversation {
-                Button("Review Changes…", action: review).disabled(conversation.standing.isEmpty || !state.available(chat.folder))
+                let none = conversation.standing.isEmpty, gone = !state.available(chat.folder)
+                MenuButton(title: "Review Changes…", note: gone ? "The chat’s folder isn’t there" : none ? "This chat has changed no files" : nil, off: none || gone, action: review)
                 if state.git.offer(git) == nil { Divider() }
             }
             GitMenuItems(desk: state.git, chat: git).labelStyle(.titleOnly)
             if loose {
-                Button(GoOnButton.title) { state.askGoOn(chat) }.disabled(state.goOnRefusal(chat) != nil)
+                let why = state.goOnRefusal(chat)
+                MenuButton(title: GoOnButton.title, note: GoOnButton.note(why, chat), off: why != nil) { state.askGoOn(chat) }
                 Divider()
             }
             Button(Command.showInFinder.title) { if loose { state.revealLoose() } else { state.reveal(project) } }.disabled(!there)

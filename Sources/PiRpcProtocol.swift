@@ -285,9 +285,9 @@ enum PiChat {
 
     /// The modes the extension knows, in the menu's order, with the app's mode each comes nearest to.
     static let modes: [ChatModeOption] = [
-        ChatModeOption(id: ChatPermission.ask.rawValue, name: "Ask First", description: "Asks before each command and each change of a file", nearest: .ask),
-        ChatModeOption(id: ChatPermission.acceptEdits.rawValue, name: "Accept Edits", description: "Changes files in the folder without asking, asks before each command", nearest: .acceptEdits),
-        ChatModeOption(id: ChatPermission.plan.rawValue, name: "Read Only", description: "Changes no files, asks before each command", nearest: .plan),
+        ChatModeOption(id: ChatPermission.ask.rawValue, name: "Ask First", description: "Asks before each edit and each command", nearest: .ask),
+        ChatModeOption(id: ChatPermission.acceptEdits.rawValue, name: "Accept Edits", description: "Edits in the folder freely, asks before commands", nearest: .acceptEdits),
+        ChatModeOption(id: ChatPermission.plan.rawValue, name: "Read Only", description: "Changes no files, asks before commands", nearest: .plan),
         ChatModeOption(id: ChatPermission.bypass.rawValue, name: "Never Ask", description: "Pi's own way: never asks before it acts", nearest: .bypass),
     ]
 

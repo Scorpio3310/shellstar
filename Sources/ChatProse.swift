@@ -61,6 +61,10 @@ enum ChatProse {
     /// The same in running text: so much room its text view has at both sides.
     static func edge(_ size: CGFloat, _ reading: ChatReading) -> CGFloat { reading.look.line.at(size).code.ground?.edge ?? 0 }
 
+    /// The room that the text view has under its last line for the ground of code there, which reaches a little lower than the letters. The
+    /// column takes it back: nothing stands lower for it.
+    static let foot: CGFloat = 4
+
     /// How tall a line of `font` is by itself, and the room under it that makes it `ChatType.leading` times its size.
     static func line(_ font: NSFont) -> (height: CGFloat, spacing: CGFloat) {
         let height = (font.ascender - font.descender + font.leading).rounded(.up)
@@ -420,7 +424,7 @@ struct ChatProseText: NSViewRepresentable {
         guard let container = view.textContainer, let layout = view.layoutManager else { return nil }
         container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
-        let size = CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        let size = CGSize(width: width, height: ceil(layout.usedRect(for: container).height) + ChatProse.foot)
         view.measured = size
         return size
     }

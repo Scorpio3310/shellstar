@@ -158,10 +158,10 @@ private struct FenceMenuPicture: View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(conversation.permissionModes) { mode in
                 let needs = mode.permission == .inFolder && !on
-                item(mode.title, needs ? "Needs Keep to This Folder" : mode.note, chosen: mode.permission == current, off: needs)
+                item(mode.title, needs ? "Turns on Keep to This Folder as well" : mode.note, chosen: mode.permission == current, off: needs)
             }
             Divider()
-            item("Keep to This Folder", FenceToggle.note(why, on: on, folder: folder), chosen: on, off: why != nil)
+            item("Keep to This Folder", FenceToggle.note(why.map { FenceWords.brief($0, "codex") }, on: on, folder: folder), chosen: on, off: why != nil)
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(width: 368, alignment: .leading)

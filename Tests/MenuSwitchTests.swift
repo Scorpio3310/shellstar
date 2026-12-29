@@ -3,7 +3,29 @@ import AppKit
 /// Finds the switches and buttons whose label is more than one view: macOS 26 leaves the second line empty in a menu, so they
 /// are to be a `MenuSwitch` or a `MenuButton`. Part of SHELLSTAR_TEST_ONLY=header.
 extension Tests {
-    static func headerMenus() {
+    /// The second lines that the app writes itself are one line in a menu: macOS breaks a longer one, and gives what is left a line as high
+    /// as a title.
+    @MainActor private static func menuNotes() {
+        var notes: [(String, String?)] = []
+        for harness in Harness.known {
+            let modes = AcpHarness.modes(harness.id).map(ChatPermissionMode.init) + (harness.id == "pi" ? PiChat.modes.map(ChatPermissionMode.init) : []) + (["claude", "codex"].contains(harness.id) ? ChatPermissionMode.modes(harness.id) : [])
+            notes += modes.map { (harness.name + ", " + $0.title, $0.note) }
+            notes.append((harness.name + ", after this step", "\(harness.name) reads it before its next step"))
+            for why in [PickerState.keptByBlock, "This folder holds your home folder", "\(harness.name) can go on with this chat only here", "\(harness.name) can’t go on with this chat there. Set it for the project, then begin a new one"] {
+                notes.append((harness.name + ", kept", FenceToggle.note(FenceWords.brief(why, harness.id), on: true, folder: "coffee-store")))
+            }
+        }
+        notes += [ChatPermissionMode.inFolder(held: true).note, "Turns on Keep to This Folder as well", "Turn on Keep to This Folder below first", FenceToggle.note(nil, on: false, folder: ""),
+                  "A copy with its own branch, so chats don’t collide", GitOffer.under(GitPending.reason), GitOffer.under(GitDesk.wait), "Go On in a Project works when the chat is idle",
+                  "Only from the Chat view", "This chat has nothing to sum up yet", "Runs tonight, or when you start the list", "Goes once the turn has ended", "It is sent as the next message"].map { ("Others", $0) }
+        let long = notes.filter { MenuLines.wide($0.1 ?? "") > MenuLines.widest || $0.1?.hasSuffix("…") == true }
+        check(notes.count > 60 && long.isEmpty, "Every second line of the app's own in a menu fits: \(long.map { "\($0.0): \($0.1 ?? "") (\(MenuLines.wide($0.1 ?? "")))" }.joined(separator: "; "))")
+        let words = "Reads every file in the project, edits what it finds wrong, and asks only before it deletes something", cut = MenuLines.fit(words)
+        check(cut.hasSuffix("…") && words.hasPrefix(cut.dropLast()) && MenuLines.wide(cut) <= MenuLines.widest && MenuLines.fit("Short") == "Short", "A harness's own longer words are cut after a word: \(cut)")
+    }
+
+    @MainActor static func headerMenus() {
+        menuNotes()
         let sample = #"""
         Toggle("One", isOn: $on)
         Toggle(isOn: $on) { Text("One (1") }.disabled(off)

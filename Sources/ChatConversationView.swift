@@ -1202,7 +1202,7 @@ struct ChatMarkdownView: View {
                         folder: streaming ? nil : links?.folder),
                         markdown: text, conversation: conversation, links: links, pictured: pictured)
                         // The text view has the room for the grounds of code at a line's ends besides the column's width.
-                        .padding(.horizontal, -edge)
+                        .padding(.horizontal, -edge).padding(.bottom, -ChatProse.foot)
                         .padding(.top, room)
                 case .alone(let block):
                     // In an item or a quote it stands at the edge of their words.

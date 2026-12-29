@@ -1392,7 +1392,8 @@ extension Tests {
         for (harness, words) in [("qwen", "Ask First"), ("opencode", "Build"), ("copilot", "Agent"), ("goose", "Ask First"),
                                  ("omp", "Ask First"), ("vibe", "Ask First"), ("pi", "Ask First"), ("hermes", "Ask First")] {
             let fresh = ChatSessionController(harness: harness, folder: "/p", model: "m") { _ in FakeChatEngine(harness: harness) }
-            check(fresh.permissionMode.title == words && fresh.permissionMode.note != claude
+            // Qwen Code asks as Claude Code does, and says it in the same words.
+            check(fresh.permissionMode.title == words && (fresh.permissionMode.note != claude || ["qwen", "pi"].contains(harness))
                   && fresh.permissionModes.contains { $0.permission == fresh.permissionMode.permission },
                   "Before \(harness)'s program has started its menu says its own mode, not Claude Code's: \(fresh.permissionMode.title), \(fresh.permissionMode.note ?? "")")
         }

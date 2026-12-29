@@ -11,6 +11,26 @@ enum FenceWords {
     static func loose(_ count: Int) -> String { count == 1 ? "1 program from before is not kept" : "\(count) programs from before are not kept" }
     /// Why Don't Ask in This Folder asks (`PickerState.whyLoose`), where no program from before is the reason.
     static let unproved = "macOS does not say that this chat is kept", without = "this chat is not kept to its folder"
+    /// Don't Ask in This Folder where the chat isn't kept to its folder: on a project's page the choice turns that on as well, as
+    /// "This folder only, and don't ask" under the field does. In a chat the switch for it is the last item of the same menu.
+    @MainActor static func way(_ state: PickerState, _ conversation: ChatSessionController, _ chat: OpenChat?) -> (note: String, off: Bool) {
+        if let chat { return (state.unfenceable(chat).map { brief($0, chat.tool) } ?? "Turn on Keep to This Folder below first", true) }
+        if Fence.holdsHome(state.path) { return ("This folder holds your home folder", true) }
+        let can = Fence.availability(conversation.harness)
+        if case .available = can { return ("Turns on Keep to This Folder as well", false) }
+        return (brief("", conversation.harness), true)
+    }
+    /// Why a chat can't be kept to its folder, in one line of a menu. `why` is the whole of it, for a notice.
+    static func brief(_ why: String, _ tool: String) -> String {
+        if why == PickerState.keptByBlock { return "Block Internet keeps it to its folder already" }
+        let name = Harness.named(tool).name
+        switch Fence.availability(tool) {
+        case .gateway: return "\(name)’s tools run outside this chat"
+        case .pending: return "Not available yet for \(name)"
+        case .firstStart: return "Start \(name) once without it first"
+        case .available: return MenuLines.wide(why) > MenuLines.widest ? "Set it for the project, then begin a new chat" : why
+        }
+    }
     /// At the mode, while it asks although it is Don't Ask in This Folder.
     static func asks(_ why: String) -> String { "Asks first for now: " + why }
     /// Under Keep to This Folder on the Network page.
@@ -62,7 +82,7 @@ struct FenceToggle: View {
     let on: Bool
     var body: some View {
         let why = state.unfenceable(chat)
-        MenuSwitch(title: "Keep to This Folder", note: Self.note(why, on: on, folder: chat.name, loose: state.unkept(chat).count),
+        MenuSwitch(title: "Keep to This Folder", note: Self.note(why.map { FenceWords.brief($0, chat.tool) }, on: on, folder: chat.name, loose: state.unkept(chat).count),
                    on: Binding(get: { on }, set: { state.switchFence(chat, on: $0) }), off: why != nil)
     }
     /// `why`: what speaks against switching it.

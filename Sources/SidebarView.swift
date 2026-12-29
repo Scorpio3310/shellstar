@@ -153,7 +153,8 @@ struct SidebarList: View {
             if let chat = row.chat {
                 GitMenuItems(desk: state.git, chat: state.gitChat(chat))
                 if LooseChats.is(chat.folder) {
-                    Button(GoOnButton.title, systemImage: "arrow.right.circle") { state.askGoOn(chat) }.disabled(state.goOnRefusal(chat) != nil)
+                    let why = state.goOnRefusal(chat)
+                    MenuButton(title: GoOnButton.title, symbol: "arrow.right.circle", note: GoOnButton.note(why, chat), off: why != nil) { state.askGoOn(chat) }
                     Divider()
                 }
                 Button("Show in Finder", systemImage: "folder") { if LooseChats.is(chat.folder) { state.revealLoose() } else { state.reveal(Project(path: chat.folder)) } }

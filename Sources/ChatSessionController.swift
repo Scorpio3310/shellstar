@@ -1483,7 +1483,7 @@ final class ChatSessionController {
         guard Fence.harnesses[harness] != nil else { return all }
         let asking = [ChatPermission.ask, .acceptEdits] + modes.filter { $0.nearest == .ask || $0.nearest == .acceptEdits }.map(\.permission)
         if harness == "codex", keeping.on(), let never = all.firstIndex(where: { $0.permission == .bypass }) {
-            all[never].note = "Codex’s Full Access: " + ChatPermissionMode.never.lowercased()
+            all[never].note = "Full Access: " + ChatPermissionMode.never.lowercased()
         }
         all.insert(.inFolder(held: false), at: (all.lastIndex { asking.contains($0.permission) } ?? -1) + 1)
         return all

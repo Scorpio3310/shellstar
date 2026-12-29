@@ -1458,23 +1458,23 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     static func modes(_ harness: String) -> [ChatPermissionMode] {
         if harness == "codex" {
             return [ChatPermissionMode(permission: .plan, title: "Read Only", note: "Asks before it changes anything", symbol: "eye"),
-                    ChatPermissionMode(permission: .ask, title: askFirst, note: "Asks before each change and each command not known to be safe", symbol: "hand.raised"),
+                    ChatPermissionMode(permission: .ask, title: askFirst, note: "Asks before changes and unfamiliar commands", symbol: "hand.raised"),
                     ChatPermissionMode(permission: .auto, title: auto, note: "Works in the project, asks to go further", symbol: "checkmark.shield"),
-                    ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Codex’s Full Access: never asks, and works outside the sandbox", symbol: "exclamationmark.shield")]
+                    ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Full Access: never asks, and has no sandbox", symbol: "exclamationmark.shield")]
         }
         // Claude Code's modes as Shift-Tab goes through them in its terminal, and as `-p` takes them.
         return [ChatPermissionMode(permission: .ask, title: askFirst, note: "Asks before each edit and each command", symbol: "hand.raised"),
                 ChatPermissionMode(permission: .acceptEdits, title: acceptEdits, note: "Edits files without asking, asks before commands", symbol: "pencil"),
                 ChatPermissionMode(permission: .plan, title: plan, note: "Reads and plans, and changes nothing", symbol: "list.bullet.clipboard"),
                 ChatPermissionMode(permission: .auto, title: auto, note: "Claude Code decides what needs asking", symbol: "checkmark.shield"),
-                ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Claude Code’s Bypass Permissions: " + never.lowercased(), symbol: "exclamationmark.shield")]
+                ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Bypass Permissions: " + never.lowercased(), symbol: "exclamationmark.shield")]
     }
 
     /// The app's own mode of a chat that is kept to its folder, with its lock while macOS says that the fence holds. `asks`: why
     /// it doesn't hold all of the chat now. The mode asks then, and is not called by a name that says otherwise.
     static func inFolder(held: Bool, asks: String? = nil) -> ChatPermissionMode {
         ChatPermissionMode(permission: .inFolder, title: asks == nil ? "Don’t Ask in This Folder" : "Asks for Now",
-                           note: asks.map(FenceWords.asks) ?? "Edits and commands run; web pages and MCP tools ask",
+                           note: asks.map(FenceWords.asks) ?? "Edits and commands run, web pages and MCP ask",
                            symbol: asks == nil ? "hand.raised.slash" : "hand.raised", mark: held && asks == nil ? Fence.lockMark : nil, asks: asks)
     }
 

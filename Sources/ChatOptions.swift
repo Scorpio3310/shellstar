@@ -236,6 +236,6 @@ struct ChatCapabilities: Equatable, Sendable {
 extension ChatPermissionMode {
     /// The menu's item for a mode the harness offers in its own words.
     init(_ mode: ChatModeOption) {
-        self.init(permission: mode.permission, title: mode.name, note: mode.description, symbol: mode.symbol)
+        self.init(permission: mode.permission, title: mode.name, note: mode.description.map { MenuLines.fit($0) }, symbol: mode.symbol)
     }
 }

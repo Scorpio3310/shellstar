@@ -362,7 +362,7 @@ extension Tests {
               && ChatProgress.doing(chat.openTurn) == "Waiting for you",
               "The line under a turn at work, and how long the model thought")
         check(ChatPermissionMode.modes("claude").map(\.title) == ["Ask First", "Accept Edits", "Plan", "Auto", "Never Ask"]
-              && ChatPermissionMode.modes("claude").last?.note?.hasPrefix("Claude Code’s Bypass Permissions") == true
+              && ChatPermissionMode.modes("claude").last?.note?.hasPrefix("Bypass Permissions") == true
               && ChatPermissionMode.named(.auto, harness: "claude").title == "Auto"
               && ChatPermissionMode.modes("codex").map(\.title) == ["Read Only", "Ask First", "Auto", "Never Ask"]
               && ChatPermissionMode.named(.auto, harness: "codex").title == "Auto" && ChatPermissionMode.named(.acceptEdits, harness: "codex").title == "Auto",

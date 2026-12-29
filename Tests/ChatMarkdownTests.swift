@@ -78,6 +78,9 @@ extension Tests {
 
         // How the items stand.
         func lists(_ text: String) -> [ChatMarkdown.List] { ChatMarkdown.blocks(text).compactMap { if case .item(let item) = $0.kind { item.list } else { nil } } }
+        func rooms(_ text: String) -> [CGFloat] { let all = ChatMarkdown.blocks(text); return zip(all, all.dropFirst()).map { ChatMeasure.standard.room($0, $1) } }
+        check(rooms("- **One**\n  - a\n  - b\n- **Two**") == [4, 3, 14] && rooms("- a\n- b") == [6] && rooms("- **One**\n  - a\n    under\n  - b") == [4, 6] && rooms("## A\n- a\n\nB") == [8, 13],
+              "What is listed under an item stands closer than the items do: \(rooms("- **One**\n  - a\n  - b\n- **Two**"))")
         check(lists("- a\n- b\n  under\n- c").allSatisfy(\.roomy) && lists("- a\n- b").allSatisfy { !$0.roomy }, "A list with more than a line in one item stands further apart, all of it")
         check(lists("9. a\n10. b").map(\.figures) == [2, 2], "The words after 9 and 10 begin at one place")
         check(ChatMarkdown.blocks("- a\n- b\n\nWords\n\n- c").compactMap { if case .item(let item) = $0.kind { item.first } else { nil } } == [true, false, true], "After words a list is another")
@@ -275,7 +278,7 @@ extension Tests {
             func at(_ end: String) -> CGFloat { all.first { $0.words.hasSuffix(end) }?.top ?? 0 }
             func from(_ one: String, _ other: String) -> CGFloat { at(other) - at(one) }
             let rooms = [from("Words.", "One"), from("One", "Two with code"), from("Title", "under it"), from("under it", "Other"), from("Other", "deep"), from("deep", "deeper"), from("deeper", "First"), from("First", "Second")]
-            let due: [CGFloat] = [35, 28, 23, 35, 28, 28, 35, 28]
+            let due: [CGFloat] = [35, 28, 23, 36, 26, 25, 35, 28]
             check(rooms == due, "The room between the parts, \(reading.rawValue): \(rooms)")
             let left = Dictionary(all.map { ($0.words, $0.left) }) { one, _ in one }
             let edge = left["Words."] ?? 0

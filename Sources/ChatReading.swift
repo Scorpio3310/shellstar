@@ -22,10 +22,12 @@ struct ChatMeasure: Equatable, Sendable {
     /// Between two paragraphs, and between a paragraph and a list, code or a table.
     var paragraph: CGFloat = 13
     /// Over a heading and under it.
-    var before: CGFloat = 28, after: CGFloat = 9
+    var before: CGFloat = 28, after: CGFloat = 8
     /// Between two items of a list, between two of one in no other where some have more than their line, and between two lines
     /// of a paragraph or an item, as an item's title and what stands under it.
-    var item: CGFloat = 6, roomy: CGFloat = 13, under: CGFloat = 1
+    var item: CGFloat = 6, roomy: CGFloat = 14, under: CGFloat = 1
+    /// A list in an item: over its first, and between two. Closer than items that stand for themselves, so that one sees whose they are.
+    var opens: CGFloat = 4, nested: CGFloat = 3
     /// In an item, over a paragraph of its own, code or a table.
     var body: CGFloat = 7
     /// From an item's left edge to its bullet, and to its words after a bullet or a number of one figure.
@@ -46,8 +48,9 @@ struct ChatMeasure: Equatable, Sendable {
         if above.heads { return after }
         let inItem = if case .item = below.place.last { true } else { false }
         guard case .item(let own) = below.kind else { return inItem ? body : paragraph }
-        if own.first { return inItem ? item : paragraph }
-        return own.list.roomy && !inItem ? roomy : item
+        if own.first { return inItem ? opens : paragraph }
+        if inItem { return own.list.roomy ? item : nested }
+        return own.list.roomy ? roomy : item
     }
 }
 

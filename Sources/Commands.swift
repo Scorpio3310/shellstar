@@ -19,6 +19,7 @@ enum Command: Int, CaseIterable {
     case goTo
     case keepPrompt
     case goOnAlone
+    case changeEffort
 
     var title: String {
         switch self {
@@ -30,6 +31,7 @@ enum Command: Int, CaseIterable {
         case .changeModel: "Manage Models…"
         case .changeRuns: "Model and Engine…"
         case .changeHarness: "Harness…"
+        case .changeEffort: "Effort…"
         case .load: "Load Model"
         case .editor: "Open in Editor"
         case .pin: "Pin"
@@ -90,6 +92,7 @@ enum Command: Int, CaseIterable {
         // The panels of the field. Tab leads there only with macOS's Keyboard Navigation on.
         case .changeRuns: ("k", [.command, .option])
         case .changeHarness: ("k", [.command, .control])
+        case .changeEffort: ("e", [.command, .option])
         case .load: ("l", .command)
         case .pin: ("d", .command)
         case .find: ("f", .command)
@@ -415,7 +418,7 @@ enum MainMenu {
         add(.reload, to: view)
 
         let project = menu("Project")
-        add(.changeHarness, .changeRuns, .changeModel, .load, .launchOptions, to: project)
+        add(.changeHarness, .changeRuns, .changeEffort, .changeModel, .load, .launchOptions, to: project)
         project.addItem(.separator())
         // Named after the shown project's harness.
         add(.updateHarness, to: project)

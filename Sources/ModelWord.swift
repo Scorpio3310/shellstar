@@ -86,7 +86,7 @@ struct ModelWord: Equatable {
         if state.unloading(model, on: target) { return ModelWord(sign: .busy, word: "unloading", help: about) }
         if model.loaded || model.served { return ModelWord(sign: .ready, help: model.served ? "Available" : about) }
         if !catalog.fits(model) { return ModelWord(sign: .trouble, warns: true, help: "\(id) is too large for this Mac’s memory. " + about) }
-        return ModelWord(sign: .asleep, word: "not loaded", help: "The first message loads it. " + about)
+        return ModelWord(sign: .asleep, word: "not loaded", help: "The first message loads it" + (PickerState.usual(model, in: catalog).map { ", in " + $0 } ?? "") + ". " + about)
     }
 
     /// For VoiceOver, which has no use for a dot.

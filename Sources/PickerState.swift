@@ -3904,7 +3904,7 @@ final class PickerState {
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
     func hint(_ model: Model, load: String = "Load the model now") -> String { hint(model, load: load, on: engine, in: catalog) }
     func hint(_ model: Model, load: String = "Load the model now", on target: any Engine, in list: Catalog) -> String {
-        guard model.loaded else { return load }
+        guard model.loaded else { return load + (Self.usual(model, in: list).map { ". It takes " + $0 } ?? "") }
         return change(of: model.id, on: target) == nil && loadingAny(on: target, list) ? "\(target.name) is loading a model. Unload this one when that has finished."
             : "Free the memory this model uses"
     }
@@ -3954,8 +3954,14 @@ final class PickerState {
         guard let usual, usual >= 1 else { return nil }
         let left = usual - elapsed
         guard left >= 1 else { return "longer than usual" }
-        return "about \(left < 55 ? "\(max(1, Int((left / 5).rounded(.up))) * 5) s" : "\(Int((left / 60).rounded())) min") left"
+        return about(left) + " left"
     }
+    /// "about 20 s", in steps of five seconds, and from there on in minutes.
+    nonisolated static func about(_ time: TimeInterval) -> String {
+        "about " + (time < 55 ? "\(max(1, Int((time / 5).rounded(.up))) * 5) s" : "\(Int((time / 60).rounded())) min")
+    }
+    /// How long a model that isn't loaded takes to load, before one asks for it. Nil until its engine has timed a load.
+    static func usual(_ model: Model, in list: Catalog) -> String? { list.loadTime(model).flatMap { $0 < 1 ? nil : about($0) } }
     func progress(_ model: Model, at date: Date = Date()) -> String {
         PickerState.progress(elapsed: loadStarts[model.id].map { date.timeIntervalSince($0) } ?? 0, usual: catalog.loadTime(model))
     }
@@ -4570,6 +4576,7 @@ final class PickerState {
         case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
         case .changeRuns: return screen == .projects && (chat.map { $0.conversation != nil } ?? (selected != nil && available(path)))
         case .changeHarness: return selected != nil && chat == nil && screen == .projects && available(path)
+        case .changeEffort: return effortAtHand.map { $0.none == nil && $0.waits == nil } == true
         case .changeModel, .remove, .launchOptions: return selected != nil && chat == nil
         // The chats without a project have their place, first in the list.
         case .pin: return selected != nil && chat == nil && !LooseChats.is(path)
@@ -4652,6 +4659,7 @@ final class PickerState {
         case .changeModel: show(.models)
         case .changeRuns: if let chat { chat.conversation?.panels.open = .model } else { drafts.panel = .model }
         case .changeHarness: drafts.panel = .harness
+        case .changeEffort: if let chat { chat.conversation?.panels.open = .effort } else { drafts.panel = .effort }
         case .launchOptions: show(.options)
         case .worktreeChat:
             // A chat's project may not have been looked at yet, so the repository's own files are asked here.

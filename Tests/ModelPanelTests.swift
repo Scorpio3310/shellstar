@@ -122,7 +122,7 @@ extension Tests {
 
         // What an earlier version of the app kept: only by the model.
         let name = "shellstar-owns-" + UUID().uuidString, defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
+        defer { UserDefaults.standard.removePersistentDomain(forName: name) }
         defaults.set(["claude one-30B": all, "claude two-30B": all, "claude claude-haiku-5": ["low"], "pi one-30B": ["off", "high"]], forKey: ChatEffort.Owns.levelsKey)
         defaults.set(["claude one-30B": "high", "claude two-30B": "low"], forKey: ChatEffort.Owns.key)
         let old = ChatEffort.Owns()
@@ -231,6 +231,15 @@ extension Tests {
         check(await panelSoon { known.effort == "low" } && panels.open == nil && choices(known).said() == "Low", "A level chooses and closes it, as a menu does")
         state.choose(ultracode: true, known)
         check(await panelSoon { known.ultracode == true } && choices(known).said() == "Low · Ultracode" && choices(known).said(least: true) == "Low", "Both stand on the button")
+
+        // Its key and its place in the menu, as the harness and the model have them. Codex says its levels before it runs.
+        let none = state.can(.changeEffort)
+        state.pickHarness("codex")
+        await state.settled()
+        state.settleDraft()
+        let some = state.can(.changeEffort)
+        state.perform(.changeEffort)
+        check(!none && some && panels.open == .effort && Command.changeEffort.shortcut?.key == "e", "The effort has a key, where there is a level to choose: \(none) \(some) \(String(describing: panels.open))")
     }
 
     // MARK: The model's panel
@@ -263,7 +272,7 @@ extension Tests {
         check(alone.part(.omlx)?.rows.map(\.model) == ["next-35B", "small-4B", "huge-400B", "fits-27B"] && alone.part(.omlx)?.state == "" && alone.part(.omlx)?.act == nil, "The others stand under their engine")
         check(row("small-4B")?.refusal == "Claude Code needs 48K, small-4B has 32K" && row("small-4B")?.line == row("small-4B")?.refusal && row("small-4B")?.memory == nil, "One that is too small says who needs what, in the row")
         check(row("huge-400B")?.refusal != nil && row("huge-400B")?.line == "Too large for this Mac’s memory" && row("huge-400B")?.size == "210 GB" && row("huge-400B")?.memory == nil, "One that is too large too, and nothing loads it: \(String(describing: row("huge-400B")))")
-        check(row("next-35B")?.tight == "More than the 22 GB free: oMLX unloads another" && row("next-35B")?.memory == .init(unloads: false, off: false, help: "Load the model now") && row("fits-27B")?.tight == nil,
+        check(row("next-35B")?.tight == "More than the 22 GB free: oMLX unloads another" && row("next-35B")?.memory == .init(unloads: false, off: false, help: "Load the model now. It takes about 45 s") && row("fits-27B")?.tight == nil,
               "Before a load it says what that costs, only where it does: \(row("next-35B")?.tight ?? "nothing")")
 
         // Another engine's models in memory stand among them, and no sum is made of the two.
@@ -328,6 +337,9 @@ extension Tests {
         }
         let held = word(panelList([panelModel("one-30B", 20, loaded: true)])), cold = word(panelList([panelModel("one-30B", 20)]))
         check(held.sign == .ready && held.word == nil && !held.warns && held.spoken == "in memory" && cold.sign == .asleep && cold.word == "not loaded" && cold.spoken == "not loaded", "In memory is a sign alone, and not loaded says so: \(held) \(cold)")
+        let timed = panelList([panelModel("one-30B", 20)], rate: 1), says = word(timed).help, hint = state.hint(timed.models[0], on: state.engine, in: timed)
+        check(says.hasPrefix("The first message loads it, in about 20 s. ") && hint == "Load the model now. It takes about 20 s" && word(panelList([panelModel("one-30B", 20)], rate: nil)).help.hasPrefix("The first message loads it. "),
+              "How long it takes is said before one loads it, once the engine has timed a load: \(says) \(hint)")
         var under = panelModel("one-30B", 20, loading: true)
         under.since = Date().addingTimeInterval(-14)
         let loads = word(panelList([under]))

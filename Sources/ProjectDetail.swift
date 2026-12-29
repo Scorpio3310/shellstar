@@ -73,60 +73,6 @@ struct TierIssue: View {
     }
 }
 
-/// A model's state, memory and speed, with the button that loads or unloads it.
-struct ModelStatus: View {
-    let state: PickerState
-    let model: Model
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if state.loading(model) {
-                ProgressView().controlSize(.mini)
-                // The estimate counts down, so the line is drawn again every second.
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(state.progress(model, at: context.date)).monospacedDigit()
-                }
-            } else if state.unloading(model) {
-                ProgressView().controlSize(.mini)
-                Text("Unloading…")
-            } else {
-                let facts = Self.facts(state, model)
-                Image(systemName: "circle.fill").font(.system(size: 7)).accessibilityHidden(true)
-                    .foregroundStyle(model.blocked || facts.first == "Too large" ? .orange
-                                     : model.loaded ? .green : Color.secondary)
-                // A narrow window leaves out the last facts first: the speed, then the memory.
-                ViewThatFits(in: .horizontal) {
-                    ForEach((1 ... facts.count).reversed(), id: \.self) { count in
-                        Text(facts.prefix(count).joined(separator: " · ")).lineLimit(1)
-                    }
-                }
-                .monospacedDigit()
-            }
-        }
-        .font(.subheadline).foregroundStyle(.secondary)
-        .help(Self.help(state, model))
-        // One line of text for VoiceOver, also inside the menu's label.
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isStaticText)
-        .accessibilityLabel(state.loading(model) || state.unloading(model) ? "Model status changing"
-                            : Self.facts(state, model).joined(separator: ", "))
-    }
-
-    /// Whether the model is loaded, the context window the harness gets, the memory and the speed.
-    static func facts(_ state: PickerState, _ model: Model) -> [String] {
-        var facts = state.facts(model)
-        let window = model.limit == nil ? "Context unknown" : "\(model.context) context"
-        facts.insert(model.note.isEmpty ? window : "\(model.note.capitalized) · \(window)", at: min(1, facts.count))
-        return facts
-    }
-
-    static func help(_ state: PickerState, _ model: Model) -> String {
-        let window = model.limit.map { "Context window of \($0.formatted()) tokens, managed by \(state.engine.name)" }
-            ?? "Context window managed by \(state.engine.name)"
-        return state.explanation(model) + " · " + window
-    }
-}
-
 /// Asks before an unload that would stop a reply. The window and the model list each carry one,
 /// so that the question appears over whichever of them asked.
 struct UnloadConfirmation: ViewModifier {

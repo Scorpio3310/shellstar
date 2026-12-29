@@ -407,6 +407,7 @@ A list of tasks for the night. Shellstar works through it, one task after the ot
 | All models of the engine | ⇧⌥⌘K, or **Manage Models…** in the model's panel | M |
 | Change the harness for the folder | ⌃⌘K, or click it in the field; the arrows and Return choose | |
 | Change the model or the engine | ⌥⌘K, or click the model in the field; type to search, the arrows and Return choose | T |
+| Change the effort, or turn Ultracode on | ⌥⌘E, or click the effort in the field; the arrows and Return choose | |
 | Put a new chat's first message on the list for the night | ⌥⌘Return, or hold **Send** | |
 | What new chats of the project reach, on the disk and on the internet | The first two places under the field of the project's page | |
 | What every agent should know about the folder | **Instructions** under the field | |
@@ -481,7 +482,7 @@ A harness sends its own instructions and its tools before your first word: about
 
 ## Engines
 
-oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. The engines are at the top of the panel that the model's button opens in the field of every project's page, and the one you choose there is that project's alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
+oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. The panel that the model's button opens in the field of every project's page lists the models of all of them, and the model you choose there, with its engine, is that project's alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/engine-dark.png">

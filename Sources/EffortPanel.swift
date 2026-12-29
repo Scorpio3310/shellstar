@@ -33,7 +33,9 @@ struct EffortChoices: Equatable {
     @MainActor init(_ state: PickerState, _ conversation: ChatSessionController, chat: OpenChat?) {
         let name = state.harness(conversation.harness).name, model = chat.map { state.catalog(of: $0).model(conversation.model) } ?? state.chosen
         let local = (chat?.engine ?? state.engine).local && model?.cloud != true
-        let choices = ChatCapabilities.standard(conversation.harness).effort ? conversation.effortChoices : []
+        // A later version of a harness may offer what the app knows none of: then its own word counts.
+        let has = ChatCapabilities.standard(conversation.harness).effort || conversation.capabilities.effort
+        let choices = has ? conversation.effortChoices : []
         let notes = ChatEffort.notes(choices, thinks: conversation.thinks(conversation.model) != false)
         rows = zip(choices, notes).map { Row(id: $0.id ?? "", title: $0.title, on: $0.on, note: $1) }
         cost = rows.count == 1 ? "The others are here once \(name) runs" : rows.isEmpty ? nil : ChatEffort.again(turns: conversation.turns.count, local: local)
@@ -43,7 +45,7 @@ struct EffortChoices: Equatable {
             needs = "Needs \(name) \(Self.splitsSince) or later"
         }
         if rows.isEmpty, ultracode == nil {
-            none = !ChatCapabilities.standard(conversation.harness).effort ? "\(name) has no effort levels"
+            none = !has ? "\(name) has no effort levels"
                 : conversation.model.isEmpty ? "Choose a model first"
                 : conversation.lacksEfforts ? "This model has no effort levels" : "Known once \(name) has run with this model"
         }
@@ -148,6 +150,14 @@ struct EffortPanel: View {
 }
 
 extension PickerState {
+    /// The effort's button as it stands, for its key and its place in the menu. Nil where there is none, as on the page of a
+    /// project whose chats open in a terminal.
+    var effortAtHand: EffortChoices? {
+        guard screen == .projects else { return nil }
+        let chat = terminals.shown
+        guard chat != nil || selected != nil && available(path), let conversation = chat == nil ? draft?.conversation : chat?.conversation else { return nil }
+        return ChatChoicesSaid(self, chat: chat, conversation: conversation, page: chat == nil, terminal: chat == nil && opensInTerminal).effort
+    }
     /// One that is on already closes the panel as well.
     func choose(effort row: EffortChoices.Row, _ conversation: ChatSessionController?, _ panels: ChoicePanels) {
         panels.open = nil

@@ -6,7 +6,7 @@
 
 - **A simpler start page.** Under the field it says in words what a project's chats are given: which files they may change, whether they reach the internet, the instructions, the check after each turn and the launch options. A click changes the first two at once and opens the window of the others. **Project Settings…** is gone, and all that was in it is there.
 - **One list of all models.** The models of oMLX, Ollama and your own endpoint stand in one list, those in memory first, with a search and with **Load** and **Unload** at each. The model's button says whether it is in memory, not loaded or loading.
-- **The effort has a button of its own.** It is there before a chat begins, with Claude Code also for a local model it hasn't run with yet, and **Ultracode** is under it.
+- **The effort has a button of its own.** It is there before a chat begins, with Claude Code also for a local model it hasn't run with yet, and **Ultracode** is under it. **⌥⌘E** opens it.
 - **Easier to read.** Replies have more room between their parts, and **Settings › Chats › Reading** has two styles with a preview: **Plain**, and **Colour** with headings and code in colour, as in a terminal.
 
 ### Mended

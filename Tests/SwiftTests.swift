@@ -2015,24 +2015,24 @@ struct Tests {
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
-        check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Manage Models…", "Load Model"] && shortcut("Load Model") == "⌘L"
-              && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's two panels come first, then Load Model follows Browse Models, with Command-L: \(projectMenu.prefix(4))")
+        check(projectMenu.prefix(5) == ["Harness…", "Model and Engine…", "Effort…", "Manage Models…", "Load Model"] && shortcut("Effort…") == "⌥⌘E" && shortcut("Load Model") == "⌘L"
+              && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's three panels come first, then Load Model follows Manage Models, with Command-L: \(projectMenu.prefix(5))")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
         check(chatMenu == ["Run Later", "Go On Without Me…", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "Keep Last Message as a Prompt…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in a New Worktree"] && shortcut("New Chat in a New Worktree") == "⌥⌘N"
-              && projectMenu.prefix(5).last == "Launch Options…" && shortcut("Launch Options…") == "",
+              && projectMenu.prefix(6).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
         // Three commands move between open chats, five are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
-        // its version yet, so none is offered an update.
+        // its version yet, so none is offered an update, nor any level of effort.
         let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .keepPrompt, .sendLater, .goOnAlone]
-        check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
+        check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness, .changeEffort]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
-              && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the twenty that need an open chat, the one that needs a repository and the harness update before its version is known")
+              && !picker.enabled(.updateHarness) && !picker.enabled(.changeEffort),
+              "With a project, a model and oMLX, every command is enabled except the twenty that need an open chat, the one that needs a repository, the harness update before its version is known and the effort before its levels are")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)

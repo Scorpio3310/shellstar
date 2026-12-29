@@ -315,9 +315,10 @@ struct ModelPanel: View {
         let uses = part.takes && (part.act == nil || part.state.isEmpty || over == part.id || marked)
         if !plain, ruled { ChoiceLook.line.padding(.top, 5) }
         HStack(spacing: 7) {
-            title(part.kind.name).lineLimit(1).fixedSize()
+            // Its help is on its words alone: over the whole row it would be the buttons' as well.
+            title(part.kind.name).lineLimit(1).fixedSize().help(part.help)
                 .accessibilityActions { if part.takes { Button("Use \(part.kind.name)") { state.take(part.kind, panels) } } }
-            Text(part.state).font(.system(size: 11)).foregroundStyle(ChatInk.secondary).lineLimit(1)
+            Text(part.state).font(.system(size: 11)).foregroundStyle(ChatInk.secondary).lineLimit(1).help(part.help)
             Spacer(minLength: 6)
             if uses {
                 Button("Use \(part.kind.name)") { state.take(part.kind, panels) }.buttonStyle(ChoiceActStyle(marked: marked && part.act == nil))
@@ -330,7 +331,7 @@ struct ModelPanel: View {
         }
         .padding(.leading, 12).padding(.trailing, 13).padding(.top, plain ? 9 : 0).padding(.bottom, plain ? 4 : 0).frame(minHeight: plain ? 0 : 33)
         .contentShape(Rectangle()).onHover { over = $0 ? part.id : over == part.id ? nil : over }
-        .help(part.help).id(part.id)
+        .id(part.id)
         .accessibilityElement(children: .contain).accessibilityLabel(part.kind.name)
         if let word = part.word { said(word, 11).padding(.horizontal, 12).padding(.bottom, 4) }
         rows(part.rows)

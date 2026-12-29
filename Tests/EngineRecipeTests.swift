@@ -123,11 +123,16 @@ extension Tests {
               && vibeProviders[0]["api_style"] as? String == "openai" && vibeProviders[0]["backend"] as? String == "generic"
               && vibeProviders[0]["credential_command"] == nil
               && vibeModels.count == 1 && vibeModels[0]["name"] as? String == "qwen3-0.6b" && vibeModels[0]["alias"] as? String == alias
-              && vibeModels[0]["provider"] as? String == alias && vibeModels[0]["max_context_length"] as? Int == 65536
+              && vibeModels[0]["provider"] as? String == alias && vibeModels[0]["max_context_length"] as? Int == 65536 && vibeModels[0]["auto_compact_threshold"] as? Int == 49152
               && vibe.environment["VIBE_ENABLE_TELEMETRY"] == "false" && vibe.environment["SHELLSTAR_ENGINE_KEY"] == "s3cret"
               && !vibe.environment.contains { $0.key != "SHELLSTAR_ENGINE_KEY" && $0.value.contains("s3cret") } && vibe.removed.isEmpty,
               "Mistral Vibe gets one provider and model of this run in its variables, with the window, and the key in the variable they name")
         let unkeyedVibe = try plan(["vibe", "--model", "qwen3-0.6b"], context: nil)
+        // Vibe refuses, or moves, a figure outside of its own bounds: half of the window, 50,000 at most, and what a summary needs left free.
+        check([16_384, 40_960, 65_536, 81_905, 131_072, 262_144, 1_048_576].allSatisfy { window in
+            let at = Recipe.vibeCompacts(window), least = max(min(50_000, window / 2), 10_000), most = window - min(24_000, (window + 3) / 4)
+            return (least ... most).contains(at) && at >= min(256_000, window - 60_000)
+        } && Recipe.vibeCompacts(81_905) == 61_428, "Vibe compacts at three quarters of a small window, not at half of it")
         check(unkeyedVibe.environment["SHELLSTAR_ENGINE_KEY"] == "shellstar" && decoded(unkeyedVibe.environment["VIBE_MODELS"]).first?["max_context_length"] == nil,
               "On an engine without a key Vibe sends one that says nothing, and without a known window it gets none")
 

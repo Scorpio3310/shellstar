@@ -486,6 +486,10 @@ enum Recipe {
         let text = "[" + written(at) + ", " + written(model) + "]"
         return "omlx-" + SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16)
     }
+    /// From how many tokens on Vibe compacts a conversation. By itself it keeps 60,000 tokens free, or in a small window half of it: with 80K it
+    /// compacts at 41,000, of which its own prompt takes 26,000, so that a chat does little else. A quarter of the window is room enough for the
+    /// summary (`threshold_bounds` in Vibe 3.2.9 asks for that, and for 24,000 at most). Vibe's own figure stays where it is the larger.
+    static func vibeCompacts(_ context: Int) -> Int { max(context - (context + 3) / 4, min(256_000, context - 60_000)) }
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the
     /// person's own config.toml, which stays as it is. In a chat in the window Vibe runs the app's helper for the key (its
     /// provider's `credential_command`); otherwise the key is in the variable that `api_key_env_var` names.
@@ -503,7 +507,10 @@ enum Recipe {
         if asking, let helper = environment[HookWire.helperVariable] { described["credential_command"] = [helper, "key"] }
         var entry: [String: Any] = ["name": model, "provider": alias, "alias": alias, "display_name": model,
                                     "input_price": 0, "output_price": 0, "thinking": "off"]
-        if let context { entry["max_context_length"] = context }
+        if let context {
+            entry["max_context_length"] = context
+            entry["auto_compact_threshold"] = vibeCompacts(context)
+        }
         // Without a word, Vibe offers the model no pictures.
         if let sees = profile?.vision.value { entry["supports_images"] = sees }
         var values = ["VIBE_PROVIDERS": try text([described]), "VIBE_MODELS": try text([entry]), "VIBE_ACTIVE_MODEL": alias,

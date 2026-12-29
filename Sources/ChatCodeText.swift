@@ -13,6 +13,7 @@ struct ChatCodeText: NSViewRepresentable {
         /// The message's matches before this block.
         var first = 0
         var size: CGFloat = ChatType.standard.code
+        var table = ChatSyntax.Table.usual
     }
     let content: Content
 
@@ -37,7 +38,7 @@ final class ChatCodeTextView: NSTextView {
         // A match of find's may be anywhere in the code: marked, all of it is gone through.
         if content?.mark != nil || new.mark != nil { ink = ChatSyntax.Ink() }
         content = new
-        let (place, end) = ink.take(new.code, language: new.language, size: new.size)
+        let (place, end) = ink.take(new.code, language: new.language, size: new.size, table: new.table)
         ChatFinding.mark(end, new.mark, first: new.first)
         shown.show(end, from: place, in: self)
         measured = nil

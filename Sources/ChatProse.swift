@@ -51,11 +51,14 @@ enum ChatProse {
         var size: CGFloat = ChatType.standard.words
         /// Words that stand back, such as thinking, are in one quiet ink.
         var secondary = false
-        var reading = ChatReading.plain
-        var own = ChatInks.standard
+        var theme = ChatTheme.plain
+        var reading: ChatReading { theme.reading }
+
+        init(size: CGFloat = ChatType.standard.words, secondary: Bool = false, theme: ChatTheme = .plain) { (self.size, self.secondary, self.theme) = (size, secondary, theme) }
+        init(size: CGFloat = ChatType.standard.words, secondary: Bool = false, reading: ChatReading) { self.init(size: size, secondary: secondary, theme: .ready(reading)) }
         /// Its look at this size.
         var look: ChatLook {
-            var look = reading.look(own)
+            var look = theme.look
             if secondary { (look.line, look.sign) = (look.line.quiet, nil) }
             look.line = look.line.at(size)
             return look
@@ -84,39 +87,39 @@ enum ChatProse {
         let height = (font.ascender - font.descender + font.leading).rounded(.up)
         return (height, max(2, (font.pointSize * ChatType.leading).rounded() - height))
     }
-    /// A line of running text: how tall its letters' part is, and the room under it.
-    private static func line(_ size: CGFloat, letters: CGFloat, _ measure: CGFloat) -> (height: CGFloat, spacing: CGFloat) {
-        let font = NSFont.systemFont(ofSize: letters), height = (font.ascender - font.descender + font.leading).rounded(.up)
-        return (height, max(1, ChatMeasure.at(size, measure) - height))
+    /// A line of running text: how tall its letters' part is, and the room under it. `own`: letters of a theme's own, which may be taller.
+    private static func line(_ size: CGFloat, letters: CGFloat, _ measure: CGFloat, own: NSFont? = nil) -> (height: CGFloat, spacing: CGFloat) {
+        func tall(_ font: NSFont) -> CGFloat { (font.ascender - font.descender + font.leading).rounded(.up) }
+        let height = max(tall(.systemFont(ofSize: letters)), own.map(tall) ?? 0), whole = max(ChatMeasure.at(size, measure), own.map { ($0.pointSize * 1.3).rounded() } ?? 0)
+        return (height, max(1, whole - height))
     }
 
     // MARK: Where a block stands
 
     /// How far in the words of what stands in these items and quotes begin.
-    static func indent(_ place: [ChatMarkdown.Level], size: CGFloat) -> CGFloat {
-        place.isEmpty ? 0 : place.reduce(0) { $0 + indent($1, size: size) }
+    static func indent(_ place: [ChatMarkdown.Level], size: CGFloat, _ theme: ChatTheme = .plain) -> CGFloat {
+        place.isEmpty ? 0 : place.reduce(0) { $0 + indent($1, size: size, theme) }
     }
-    private static func indent(_ level: ChatMarkdown.Level, size: CGFloat) -> CGFloat {
-        let measure = ChatMeasure.standard
+    private static func indent(_ level: ChatMarkdown.Level, size: CGFloat, _ theme: ChatTheme) -> CGFloat {
+        let measure = theme.measure
         switch level {
         case .quote: return ChatMeasure.at(size, measure.quote)
         case .item(let list) where list.figures < 2: return ChatMeasure.at(size, list.figures == 0 ? measure.bullet : measure.number)
         case .item(let list):
-            let label = NSAttributedString(string: String(repeating: "0", count: list.figures) + ".", attributes: [.font: numbers(size)])
+            let label = NSAttributedString(string: String(repeating: "0", count: list.figures) + ".", attributes: [.font: theme.look.line.face.figures(size, .medium)])
             return max(ChatMeasure.at(size, measure.number), ceil(label.size().width) + ChatMeasure.at(size, measure.gap))
         }
     }
-    private static func numbers(_ size: CGFloat) -> NSFont { .monospacedDigitSystemFont(ofSize: size, weight: .medium) }
     /// Where the bars of the quotes among them stand.
-    static func bars(_ place: [ChatMarkdown.Level], size: CGFloat) -> [CGFloat] {
-        place.indices.filter { place[$0] == .quote }.map { indent(Array(place[..<$0]), size: size) }
+    static func bars(_ place: [ChatMarkdown.Level], size: CGFloat, _ theme: ChatTheme = .plain) -> [CGFloat] {
+        place.indices.filter { place[$0] == .quote }.map { indent(Array(place[..<$0]), size: size, theme) }
     }
     /// The room over a part that comes after another. Running text ends with the letters of its last line and begins with those of its
     /// first: beside code or a table it has half of what a line is taller than they are, as if they stood in the line's middle.
-    static func room(_ above: ChatMarkdown.Segment, _ below: ChatMarkdown.Segment, size: CGFloat) -> CGFloat {
+    static func room(_ above: ChatMarkdown.Segment, _ below: ChatMarkdown.Segment, size: CGFloat, _ measure: ChatMeasure = .standard) -> CGFloat {
         guard let last = above.last, let first = below.first else { return 0 }
         let words = [above, below].count { if case .prose = $0 { true } else { false } }
-        return ChatMeasure.at(size, ChatMeasure.standard.room(last, first) + CGFloat(words) * 2.5)
+        return ChatMeasure.at(size, measure.room(last, first) + CGFloat(words) * 2.5)
     }
 
     // MARK: The text
@@ -130,14 +133,12 @@ enum ChatProse {
     static func attributed(_ blocks: [ChatMarkdown.Block], style: Style, caret: Bool = false, mark: ChatFindMark? = nil,
                            first: Int = 0, folder: String? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString(), size = style.size
-        let look = style.look, measure = ChatMeasure.standard, set = look.line
-        let base = NSFont.systemFont(ofSize: size), plain = line(size, letters: size, measure.line)
-        // A heading's line is as tall in every style, as the letters of the largest need it.
-        let headline = line(size, letters: size * 16.5 / ChatMeasure.size, measure.headline)
+        let look = style.look, theme = style.theme, measure = theme.measure, set = look.line
+        let base = set.face.font(size, set.weight), plain = line(size, letters: size, measure.line, own: look.grown ? base : nil)
         for (index, block) in blocks.enumerated() {
             let last = index == blocks.count - 1, quoted = block.place.contains(.quote)
             let colour = style.secondary || quoted ? look.back : look.words
-            let paragraph = NSMutableParagraphStyle(), left = indent(block.place, size: size)
+            let paragraph = NSMutableParagraphStyle(), left = indent(block.place, size: size, theme)
             (paragraph.firstLineHeadIndent, paragraph.headIndent) = (left, left)
             // A line that is all code, or has a taller letter in it, is as tall as the others.
             (paragraph.minimumLineHeight, paragraph.maximumLineHeight, paragraph.lineSpacing) = (plain.height, plain.height, plain.spacing)
@@ -146,16 +147,18 @@ enum ChatProse {
             case .paragraph(let said):
                 words = inline(said, font: base, colour: colour, folder: folder, look: set)
             case .heading(let level, let said):
+                func font(_ look: ChatLook) -> NSFont { look.letters(look.heading(level, size), title: level == 1) }
+                // A heading's line is as tall in every ready style, as the letters of the largest need it.
+                let headline = line(size, letters: size * 16.5 / ChatMeasure.size, measure.headline, own: look.grown ? font(look) : nil)
                 (paragraph.minimumLineHeight, paragraph.maximumLineHeight, paragraph.lineSpacing) = (headline.height, headline.height, headline.spacing)
-                func font(_ look: ChatLook) -> NSFont { look.letters(look.headings[min(level, look.headings.count) - 1] * size / ChatMeasure.size) }
                 // All of it is bold: what is so in it has the heading's own ink and weight, and no ground.
                 var own = set
                 (own.strong, own.title, own.marker) = (nil, nil, nil)
-                words = inline(said, font: font(look), as: look.fitted ? font(.plain) : nil, colour: style.secondary ? colour : look.heading, folder: folder, look: own)
+                words = inline(said, font: font(look), as: look.fitted ? font(.plain) : nil, colour: style.secondary ? colour : level == 1 ? look.title.ink ?? look.heading : look.heading, folder: folder, look: own)
                 // A quote has a bar already.
                 if look.sign != nil, !quoted || !look.barred { words.addAttribute(.chatHead, value: left, range: NSRange(location: 0, length: words.length)) }
             case .item(let item):
-                let text = left + indent(.item(item.list), size: size), ink = style.secondary ? colour : look.mark
+                let text = left + indent(.item(item.list), size: size, theme), ink = style.secondary ? colour : look.mark
                 paragraph.headIndent = text
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: text)]
                 switch item.mark {
@@ -169,7 +172,7 @@ enum ChatProse {
                     words = NSMutableAttributedString(string: (done ? "☑" : "☐") + "\t", attributes: [.font: NSFont.systemFont(ofSize: size * 0.7), .foregroundColor: ink])
                     words.addAttribute(.chatBox, value: size, range: NSRange(location: 0, length: 1))
                 case .number(let number):
-                    words = NSMutableAttributedString(string: number + ".\t", attributes: [.font: numbers(size), .foregroundColor: ink])
+                    words = NSMutableAttributedString(string: number + ".\t", attributes: [.font: set.face.figures(size, .medium), .foregroundColor: ink])
                 }
                 words.append(inline(item.words, font: base, colour: colour, folder: folder, look: set))
             case .code, .table, .rule:
@@ -178,7 +181,7 @@ enum ChatProse {
             if !last { words.append(NSAttributedString(string: "\n", attributes: [.font: base, .foregroundColor: colour])) }
             let all = NSRange(location: 0, length: words.length)
             if quoted {
-                for (key, bar) in zip([NSAttributedString.Key.chatQuote, .chatQuoteInner], bars(block.place, size: size)) { words.addAttribute(key, value: bar, range: all) }
+                for (key, bar) in zip([NSAttributedString.Key.chatQuote, .chatQuoteInner], bars(block.place, size: size, theme)) { words.addAttribute(key, value: bar, range: all) }
             }
             paragraph.paragraphSpacing = last ? 0 : ChatMeasure.at(size, measure.room(block, blocks[index + 1]))
             words.addAttribute(.paragraphStyle, value: paragraph, range: all)
@@ -223,8 +226,8 @@ enum ChatProse {
             /// The letters of these words, with this weight for bold ones, or the font's own bold.
             func letters(_ font: NSFont, _ weight: NSFont.Weight?) -> NSFont {
                 var used = font, traits: NSFontDescriptor.SymbolicTraits = []
-                if strong, let weight { used = .systemFont(ofSize: used.pointSize, weight: weight) } else if strong { traits.insert(.bold) }
-                if coded { used = .monospacedSystemFont(ofSize: (other ?? font).pointSize * look.code.size, weight: strong ? weight ?? look.code.weight : look.code.weight) }
+                if strong, let weight { used = look.face.font(used.pointSize, weight) } else if strong { traits.insert(.bold) }
+                if coded { used = look.code.face.font((other ?? font).pointSize * look.code.size, strong ? weight ?? look.code.weight : look.code.weight) }
                 if intent.contains(.emphasized) { traits.insert(.italic) }
                 guard !traits.isEmpty else { return used }
                 return NSFont(descriptor: used.fontDescriptor.withSymbolicTraits(used.fontDescriptor.symbolicTraits.union(traits)), size: used.pointSize) ?? used
@@ -362,7 +365,7 @@ final class ChatProseLayout: NSLayoutManager {
     }
     /// A box in the middle of the capitals beside it, whose line begins at `start`: an edge, or filled with a tick in it.
     private func draw(box ticked: Bool, _ size: CGFloat, _ ink: NSColor, at start: NSPoint) {
-        let side = size * 0.82, middle = start.y - NSFont.systemFont(ofSize: size).capHeight / 2
+        let side = size * 0.82, middle = start.y - look.face.font(size).capHeight / 2
         let rect = NSRect(x: start.x, y: middle - side / 2, width: side, height: side)
         guard ticked else {
             ink.setStroke()
@@ -381,11 +384,40 @@ final class ChatProseLayout: NSLayoutManager {
         tick.stroke()
     }
 
+    /// Whether something on this line goes from right to left. Then a word's place isn't told by where the one after it begins.
+    private func turned(_ line: NSRange) -> Bool {
+        guard line.length > 0 else { return false }
+        var levels = [UInt8](repeating: 0, count: line.length)
+        getGlyphs(in: line, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: &levels)
+        return levels.contains { $0 != 0 }
+    }
+    /// Where these letters of one line are, in as many parts as they stand in, without the room that was given to the last one.
+    private func places(_ glyphs: NSRange, in container: NSTextContainer, beside: CGFloat) -> [NSRect] {
+        var found: [NSRect] = [], level = [UInt8(0)]
+        enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in found.append(rect) }
+        guard beside > 0, let last = found.indices.last, glyphs.length > 0 else { return found }
+        getGlyphs(in: NSRange(location: NSMaxRange(glyphs) - 1, length: 1), glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: &level)
+        if level[0] & 1 == 1 { found[last].origin.x += beside }
+        found[last].size.width -= beside
+        return found
+    }
+
     /// The line under a link is as thick as the style has it, and lower than the font's own, so that it stands clear of the letters. Where one
     /// comes down to it, it leaves room.
     override func underlineGlyphRange(_ glyphs: NSRange, underlineType: NSUnderlineStyle, lineFragmentRect line: NSRect, lineFragmentGlyphRange: NSRange, containerOrigin origin: NSPoint) {
         guard let storage = textStorage else { return }
         let words = storage.string as NSString
+        if let container = textContainers.first, turned(lineFragmentGlyphRange) {
+            var letters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            while letters.length > 1, words.character(at: NSMaxRange(letters) - 1) == 32 { letters.length -= 1 }
+            let size = (storage.attribute(.font, at: letters.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0, top = origin.y + line.minY + location(forGlyphAt: glyphs.location).y + size * Self.drop
+            look.link.line.setFill()
+            for place in places(glyphRange(forCharacterRange: letters, actualCharacterRange: nil), in: container, beside: 0) {
+                let rect = NSRect(x: origin.x + place.minX, y: top, width: place.width, height: look.link.thick)
+                (firstTextView?.backingAlignedRect(rect, options: .alignAllEdgesNearest) ?? rect).fill(using: .sourceOver)
+            }
+            return
+        }
         var pieces: [ClosedRange<CGFloat>] = [], first: CGFloat?, last: CGFloat = 0, size: CGFloat = 0
         for glyph in glyphs.location ..< NSMaxRange(glyphs) {
             let at = characterIndexForGlyph(at: glyph)
@@ -442,10 +474,13 @@ final class ChatProseLayout: NSLayoutManager {
         case .bar(let colour):
             let part = ChatProse.bar(size) / measure.bar, wide = measure.thick * part
             colour.setFill()
-            NSBezierPath(roundedRect: NSRect(x: left - ChatProse.bar(size), y: origin.y + first + size * measure.drop / ChatMeasure.size, width: wide, height: last - first + size * measure.tall / ChatMeasure.size), xRadius: wide / 2, yRadius: wide / 2).fill()
+            // Beside letters larger than any of a ready style it is as much taller.
+            let letters = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0, more = letters / (size * 16.5 / ChatMeasure.size), taller = more > 1.01 ? more : 1
+            NSBezierPath(roundedRect: NSRect(x: left - ChatProse.bar(size), y: origin.y + first + size * measure.drop / ChatMeasure.size, width: wide, height: last - first + size * measure.tall * taller / ChatMeasure.size), xRadius: wide / 2, yRadius: wide / 2).fill()
         case .rule(let colour):
             colour.setFill()
-            let rect = NSRect(x: left, y: origin.y + last + ChatMeasure.at(size, measure.headline), width: origin.x + container.size.width - container.lineFragmentPadding - left, height: 1)
+            let own = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle, line = own.map { $0.minimumLineHeight + $0.lineSpacing } ?? ChatMeasure.at(size, measure.headline)
+            let rect = NSRect(x: left, y: origin.y + last + line, width: origin.x + container.size.width - container.lineFragmentPadding - left, height: 1)
             (firstTextView?.backingAlignedRect(rect, options: .alignAllEdgesNearest) ?? rect).fill(using: .sourceOver)
         }
     }
@@ -467,29 +502,35 @@ final class ChatProseLayout: NSLayoutManager {
                          : used.maxX - container.lineFragmentPadding) - beside + ground.edge - ground.less
             let left = fragment.minX + first.x - ground.edge
             let rect = NSRect(x: left, y: fragment.minY + first.y - font.ascender - ground.over, width: right - left, height: font.ascender - font.descender + 2 * ground.over)
-            let place = rect.offsetBy(dx: origin.x, dy: origin.y)
-            NSGraphicsContext.saveGraphicsState()
-            defer { NSGraphicsContext.restoreGraphicsState() }
-            if let around {
-                let free = NSBezierPath(rect: place)
-                storage.enumerateAttribute(around, in: letters) { value, range, _ in
-                    guard value != nil else { return }
-                    let marked = boundingRect(forGlyphRange: glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container).offsetBy(dx: origin.x, dy: origin.y)
-                    free.append(NSBezierPath(rect: NSRect(x: marked.minX, y: place.minY, width: marked.width, height: place.height)))
-                }
-                free.windingRule = .evenOdd
-                free.addClip()
+            guard turned(line) else { return fill(ground, rect.offsetBy(dx: origin.x, dy: origin.y), letters, of: storage, in: container, at: origin, around: around) }
+            let shown = glyphRange(forCharacterRange: NSRange(location: letters.location, length: end - letters.location), actualCharacterRange: nil)
+            for place in places(shown, in: container, beside: beside) {
+                fill(ground, NSRect(x: origin.x + place.minX - ground.edge, y: origin.y + rect.minY, width: place.width + 2 * ground.edge - ground.less, height: rect.height), letters, of: storage, in: container, at: origin, around: around)
             }
-            if let colour = ground.colour {
-                colour.setFill()
-                NSBezierPath(roundedRect: place, xRadius: ground.radius, yRadius: ground.radius).fill()
+        }
+    }
+    private func fill(_ ground: ChatLook.Ground, _ place: NSRect, _ letters: NSRange, of storage: NSTextStorage, in container: NSTextContainer, at origin: NSPoint, around: NSAttributedString.Key?) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if let around {
+            let free = NSBezierPath(rect: place)
+            storage.enumerateAttribute(around, in: letters) { value, range, _ in
+                guard value != nil else { return }
+                let marked = boundingRect(forGlyphRange: glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container).offsetBy(dx: origin.x, dy: origin.y)
+                free.append(NSBezierPath(rect: NSRect(x: marked.minX, y: place.minY, width: marked.width, height: place.height)))
             }
-            if let frame = ground.frame {
-                frame.setStroke()
-                let edge = NSBezierPath(roundedRect: place.insetBy(dx: 0.5, dy: 0.5), xRadius: ground.radius - 0.5, yRadius: ground.radius - 0.5)
-                edge.lineWidth = 1
-                edge.stroke()
-            }
+            free.windingRule = .evenOdd
+            free.addClip()
+        }
+        if let colour = ground.colour {
+            colour.setFill()
+            NSBezierPath(roundedRect: place, xRadius: ground.radius, yRadius: ground.radius).fill()
+        }
+        if let frame = ground.frame {
+            frame.setStroke()
+            let edge = NSBezierPath(roundedRect: place.insetBy(dx: 0.5, dy: 0.5), xRadius: ground.radius - 0.5, yRadius: ground.radius - 0.5)
+            edge.lineWidth = 1
+            edge.stroke()
         }
     }
 }

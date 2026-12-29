@@ -57,7 +57,7 @@ extension Store {
     /// window, in Settings or in the Terminal menu, chats that were open. What the app writes by itself as it starts is not among them.
     static let used: [String] = ["recent-folders", "pinned-folders", "config", "interface", "chats", "new-chats", "harness", engine, engines, harnesses, options,
                                  Store.chats, viewChats, chatSwitches, drafts, fence, "notifications", "stuck-chats", "restore-chats", "harness-updates", appUpdates, appUpdate, updateChannel,
-                                 AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, ReadingSettings.file, "font-size", "font-family", "status-bar", statusItems, "menu-bar", "shortcut",
+                                 AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, ReadingSettings.file, ThemeFolder.chosen, "font-size", "font-family", "status-bar", statusItems, "menu-bar", "shortcut",
                                  turns, "undo-copies", EndpointSettings.file, ProjectChecks.file, NetworkBook.file, firstSteps,
                                  "network.json", "browser.json", "benchmark", "benchmark-keep", "prompts", "run-later.json", "away.json", "chat-engines.json", "chat-labels.json",
                                  "project-instructions.json", "instructions", "folded-folders", "claude-chats-let-go", "open-chats-unread.json", "chat-view-chats-unread.json"] + EngineKind.allCases.map(Store.models)

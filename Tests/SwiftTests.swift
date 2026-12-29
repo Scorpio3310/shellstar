@@ -1364,6 +1364,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
         // SHELLSTAR_TEST_ONLY=reading runs the checks of the model's Markdown, of its two styles and of the setting for them.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "reading" { try await chatMarkdown(temp); return }
+        // SHELLSTAR_TEST_ONLY=themes runs those of a theme of one's own alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "themes" { try await themes(temp); return }
         // SHELLSTAR_TEST_ONLY=chattables runs the checks of Markdown tables in the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chattables" { try await chatTables(); return }
         // SHELLSTAR_TEST_ONLY=stepends runs the checks of when a step begins and how one ends that never ran or was stopped alone.

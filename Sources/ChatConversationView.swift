@@ -40,11 +40,11 @@ enum ChatColumn {
     }
 
     /// The page behind the column: white in light, the text background in dark, as a document is.
-    static let page = ChatHue(usual: .textBackgroundColor, paper: ChatPaper.page)
+    static let page = ChatHue(usual: .textBackgroundColor, paper: ChatPaper.page, own: .page)
     /// A card on the page, a little lighter than the page in dark.
-    static let card = ChatHue(usual: shade(.white, rgb(0x232223)), paper: ChatPaper.card)
+    static let card = ChatHue(usual: shade(.white, rgb(0x232223)), paper: ChatPaper.card, own: .card)
     /// The thin line around cards.
-    static let line = ChatHue(usual: shade(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55))), paper: ChatPaper.line)
+    static let line = ChatHue(usual: shade(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55))), paper: ChatPaper.line, own: .line)
     /// The bar beside a quote and beside thinking.
     static let bar = Color(nsColor: barColor)
     static var barColor: NSColor { shade(grey(0, 0.16), grey(1, 0.2), contrast: (grey(0, 0.5), grey(1, 0.55))) }
@@ -54,8 +54,8 @@ enum ChatColumn {
     static let well = tone(grey(0, 0.055), grey(1, 0.09))
     static var wellColor: NSColor { shade(grey(0, 0.055), grey(1, 0.09)) }
     /// The ground of output and of a diff, set into a card.
-    static let inset = ChatHue(usual: shade(rgb(0xF4F4F5), grey(1, 0.05)), paper: ChatPaper.inset)
-    static let bubble = ChatHue(usual: shade(rgb(0xECECEF), rgb(0x333336)), paper: ChatPaper.bubble)
+    static let inset = ChatHue(usual: shade(rgb(0xF4F4F5), grey(1, 0.05)), paper: ChatPaper.inset, own: .inset)
+    static let bubble = ChatHue(usual: shade(rgb(0xECECEF), rgb(0x333336)), paper: ChatPaper.bubble, own: .bubble)
     static let addedColor = shade(rgb(0x196F2A), rgb(0x52CF6B)), added = Color(nsColor: addedColor)
     static let removedColor = shade(rgb(0xB51C21), rgb(0xFC746D)), removed = Color(nsColor: removedColor)
     static let addedGroundColor = shade(rgb(0x30C047, 0.13), rgb(0x30C047, 0.17)), addedGround = Color(nsColor: addedGroundColor)
@@ -132,7 +132,7 @@ struct ChatConversationView: View {
                 GoneOnLine(state: state, chat: chat).id("went")
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty, state.available(chat.folder) { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
-            .chatColumn(rows.heights, under: ChatColumn.under(aster: state.aster ? state.asterSize : nil))
+            .chatColumn(rows.heights, under: ChatColumn.under(aster: state.aster ? state.asterSize : nil), most: state.theme.column)
             .environment(\.chatScroll, scroll)
             .background(ChatScrollWatch(scroll: scroll))
         }
@@ -192,7 +192,7 @@ struct ChatConversationView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if conversation.find.shown {
                 ChatFindBar(conversation: conversation, matches: matches)
-                    .frame(maxWidth: ChatColumn.width)
+                    .frame(maxWidth: state.theme.column)
                     .padding(.horizontal, ChatColumn.margin).padding(.top, 8).padding(.bottom, 4)
                     .frame(maxWidth: .infinity)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -202,16 +202,16 @@ struct ChatConversationView: View {
             if !opens {
                 ChatDock(state: state, chat: chat, conversation: conversation, opens: false, aster: AsterPlace(state: state, chat: chat, conversation: conversation, scroll: scroll))
                 // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
-                .frame(maxWidth: ChatColumn.width)
+                .frame(maxWidth: state.theme.column)
                 // Over the column and under the dock with its shadow: what Aster stands before while words pass there.
                 .background(alignment: .topTrailing) {
-                    if state.aster { AsterGroundFigure(ground: scroll.ground, size: state.asterSize, page: ChatColumn.page.on(state.reading)).offset(x: -AsterPlace.end, y: -state.asterSize.box.height).allowsHitTesting(false).accessibilityHidden(true) }
+                    if state.aster { AsterGroundFigure(ground: scroll.ground, size: state.asterSize, page: ChatColumn.page.on(state.theme)).offset(x: -AsterPlace.end, y: -state.asterSize.box.height).allowsHitTesting(false).accessibilityHidden(true) }
                 }
                 .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
                 .frame(maxWidth: .infinity)
                 .background(alignment: .top) {
                     // The column's text goes under the composer, and fades out before it.
-                    LinearGradient(colors: [ChatColumn.page.colour(on: state.reading).opacity(0), ChatColumn.page.colour(on: state.reading)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
+                    LinearGradient(colors: [ChatColumn.page.colour(on: state.theme).opacity(0), ChatColumn.page.colour(on: state.theme)], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
                 }
             }
         }
@@ -235,6 +235,7 @@ struct ChatConversationView: View {
         .modifier(AsterRoom(state: state))
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, state.chatType)
+        .task(id: state.reading == .own) { if state.reading == .own { await state.watchingThemes() } }
     }
 
     /// A row's block. `newest`: the turn of the newest reply, `next` the block that the next steps go into, `found` the turn
@@ -1188,17 +1189,17 @@ struct ChatMarkdownView: View {
     @Environment(\.chatPictured) private var pictured
 
     var body: some View {
-        let segments = ChatMarkdown.segments(text), size = size ?? type.words
+        let segments = ChatMarkdown.segments(text), size = size ?? type.said, theme = type.theme
         // Each part's matches are counted on from the parts before it, as find counts them.
         let firsts = segments.reduce(into: [0]) { counts, segment in
             counts.append(counts.last! + (mark.map { mark in segment.searchable.map { ChatFinding.ranges(of: mark.query, in: $0).count } ?? 0 } ?? 0))
         }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-                let last = index == segments.count - 1, room = index == 0 ? 0 : ChatProse.room(segments[index - 1], segment, size: size)
+                let last = index == segments.count - 1, room = index == 0 ? 0 : ChatProse.room(segments[index - 1], segment, size: size, theme.measure)
                 switch segment {
                 case .prose(let blocks):
-                    let style = ChatProse.Style(size: size, secondary: secondary, reading: type.reading, own: type.own), edge = ChatProse.edge(style)
+                    let style = ChatProse.Style(size: size, secondary: secondary, theme: theme), edge = ChatProse.edge(style)
                     ChatProseText(content: ChatProseText.Content(
                         blocks: blocks, style: style,
                         caret: streaming && last, mark: mark, first: firsts[index],
@@ -1211,8 +1212,8 @@ struct ChatMarkdownView: View {
                 case .alone(let block):
                     // In an item or a quote it stands at the edge of their words.
                     alone(block, first: firsts[index], size: size, live: streaming && last)
-                        .padding(.leading, ChatProse.indent(block.place, size: size))
-                        .background(alignment: .leading) { ChatQuoteBars(place: block.place, size: size) }
+                        .padding(.leading, ChatProse.indent(block.place, size: size, theme))
+                        .background(alignment: .leading) { ChatQuoteBars(place: block.place, size: size, theme: theme) }
                         .padding(.top, room)
                 }
             }
@@ -1228,7 +1229,7 @@ struct ChatMarkdownView: View {
         case .table(let header, let rows, let sides):
             ChatTableView(content: ChatTableText.Content(
                 header: header, rows: rows, sides: sides, size: size - 1, secondary: secondary, live: live,
-                mark: mark, first: first, folder: streaming ? nil : links?.folder, reading: type.reading, own: type.own),
+                mark: mark, first: first, folder: streaming ? nil : links?.folder, theme: type.theme),
                 markdown: text, conversation: conversation, links: links)
         default:
             Divider()
@@ -1240,10 +1241,11 @@ struct ChatMarkdownView: View {
 private struct ChatQuoteBars: View {
     let place: [ChatMarkdown.Level]
     let size: CGFloat
+    let theme: ChatTheme
 
     var body: some View {
         ZStack(alignment: .leading) {
-            ForEach(Array(ChatProse.bars(place, size: size).enumerated()), id: \.offset) { _, left in
+            ForEach(Array(ChatProse.bars(place, size: size, theme).enumerated()), id: \.offset) { _, left in
                 Capsule().fill(ChatColumn.bar).frame(width: ChatProse.bar).padding(.leading, left)
             }
         }
@@ -1269,7 +1271,7 @@ struct ChatCodeBlock: View {
                 ChatCopyButton(text: code, label: "Copy Code")
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first, size: type.code))
+                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first, size: type.code, table: type.theme.syntax))
                     .fixedSize().padding(.horizontal, 12).padding(.vertical, 9)
                     .shadedSideways()
             }

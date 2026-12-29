@@ -553,12 +553,17 @@ final class PickerState {
     /// Settings › Appearance › Reading: how the model's words are set in the Chat view.
     private(set) var reading = ChatReading.plain
     private var readingSaves = 0
-    /// The colours of Your Own among them.
-    private(set) var readingInks = ChatInks.standard
-    private var inkSaves = 0
+    /// The four colours of Your Own that have rows there, and the themes that may say more (PickerState+Themes.swift).
+    var readingInks = ChatInks.standard
+    private(set) var inkSaves = 0
     @ObservationIgnored private var inkRest: Task<Void, Never>?
+    let themes = ThemeKeeper()
+    @ObservationIgnored var themeSaves = 0
+    /// Opens a theme's file in the person's editor, and takes one to the Trash. The checks have their own.
+    @ObservationIgnored var showTheme: @MainActor (URL, String?) -> Void = { ChatFiles.open($0, editor: $1) }
+    @ObservationIgnored var trashTheme: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     /// The sizes and the style that a chat is drawn with.
-    var chatType: ChatType { .beside(terminal: terminals.fontSize, reading: reading, own: readingInks) }
+    var chatType: ChatType { .beside(terminal: terminals.fontSize, theme: theme) }
     /// The engines whose chats don't take turns: Settings › Engine › Chats Take Turns, switched off.
     private(set) var turnless: Set<EngineKind> = []
     func takesTurns(_ engine: EngineKind) -> Bool { !turnless.contains(engine) }
@@ -1312,7 +1317,7 @@ final class PickerState {
             if asterMoves != store.asterMoves { asterMoves = store.asterMoves }
         }
         if readingSaves == 0, reading != store.reading { reading = store.reading }
-        if inkSaves == 0, readingInks != store.readingInks { readingInks = store.readingInks }
+        lookAtThemes()
         if itemSaves == 0 {
             let items = store.statusItems
             if items != statusItems { statusItems = items }
@@ -2029,13 +2034,26 @@ final class PickerState {
     private func keepInks(_ inks: ChatInks) {
         inkSaves += 1
         enqueue { [self] in
-            defer { inkSaves -= 1 }
-            do { try await save { try $0.setReadingInks(inks) }; settingsNotice = "" }
-            catch {
+            let was = themes.inks
+            do {
+                try await save { try $0.keep(inks, where: was) }
+                if was != nil { themes.inks = inks }
+                settingsNotice = ""
+            } catch {
                 // Unless another has been chosen since, what is kept shows again.
-                if readingInks == inks { readingInks = store.readingInks }
-                settingsNotice = explain(error, "Could not save your preference.")
+                if readingInks == inks { readingInks = was ?? store.readingInks }
+                settingsNotice = (error as? ThemeRefusal)?.words ?? explain(error, "Could not save your preference.")
             }
+            inkSaves -= 1
+            lookAtThemes()
+        }
+    }
+    /// The four colours of a theme's file, for the versions that know no themes.
+    func keepBeside(_ inks: ChatInks) {
+        inkSaves += 1
+        enqueue { [self] in
+            defer { inkSaves -= 1 }
+            try? await save { try $0.setReadingInks(inks) }
         }
     }
     /// Settings › Chats › Notice Stuck Chats. New chats with hooks get a key for the fingerprints of their tool calls
@@ -2112,6 +2130,7 @@ final class PickerState {
         openSettings()
     }
     func dismissSettingsNotice() { settingsNotice = "" }
+    func noteInSettings(_ words: String) { settingsNotice = words }
     /// Settings › About › Settings Folder › Show in Finder. The folder is made if nothing has been saved in it yet.
     func revealSettingsFolder() {
         let dir = store.dir
@@ -2134,7 +2153,7 @@ final class PickerState {
         setAsterAgents(true)
         setAsterMoves(true)
         setReading(.plain)
-        setReadingInks(.standard)
+        resetTheme()
         // Set again when it is on already, it would write over the record of the open chats.
         if !restoresChats { setRestoresChats(true) }
         setNotifications(true)

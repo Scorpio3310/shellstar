@@ -250,7 +250,7 @@ private struct ChatNotePanel: View {
                 ForEach(Array(note.lines.prefix(4).enumerated()), id: \.offset) { _, line in
                     HStack(spacing: 5) {
                         if line.removed { Text("−").foregroundStyle(ChatColumn.removed) }
-                        Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(String(line.text.prefix(ChatLineNote.longest))), path: note.path)).lineLimit(1).truncationMode(.tail)
+                        Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(String(line.text.prefix(ChatLineNote.longest))), path: note.path, type.theme.syntax)).lineLimit(1).truncationMode(.tail)
                     }
                 }
                 if note.count > 4 { Text("and \(note.count - 4) more").foregroundStyle(ChatInk.secondary) }
@@ -381,7 +381,7 @@ struct ChatNotedLines: View {
         // By their rows, in the order they were written; a note that is written again is the field.
         let spots = (answered.notes.compactMap { $0.note.id == again && open != nil ? nil : Spot(note: $0.note, row: $0.rows.upperBound) } + (open.map { [Spot(row: $0.upperBound)] } ?? []))
             .filter { content.lines.indices.contains($0.row) }.enumerated().sorted { ($0.element.row, $0.offset) < ($1.element.row, $1.offset) }.map(\.element)
-        let measures = ChatDiffBox.Measures(content.size), tall = { (spot: Spot) in (heights[spot.id] ?? spot.note.map { ChatNoteRow.guess($0.words) } ?? ChatNoteField.least) + 2 * Self.gap }
+        let measures = ChatDiffBox.Measures(content.size, content.table.face), tall = { (spot: Spot) in (heights[spot.id] ?? spot.note.map { ChatNoteRow.guess($0.words) } ?? ChatNoteField.least) + 2 * Self.gap }
         let rooms = ChatDiffRooms(spots.reduce(into: [:]) { $0[$1.row, default: 0] += tall($1) })
         let answers = ChatDiffAnswers(rooms: rooms, said: Dictionary(answered.notes.map { ($0.rows.upperBound, $0.note.words) }) { $0 + " " + $1 }, name: answered.harness, open: open,
                                       write: answered.write, leave: { conversation.leaveNoting() }, close: { keeping in

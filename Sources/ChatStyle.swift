@@ -51,7 +51,7 @@ enum ChatInk {
 /// shadow, which a dark page needs to show it at all; in light the page's white with a thin line and a soft shadow.
 enum ChatLift {
     /// The ground: white in light, #2C2C2E in dark (the system's popover grey).
-    static let ground = ChatHue(usual: ChatColumn.shade(.white, NSColor(srgbRed: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255, alpha: 1)), paper: ChatPaper.lift)
+    static let ground = ChatHue(usual: ChatColumn.shade(.white, NSColor(srgbRed: 0x2C / 255, green: 0x2C / 255, blue: 0x2E / 255, alpha: 1)), paper: ChatPaper.lift, own: .lift)
     /// Its edge: the cards' line in light, white at 14% in dark.
     static let edge = ChatColumn.tone(NSColor(white: 0, alpha: 0.11), NSColor(white: 1, alpha: 0.14),
                                       contrast: (NSColor(white: 0, alpha: 0.5), NSColor(white: 1, alpha: 0.55)))
@@ -86,14 +86,19 @@ extension View {
 struct ChatType: Equatable, Sendable {
     /// The size of what is said: the model's words, the person's bubbles, and the composer's field, which becomes one.
     var words: CGFloat = 14
-    /// The style of the model's words.
-    var reading = ChatReading.plain
-    /// The colours of Your Own. Asked for only where that is the style.
-    var own = ChatInks.standard
-    var look: ChatLook { reading.look(own) }
+    /// What the model's words and the page are made of: the style, or the person's own theme.
+    var theme = ChatTheme.plain
+    var reading: ChatReading {
+        get { theme.reading }
+        set { theme = .ready(newValue) }
+    }
+    var look: ChatLook { theme.look }
+    /// The size of the model's words, which a theme may have larger or smaller than what is around them. In half points.
+    var said: CGFloat { theme.words == 1 ? words : (words * theme.words * 2).rounded() / 2 }
     /// A step, a card's text, a message that waits.
     var step: CGFloat { max(10, words - 2) }
-    var code: CGFloat { max(10, words - 2) }
+    /// Blocks of code, diffs and output.
+    var code: CGFloat { theme.blocks == 1 ? max(10, words - 2) : max(7, (max(10, words - 2) * theme.blocks * 2).rounded() / 2) }
     /// Figures, times and hints.
     var meta: CGFloat { max(9, words - 3) }
 
@@ -101,11 +106,15 @@ struct ChatType: Equatable, Sendable {
     /// A line in a table's cell is this many times its size. The model's words have their own (`ChatMeasure`).
     static let leading: CGFloat = 1.45
 
+    init(words: CGFloat = 14, theme: ChatTheme = .plain) { (self.words, self.theme) = (words, theme) }
+    init(words: CGFloat = 14, reading: ChatReading) { self.init(words: words, theme: .ready(reading)) }
+
     /// The sizes that go with a terminal's text of `points`: the standard ones with the terminal's standard size, and a
     /// point more or less for each of the terminal's.
-    static func beside(terminal points: Int, reading: ChatReading = .plain, own: ChatInks = .standard) -> ChatType {
-        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard), reading: reading, own: reading == .own ? own : .standard)
+    static func beside(terminal points: Int, theme: ChatTheme = .plain) -> ChatType {
+        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard), theme: theme)
     }
+    static func beside(terminal points: Int, reading: ChatReading, own: ChatInks = .standard) -> ChatType { beside(terminal: points, theme: .of(reading, own: .own(own))) }
 }
 
 extension ChatType {
@@ -113,9 +122,10 @@ extension ChatType {
     /// A card's own words, a step under what is said: its question and its buttons.
     var cardFont: Font { .system(size: words - 1) }
     var stepFont: Font { .system(size: step) }
-    var codeFont: Font { .system(size: code, design: .monospaced) }
+    var codeFont: Font { coded(code) }
     /// Output and diffs, of which there is much: half a point smaller than code in a reply.
-    var outputFont: Font { .system(size: code - 0.5, design: .monospaced) }
+    var outputFont: Font { coded(code - 0.5) }
+    private func coded(_ size: CGFloat) -> Font { theme.syntax.face == .mono ? .system(size: size, design: .monospaced) : Font(theme.syntax.face.font(size)) }
     var metaFont: Font { .system(size: meta) }
 }
 

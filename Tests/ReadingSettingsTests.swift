@@ -135,7 +135,7 @@ extension Tests {
         try await settle(window)
         var due = ChatInks.standard
         due.heading[dark: dark] = ChatInks.row[3].pair[dark: dark]
-        check(state.readingInks == due && store.readingInks == due && names().contains("Teal, chosen") && preview()?.content?.style.own == due, "It is for headings, in the look that is chosen alone, kept, and in the preview")
+        check(state.readingInks == due && store.readingInks == due && names().contains("Teal, chosen") && preview()?.content?.style.theme == .own(due), "It is for headings, in the look that is chosen alone, kept, and in the preview")
         check(!names().contains { $0.hasPrefix("Make It Readable") } && elements(window).filter { $0.text.hasSuffix(": easy to read") }.count == 4, "All are easy to read")
         // What the picker sends.
         due.code[dark: dark] = 0x7A7A7A

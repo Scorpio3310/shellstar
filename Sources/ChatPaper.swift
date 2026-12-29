@@ -3,14 +3,17 @@ import AppKit
 
 // The chat's page and what stands on it: white, or dark grey, and a warm tone in the style Paper. The words' own inks are ChatReading.swift's.
 
-/// A ground or a line on the chat's page. In a chat whose style is Paper (`ChatType.reading`) it is warm, and everywhere else as usual: a view asks
-/// for it as for any colour, and has the one that goes with its page.
+/// A ground or a line on the chat's page. In a chat whose style is Paper (`ChatType.theme`) it is warm, in one with a theme of one's own what that says,
+/// and everywhere else as usual: a view asks for it as for any colour, and has the one that goes with its page.
 struct ChatHue: ShapeStyle {
     let usual: NSColor, paper: NSColor
+    /// What a theme has in its place.
+    let own: ChatGround
 
     func on(_ reading: ChatReading) -> NSColor { reading == .paper ? paper : usual }
-    func colour(on reading: ChatReading) -> Color { Color(nsColor: on(reading)) }
-    func resolve(in environment: EnvironmentValues) -> Color { colour(on: environment.chatType.reading) }
+    func on(_ theme: ChatTheme) -> NSColor { theme.grounds[own] ?? on(theme.base) }
+    func colour(on theme: ChatTheme) -> Color { Color(nsColor: on(theme)) }
+    func resolve(in environment: EnvironmentValues) -> Color { colour(on: environment.chatType.theme) }
 }
 
 /// Paper's page, and all that stands on it, made from the page's tone: so much further towards a brown on a light page, or towards a cream on a dark

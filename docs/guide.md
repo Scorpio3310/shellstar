@@ -231,13 +231,108 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 
 - **What it shows.** Your messages are bubbles, and the model's words are text with its Markdown. What the agent does between two texts is one quiet line, "Read 2 files, added 4 files, ran a command · 1 min 25 s +480"; a click opens it to every step, a change to its diff and any other step to its Input and Output. While the agent works the line counts on, and at the foot of the turn stands what it does now, with the turn's time, or beside a command or another step the time of that one, once it has run for five seconds; while a command runs a click there shows what it prints. Some things always have a line of their own: a step that failed, with the last line it printed or the name of a failed test, an answer of yours that goes on being given, an agent it started, and a command that runs on after its turn. What it thought before a step is inside that step. A step in the browser reads as what it did, "Clicked Checkout", also where the agent takes it by a command. A command in a folder of the project says in which: "in build: npm test". ⌘F looks through the steps too, and opens the line for a match.
 - **Coming back.** With your next message, or when you come back to the chat, a longer turn's work folds into one line over its answer, "Worked for 12 min 4 s · 18 steps", with what failed or was denied; a click shows them again, a line between two texts. A chat opens at your last question and the start of its answer. The button over the composer goes to the end, and says when a card waits there or how the turn ended.
-- **How it reads.** What goes on under a list's item stays in it: words, a list, code, a table. **Settings › Appearance › Reading** has the styles for the model's words, a tile for each under a preview: **Plain**, in one ink with code on a soft ground; **Colour**, with headings, marks and code in colour as in a terminal; **Marker**, in one ink with violet behind the bold words that begin a point or a paragraph, beside headings and under links, as from a highlighter; **Ink**, in one ink, where weight, a rule under headings and a frame around code say what is what; **Paper**, on a warm page with brown inks and headings with serifs; and **Your Own**, as Colour in your colours. All have the same room between the parts, so a change moves little, and open chats follow at once. In every style a link has a line under it. In Paper the chat's whole page is warm, with its bubbles, cards, code and diffs; the sidebar, the status bar, the terminal and Settings stay as they are.
-- **Your own colours.** With **Your Own** chosen, four rows under the tiles have the colours of headings, code, the marks of lists, and links, for a light page and a dark one apart: **Colours in** says which. Blocks of code and diffs keep their own colours in every style. Choose one of eight, or any other in the Mac's own picker at the end of the row. A colour that is hard to read on the page says so, and **Make It Readable** takes the nearest one of the same hue that isn't; you may keep yours. **Reset** goes back to the colours of Colour. With Increase Contrast on in macOS each is made strong enough for that.
+- **How it reads.** What goes on under a list's item stays in it: words, a list, code, a table. **Settings › Appearance › Reading** has the styles for the model's words, a tile for each under a preview: **Plain**, in one ink with code on a soft ground; **Colour**, with headings, marks and code in colour as in a terminal; **Marker**, in one ink with violet behind the bold words that begin a point or a paragraph, beside headings and under links, as from a highlighter; **Ink**, in one ink, where weight, a rule under headings and a frame around code say what is what; **Paper**, on a warm page with brown inks and headings with serifs; and **Your Own**, as Colour in your colours or by [a theme of your own](#a-theme-of-your-own). The ready ones have the same room between the parts, so a change moves little, and open chats follow at once. In every style a link has a line under it. In Paper the chat's whole page is warm, with its bubbles, cards, code and diffs; the sidebar, the status bar, the terminal and Settings stay as they are.
+- **Your own colours.** With **Your Own** chosen, four rows under the tiles have the colours of headings, code, the marks of lists, and links, for a light page and a dark one apart: **Colours in** says which. Blocks of code and diffs keep their own colours in every style. Choose one of eight, or any other in the Mac's own picker at the end of the row. A colour that is hard to read on the page says so, and **Make It Readable** takes the nearest one of the same hue that isn't; you may keep yours. **Reset** goes back to the colours of Colour. Under **Theme** you give what you made a name, make others and choose between them, and **Edit as JSON…** opens the file in which everything else can be changed: see [A theme of your own](#a-theme-of-your-own). With Increase Contrast on in macOS each is made strong enough for that.
 - **Code, files and links.** Code and diffs are in colour, and a file path opens the file in your editor at the line. A click never runs, installs or unpacks anything: a script opens as text, an app, an installer or an archive is shown in Finder, and a link that another app would act on is asked about first, with its whole address.
 - **Tables** stand in a frame, each column as wide as its words need. Drag over cells to select them: ⌘C copies them with tabs for a spreadsheet and as a table for Pages, Mail or Numbers, and a part of one cell as plain words. **Copy Table** at the frame's corner, which shows under the pointer, takes all of it. A table too wide for the column goes sideways, as code does.
 - **While a turn runs** the line under the last words says what it does, and for a local model what it does before its first word: loading, waiting for the engine, or reading the prompt, with the time left once that can be told. While the model thinks, a click on the line shows the thought. A finished turn has its figures under it: time to the first token, the speeds, the tokens and the cache's share, with **≈** where Shellstar had to count the tokens itself. Where a minute or more of it went to one thing that Shellstar knows of, the row says so: "1 min 48 s went to reading the chat again, after the effort changed", loading the model, compacting the conversation, or the wait for another chat before it began. Where it doesn't know, it says nothing.
 - **Aster**, a small star at the right over the composer, shows at a glance what the chat does. It has a thing beside it for each kind of work: a thought bubble in which small stars light up while it thinks or does something else, a page with a magnifier while it reads or searches, a page with a red and a green line while it edits, a dark screen for a command, a window for the browser, a speech bubble while it writes, a press while it makes the conversation shorter, and an alarm clock while it waits its turn. Its hands help for the first twenty seconds of each thing, and then it stands and looks on, so that a long command is quiet. An orange **!** means that it waits for you: it hops twice for that, holds its hand up and waves a few times. A green tick means that it has finished its turn, not that all is well, and stays until you have seen it. After a turn of three steps or more they stand over the tick as stars, and from seven on these join to a sign, until something new begins. A grey star beside a red sign means that something went wrong, and the card in the chat says what. Your own Stop has no sign. Smaller stars at its left are the subagents at work, five at most, and **+5** says how many more there are. One that is through throws Aster its spark and goes. After five minutes of rest Aster folds up like a flower and sleeps. It is there once a chat has begun, and it stays while you scroll up: what passes under it fades out around it. Where a narrow window has no room for the smaller stars beside the button to the latest, they make way until you are back at the end. The chat says all of it in words too. With Reduce Motion or in Low Power Mode it stands still. To hide it, right-click it and choose **Hide Aster**, or switch off **Settings › Appearance › Show Aster in the Chat View**. Under that, **Show a Small Star for Each Agent** leaves out the small ones and their number, and with **Let Aster Move** off it stands still, one picture for each thing it does. **Aster Settings…** in its menu opens that section.
 - **When a turn fails**, it ends in a card that says once, in plain words, what stopped it, such as "oMLX did not answer", with the program's own words under it to copy. In front is the step that helps: **Start oMLX**, **Unload Other Models…**, **Compact**, **Resume with Another Model…**, **Open in Terminal** to sign in, **Restart** or **Try Again**. A reply that hit the model's length limit has **Continue**, which asks the model to go on from where it stopped.
+
+#### A theme of your own
+
+**Settings › Appearance › Reading › Your Own** is four colours at first. **Edit as JSON…** there writes a file with everything that can be changed about the model's words and their page, letters, sizes, spacing, the width of the column and every colour, and opens it in your editor. Save it, and the preview and your open chats have it at once.
+
+The themes lie in `~/.config/shellstar/themes`, a file each. The menu **Theme** chooses between them, makes a **New Theme** as a copy of the one that shows, renames and deletes, and shows them in Finder. A deleted one goes to the Trash. To pass one on, pass on its file: **Import…**, or a file dropped on that part of the page, takes it in, under another number if you have one of that name. **Reset** makes the theme as Colour is, and keeps the file as it was in the folder **Before Reset**.
+
+Only what is otherwise than in the style named by `base` has to be in the file: `plain`, `colour`, `marker`, `ink` or `paper`. This is a whole theme:
+
+```json
+{
+  "version": 1,
+  "name": "Evening Paper",
+  "base": "paper",
+  "fonts": { "words": "serif", "code": "Menlo" },
+  "sizes": { "words": 1.1, "title": 1.7 },
+  "spacing": { "line": 25, "columnWidth": 780 },
+  "colours": {
+    "page": { "light": "#FBF3E2", "dark": "#1C2430" },
+    "title": { "light": "#5B2A0C", "dark": "#FFD9B0" },
+    "headings": { "light": "#8A3B12", "dark": "#F2B27A" }
+  }
+}
+```
+
+- **A colour** is written `"#6236C9"` for light and dark windows alike, or `{ "light": "#6236C9", "dark": "#B8A1FF" }`. `"auto"` is as if the name weren't there: a card goes with the page then, and the line under a link with the link.
+- **A title** is a heading of the first level. Without a word about it in the file it is as the other headings are.
+- **A font** is `system`, `serif`, `rounded` or `mono`, or the name of a family installed on your Mac.
+- **A weight** is `light`, `regular`, `medium`, `semibold`, `bold` or `heavy`.
+- **Spacing** is in points for text of 14 points and grows with it. **Settings › Appearance › Text Size**, ⌘+ and ⌘− go on working. The column's width is in points of the screen.
+- American spelling is taken too: `colors`, and `color` for `base`. Lines that begin with `//` are passed over.
+
+| In | Name | What it is | What it takes |
+|---|---|---|---|
+| `fonts` | `words` | The letters of the model's words | a font |
+| `fonts` | `title` | The letters of a title, which is a heading of the first level | a font |
+| `fonts` | `headings` | The letters of the other headings | a font |
+| `fonts` | `code` | The letters of code, in the words and in blocks | a font |
+| `sizes` | `words` | The model's words, so many times Text Size | 0.7 to 1.6 |
+| `sizes` | `title` | A title, so many times the words | 0.8 to 3 |
+| `sizes` | `headings` | The other headings, so many times the words: one number for each level from the second on, and the last for all after it | up to five numbers, 0.8 to 2.5 |
+| `sizes` | `code` | Code in the words, so many times the words around it | 0.7 to 1.2 |
+| `sizes` | `codeBlocks` | Blocks of code, diffs and output, so many times their usual size | 0.7 to 1.5 |
+| `weights` | `words` | How heavy the words are | a weight |
+| `weights` | `title` | How heavy a title is | a weight |
+| `weights` | `headings` | How heavy the other headings are | a weight |
+| `weights` | `bold` | How heavy bold words are | a weight |
+| `weights` | `code` | How heavy code in the words is | a weight |
+| `spacing` | `line` | From one line to the next, in points for text of 14 points, as all of these | 18 to 40 |
+| `spacing` | `paragraph` | Between two paragraphs | 0 to 60 |
+| `spacing` | `beforeHeading` | Over a heading | 0 to 80 |
+| `spacing` | `afterHeading` | Under a heading | 0 to 40 |
+| `spacing` | `listItem` | Between two items of a list | 0 to 40 |
+| `spacing` | `nestedItem` | Between two items of a list in another | 0 to 40 |
+| `spacing` | `listIndent` | How far the words of an item stand in | 12 to 60 |
+| `spacing` | `quoteIndent` | How far quoted words stand in | 8 to 60 |
+| `spacing` | `columnWidth` | How wide the chat's column is at most, in points of the screen | 480 to 1600 |
+|  | `headingSign` | What a heading has besides its letters: a bar at its left, or a rule under it | `none`, `bar` or `rule` |
+| `colours` | `page` | The page. Light for light windows and dark for dark ones | a colour |
+| `colours` | `card` | Cards on the page, and the field you write in | a colour |
+| `colours` | `bubble` | Behind your own messages | a colour |
+| `colours` | `output` | Behind blocks of code, diffs and output | a colour |
+| `colours` | `line` | Lines around cards and in tables | a colour |
+| `colours` | `words` | The model's words | a colour |
+| `colours` | `bold` | Bold words | a colour |
+| `colours` | `boldGround` | Behind bold words that begin a line | a colour, or `none` |
+| `colours` | `title` | A title | a colour |
+| `colours` | `headings` | The other headings | a colour |
+| `colours` | `headingSign` | That bar or rule | a colour |
+| `colours` | `marks` | The bullets, numbers and boxes of lists | a colour |
+| `colours` | `quote` | Words that stand back: quotes, thinking and the headers of tables | a colour |
+| `colours` | `code` | Code in the words | a colour |
+| `colours` | `codeGround` | Behind code in the words | a colour, or `none` |
+| `colours` | `codeFrame` | The line around code | a colour, or `none` |
+| `colours` | `link` | Links | a colour |
+| `colours` | `linkLine` | The line under a link | a colour, or `none` |
+| `syntax` | `plain` | Blocks of code: all that has no colour of its own | a colour |
+| `syntax` | `keyword` | Keywords | a colour |
+| `syntax` | `type` | Types | a colour |
+| `syntax` | `call` | Calls | a colour |
+| `syntax` | `string` | Strings | a colour |
+| `syntax` | `number` | Numbers | a colour |
+| `syntax` | `comment` | Comments | a colour |
+| `syntax` | `attribute` | Attributes | a colour |
+| `syntax` | `tag` | Tags of HTML | a colour |
+| `syntax` | `key` | Keys of JSON and the like | a colour |
+| `syntax` | `added` | Added lines of a block that shows a diff | a colour |
+| `syntax` | `removed` | Removed lines there | a colour |
+| `syntax` | `hunk` | The line there that says which lines follow | a colour |
+
+`version` is 1, and `name` is what the menu calls the theme. `$schema` is for editors, which then complete the names and say what each is; Shellstar doesn't open it.
+
+**If something isn't right** Settings says it under the colours, with its line. What makes the file unreadable, such as "Line 14: a comma is missing.", leaves the look as it was until it is mended. An unknown name, a number out of its limits or a font that isn't installed is said, and the rest of the file counts. So is a colour that is hard to read.
+
+**What a theme can't change.** The sidebar, the bars, the buttons, hints, warnings and errors stay the app's, and so does what is written in a card that asks you something: a theme may be somebody else's, and what an agent wants to do has to be readable in any of them. For the same reason a page for light windows has to be light and one for dark windows dark; where it isn't, the nearest one that is stands in. A theme holds colours, numbers and names of fonts. Nothing in it is run, opened or fetched.
 
 #### Writing a message
 

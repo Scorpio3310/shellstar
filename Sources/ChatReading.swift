@@ -3,7 +3,7 @@ import AppKit
 import Synchronization
 
 // The styles of the model's words, chosen in Settings › Appearance › Reading, and all that they are made of: the room and the
-// indents, which are the same in all, and the inks and letters, which are not. ChatProse.swift sets the words by them.
+// indents, which are the same in all, and the inks and letters, which are not. ChatProse.swift sets the words by them, and ChatTheme.swift makes one's own of them.
 
 /// How the model's words are set in the Chat view.
 enum ChatReading: String, CaseIterable, Sendable {
@@ -17,25 +17,16 @@ enum ChatReading: String, CaseIterable, Sendable {
     case ink
     /// A warm page with brown inks, and headings with serifs. The page is `ChatPaper`'s.
     case paper
-    /// As Colour, in the person's own colours.
+    /// The person's own: as Colour with other colours, or what a file says (`ChatTheme`).
     case own
 
     /// Its letters and inks, with these for Your Own.
-    func look(_ own: ChatInks) -> ChatLook { self == .own ? .own(own) : look }
-    var look: ChatLook {
-        switch self {
-        case .plain: .plain
-        case .colour: .colour
-        case .marker: .marker
-        case .ink: .ink
-        case .paper: .paper
-        case .own: .own(.standard)
-        }
-    }
+    func look(_ own: ChatInks) -> ChatLook { ChatTheme.of(self, own: .own(own)).look }
+    var look: ChatLook { ChatTheme.ready(self).look }
 }
 
 /// The room between the words and the indents of lists, for text of 14 points: all of it goes with the text's size (`at`).
-/// All styles stand on these, so that nothing moves as one is chosen for another.
+/// All ready styles stand on these, so that nothing moves as one is chosen for another. A theme of one's own may have others.
 struct ChatMeasure: Equatable, Sendable {
     /// From one line to the next, in a paragraph and in a heading.
     var line: CGFloat = 22, headline: CGFloat = 24
@@ -84,8 +75,12 @@ struct ChatLook: Sendable {
     var headed: NSFont.Weight
     /// They are as wide as Plain's, whose letters they aren't, so that a long one breaks in both at the same word.
     var fitted = false
-    /// In the Mac's own letters with serifs.
-    var serif = false
+    /// The letters of headings.
+    var face = ChatFace.system
+    /// What a title, a heading of the first level, has otherwise than the others. The ready styles have nothing.
+    var title = Title()
+    /// The words or the headings have letters that may be taller than the ready styles', and their lines the room for them.
+    var grown = false
     /// What is said, a heading, and the marks of lists.
     var words: NSColor, heading: NSColor, mark: NSColor
     var line: Line
@@ -97,12 +92,17 @@ struct ChatLook: Sendable {
     /// Words that stand back, as in a quote.
     var back = ChatInk.secondaryColor
 
-    /// The letters of a heading of this size.
-    func letters(_ size: CGFloat) -> NSFont {
-        let font = NSFont.systemFont(ofSize: size, weight: headed)
-        return serif ? font.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? font : font
-    }
+    struct Title: Sendable { var face: ChatFace?, weight: NSFont.Weight?, ink: NSColor? }
 
+    /// The letters of a heading of this size, or of a title.
+    func letters(_ size: CGFloat, title: Bool = false) -> NSFont { title ? (self.title.face ?? face).font(size, self.title.weight ?? headed) : face.font(size, headed) }
+    /// How large a heading of this level is in text of this size.
+    func heading(_ level: Int, _ size: CGFloat) -> CGFloat { headings[min(level, headings.count) - 1] * size / ChatMeasure.size }
+
+    /// A title is otherwise than the heading under it.
+    var titled: Bool { title.face != nil || title.weight != nil || title.ink != nil || headings.count > 1 && headings[0] != headings[1] }
+    /// Its headings have serifs.
+    var serif: Bool { face == .serif }
     /// Its headings have a bar.
     var barred: Bool { if case .bar = sign { true } else { false } }
     enum Sign: Sendable {
@@ -123,6 +123,8 @@ struct ChatLook: Sendable {
 
     /// What is set apart within a line.
     struct Line: Sendable {
+        /// The letters of the words, and how heavy they are.
+        var face = ChatFace.system, weight = NSFont.Weight.regular
         /// Bold words: their weight, or the font's own bold, their ink, or that of the words around them, and what they stand on.
         var strong: NSFont.Weight?
         /// The weight whose width they keep, where another style has one: so a line breaks in both at the same word.
@@ -157,6 +159,7 @@ struct ChatLook: Sendable {
         /// Its ink, or that of the words around it.
         var ink: NSColor?
         var ground: Ground?
+        var face = ChatFace.mono
     }
     /// A link: its ink, and the line under it. By its colour alone a link stands off the words by 2.2:1 in dark and 2.8:1 in light, where 3:1
     /// is asked of one that has nothing else.
@@ -207,22 +210,6 @@ struct ChatLook: Sendable {
                                  // Code in a cell is as in the text around the table.
                                  cells: Cells(line: Line(code: Code(size: 0.92, weight: .medium, ink: green))))
 
-    /// Colour in the person's own colours. Always the same for the same ones: text that has them stays as it is laid out.
-    static func own(_ inks: ChatInks) -> ChatLook {
-        made.withLock { made in
-            if let known = made[inks] { return known }
-            // The picker goes through many.
-            if made.count >= 16 { made = [:] }
-            let ink = inks.shade(.link), link = Link(ink: ink, line: soft(ink)), code = inks.shade(.code)
-            var look = colour
-            (look.heading, look.mark, look.line.code.ink, look.line.link) = (inks.shade(.heading), inks.shade(.mark), code, link)
-            (look.cells.line.code.ink, look.cells.line.link) = (code, link)
-            made[inks] = look
-            return look
-        }
-    }
-    private static let made = Mutex<[ChatInks: ChatLook]>([:])
-
     /// The ground behind bold words, on which they have 11:1 in dark and 15:1 in light, and the violet of the bar and of a link's line.
     private static let lilac = ChatColumn.shade(NSColor(srgbRed: 0xEA / 255, green: 0xE3 / 255, blue: 0xFC / 255, alpha: 1), NSColor(srgbRed: 0x3D / 255, green: 0x34 / 255, blue: 0x5C / 255, alpha: 1))
     private static let accent = ChatColumn.shade(NSColor(srgbRed: 0x7A / 255, green: 0x4F / 255, blue: 0xE0 / 255, alpha: 1), NSColor(srgbRed: 0xA7 / 255, green: 0x8B / 255, blue: 0xFA / 255, alpha: 1),
@@ -254,7 +241,7 @@ struct ChatLook: Sendable {
     static let paper = {
         let words = brown(0x3B3128, 0xDCD1BF, (0x000000, 0xFFFFFF)), full = brown(0x1F1812, 0xF7ECDA, (0x000000, 0xFFFFFF)), quiet = brown(0x6A5C4B, 0xAA9D8A, (0x40372C, 0xD6CAB8))
         let code = brown(0x7D3C14, 0xF0B585, (0x59280A, 0xFFD7B5)), blue = brown(0x1D5C8F, 0x8DBDE8, (0x0E3E66, 0xBADBF7)), link = Link(ink: blue, line: soft(blue))
-        return ChatLook(headings: plain.headings, headed: .semibold, fitted: true, serif: true, words: words, heading: full, mark: brown(0x8A5A2B, 0xD0A070, (0x593613, 0xEBCDAA)),
+        return ChatLook(headings: plain.headings, headed: .semibold, fitted: true, face: .serif, words: words, heading: full, mark: brown(0x8A5A2B, 0xD0A070, (0x593613, 0xEBCDAA)),
                         line: Line(strong: .semibold, title: full, code: Code(size: 0.9, weight: .regular, ink: code, ground: Ground(edge: 4, over: 2, radius: 5, colour: ChatPaper.code)), page: ChatPaper.page, link: link),
                         cells: Cells(words: words, head: quiet, line: Line(title: full, code: Code(size: 0.92, weight: .regular, ink: code, ground: Ground(edge: 3, over: 0.5, radius: 4, colour: ChatPaper.code)), page: ChatPaper.page, link: link), back: quiet),
                         back: quiet)

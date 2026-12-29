@@ -5,7 +5,7 @@ import AppKit
 /// names (or, without one, by what the code looks like), and a diff's lines by the file's extension. One pass over the
 /// code's bytes, with no grammar: its keywords, types, calls, strings, comments and numbers, which is what a reader
 /// looks for. Of a long block the first `most` bytes are coloured and the rest shows plain. The colours are Xcode's, for
-/// a light and a dark window, and stronger with Increase Contrast.
+/// a light and a dark window, and stronger with Increase Contrast; Paper and a theme of one's own have a `Table` of theirs.
 enum ChatSyntax {
     /// The most of a block that is coloured.
     static let most = 120_000
@@ -20,20 +20,52 @@ enum ChatSyntax {
 
     // MARK: Colour
 
+    /// The colours and the letters of blocks of code: the usual ones, Paper's, or a theme's.
+    struct Table: Equatable, Sendable {
+        /// What tells it from others, for what is kept by a key.
+        let key: String
+        let inks: [Kind: NSColor], colors: [Kind: Color]
+        /// All that has no colour of its own.
+        let plain: NSColor
+        let face: ChatFace
+
+        static func == (one: Table, other: Table) -> Bool { one.key == other.key }
+        private init(key: String, inks: [Kind: NSColor], plain: NSColor = .labelColor, face: ChatFace = .mono) {
+            (self.key, self.inks, colors, self.plain, self.face) = (key, inks, inks.mapValues { Color(nsColor: $0) }, plain, face)
+        }
+
+        /// Xcode's.
+        static let usual = Table(key: "", inks: Dictionary(uniqueKeysWithValues: Kind.allCases.map { ($0, ink(xcode($0))) }))
+        /// The same on Paper's warm grounds, where some would be a little faint: each as much darker or lighter as it needs, also on the red and the
+        /// green of a diff.
+        static let paper = Table(key: "paper", inks: Dictionary(uniqueKeysWithValues: Kind.allCases.map { kind in
+            let page = ChatTheme.flat(ChatPaper.page, over: ChatInks.page), inset = ChatTheme.flat(ChatPaper.inset, over: page)
+            let grounds = [inset, ChatTheme.flat(ChatColumn.addedGroundColor, over: inset), ChatTheme.flat(ChatColumn.removedGroundColor, over: inset)]
+            func read(_ hex: UInt32, _ dark: Bool) -> UInt32 { grounds.reduce(hex) { ChatInks.mended($0, dark: dark, on: $1) } }
+            return (kind, ink(ChatInks.Pair(light: read(xcode(kind).light, false), dark: read(xcode(kind).dark, true))))
+        }))
+        /// Another one with these for some kinds.
+        init(_ base: Table, _ own: [Kind: ChatInks.Pair], plain: ChatInks.Pair?, face: ChatFace) {
+            let changed = Kind.allCases.compactMap { kind in own[kind].map { "\(kind) \($0.light) \($0.dark)" } }
+            self.init(key: ([base.key, face.name] + changed + (plain.map { ["plain \($0.light) \($0.dark)"] } ?? [])).joined(separator: "\u{2}"),
+                      inks: base.inks.merging(own.mapValues(ink)) { $1 }, plain: plain.map(ink) ?? base.plain, face: face)
+        }
+    }
+
     /// A block's code in colour for a text view, read on from where it was as more of the block comes: a line that is
     /// over, and every comment and string begun before its end, keeps its colours whatever comes after it.
     struct Ink {
-        private var code = "", language: String?, size: CGFloat = 0
+        private var code = "", language: String?, size: CGFloat = 0, table = Table.usual
         /// Where the first line begins whose colours may still change, in bytes and as a text view counts.
         private var bytes = 0, units = 0
 
         /// The block's end in colour, and where in the block it goes. What is before it is as it was.
-        /// At another `size` all of it is made again.
-        @MainActor mutating func take(_ new: String, language: String?, size: CGFloat = ChatType.standard.code) -> (place: Int, text: NSMutableAttributedString) {
-            if language != self.language || size != self.size || !Self.goesOn(code, new) { (bytes, units) = (0, 0) }
-            (code, self.language, self.size) = (new, language, size)
+        /// At another `size`, or in other colours, all of it is made again.
+        @MainActor mutating func take(_ new: String, language: String?, size: CGFloat = ChatType.standard.code, table: Table = .usual) -> (place: Int, text: NSMutableAttributedString) {
+            if language != self.language || size != self.size || table != self.table || !Self.goesOn(code, new) { (bytes, units) = (0, 0) }
+            (code, self.language, self.size, self.table) = (new, language, size, table)
             let place = units, end = String(new[new.utf8.index(new.startIndex, offsetBy: bytes)...])
-            let text = NSMutableAttributedString(string: end, attributes: ChatSyntax.plain(size))
+            let text = NSMutableAttributedString(string: end, attributes: ChatSyntax.plain(size, table))
             let read = Array(end.utf8.prefix(max(0, ChatSyntax.most - bytes)))
             var settled = 0, at = 0, unit = 0
             // A text view counts in UTF-16.
@@ -50,7 +82,7 @@ enum ChatSyntax {
                 for token in tokens {
                     if over == nil, token.start >= settled { over = count(to: settled) }
                     let start = count(to: token.start), end = min(count(to: token.end), text.length)
-                    if end > start, let colour = ChatSyntax.inks[token.kind] {
+                    if end > start, let colour = table.inks[token.kind] {
                         text.addAttribute(.foregroundColor, value: colour, range: NSRange(location: start, length: end - start))
                     }
                 }
@@ -70,8 +102,8 @@ enum ChatSyntax {
     }
 
     /// Code without a colour of its own. Its lines are left to right, whatever a comment is written in.
-    @MainActor private static func plain(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
-        [.font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: lines]
+    @MainActor private static func plain(_ size: CGFloat, _ table: Table) -> [NSAttributedString.Key: Any] {
+        [.font: table.face.font(size), .foregroundColor: table.plain, .paragraphStyle: lines]
     }
     /// One for all: a paragraph with a style of its own would be another one at every word (see `ChatShownText`).
     @MainActor private static let lines: NSParagraphStyle = {
@@ -83,12 +115,12 @@ enum ChatSyntax {
     }()
 
     /// A line of a diff of the file at `path`.
-    @MainActor static func line(_ line: String, path: String) -> AttributedString {
-        highlighted(line, language: language(path: path))
+    @MainActor static func line(_ line: String, path: String, _ table: Table = .usual) -> AttributedString {
+        highlighted(line, language: language(path: path), table)
     }
 
     /// The same line in a text for a text view, which begins with it.
-    @MainActor static func ink(_ text: NSMutableAttributedString, _ line: String, language: String?) {
+    @MainActor static func ink(_ text: NSMutableAttributedString, _ line: String, language: String?, _ table: Table = .usual) {
         guard !line.isEmpty, let language, let rules = Rules.named(language) else { return }
         let bytes = Array(line.utf8.prefix(most))
         var settled = 0, at = 0, unit = 0
@@ -102,16 +134,17 @@ enum ChatSyntax {
         }
         for token in tokens(bytes, rules, settled: &settled) {
             let start = count(to: token.start), end = min(count(to: token.end), text.length)
-            if end > start, let colour = inks[token.kind] { text.addAttribute(.foregroundColor, value: colour, range: NSRange(location: start, length: end - start)) }
+            if end > start, let colour = table.inks[token.kind] { text.addAttribute(.foregroundColor, value: colour, range: NSRange(location: start, length: end - start)) }
         }
     }
 
     /// The code in colour, by the rules of `language`, a fence's word or a file's extension. Plain for one with no rules.
-    @MainActor static func highlighted(_ code: String, language: String?) -> AttributedString {
-        guard let language, let rules = Rules.named(language) else { return AttributedString(code) }
-        let key = "\(rules.name)\u{1}\(code)" as NSString
-        if let kept = cache.object(forKey: key) { return kept.text }
+    @MainActor static func highlighted(_ code: String, language: String?, _ table: Table = .usual) -> AttributedString {
         var text = AttributedString(code)
+        if table.plain != .labelColor { text.foregroundColor = Color(nsColor: table.plain) }
+        guard let language, let rules = Rules.named(language) else { return text }
+        let key = "\(rules.name)\u{1}\(table.key)\u{1}\(code)" as NSString
+        if let kept = cache.object(forKey: key) { return kept.text }
         let bytes = Array(code.utf8.prefix(most))
         var at = text.utf8.startIndex, offset = 0
         var settled = 0
@@ -119,7 +152,7 @@ enum ChatSyntax {
             // The tokens come in order, so each index is a step on from the last.
             let start = text.utf8.index(at, offsetBy: token.start - offset)
             let end = text.utf8.index(start, offsetBy: token.end - token.start)
-            text[start ..< end].foregroundColor = colors[token.kind]
+            text[start ..< end].foregroundColor = table.colors[token.kind]
             at = end
             offset = token.end
         }
@@ -138,12 +171,12 @@ enum ChatSyntax {
         return cache
     }()
 
-    @MainActor static let inks: [Kind: NSColor] = Dictionary(uniqueKeysWithValues: Kind.allCases.map { ($0, ink($0)) })
-    @MainActor static let colors: [Kind: Color] = inks.mapValues { Color(nsColor: $0) }
+    static var inks: [Kind: NSColor] { Table.usual.inks }
+    static var colors: [Kind: Color] { Table.usual.colors }
 
-    /// Xcode's colours for the kind, in a light and a dark window, and darker or lighter still with Increase Contrast.
-    private static func ink(_ kind: Kind) -> NSColor {
-        let (light, dark): (Int, Int) = switch kind {
+    /// Xcode's colours for the kind, in a light and a dark window.
+    private static func xcode(_ kind: Kind) -> ChatInks.Pair {
+        let (light, dark): (UInt32, UInt32) = switch kind {
         case .keyword: (0x9B2393, 0xFF7AB2)
         case .type: (0x3900A0, 0xDABAFF)
         case .call: (0x326D74, 0x78C2B3)
@@ -157,10 +190,11 @@ enum ChatSyntax {
         case .removed: (0xB51C21, 0xFC746D)
         case .hunk: (0x0F68A0, 0x6BDFFF)
         }
-        func rgb(_ hex: Int) -> NSColor {
-            NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
-        }
-        let (paper, night) = (rgb(light), rgb(dark))
+        return ChatInks.Pair(light: light, dark: dark)
+    }
+    /// The colour of a pair, darker or lighter still with Increase Contrast.
+    private static func ink(_ pair: ChatInks.Pair) -> NSColor {
+        let (paper, night) = (ChatInks.shade(pair.light), ChatInks.shade(pair.dark))
         return NSColor(name: nil) { appearance in
             switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
             case .darkAqua: night

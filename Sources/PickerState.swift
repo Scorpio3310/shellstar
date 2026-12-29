@@ -729,7 +729,7 @@ final class PickerState {
     private var surveying = false
     private var surveyAgain = false
     /// A harness that was asked for and is not installed. The window says how it is installed.
-    private(set) var installRequest: Harness? { didSet { if installRequest != nil { installAsker = .now } } }
+    private(set) var installRequest: Harness? { didSet { if installRequest != nil { installAsker = asker } } }
     /// The window it was asked for in, which says it.
     private(set) var installAsker = Asker.main
     /// The engine's own program is not where it is looked for, so the engine is most likely not installed.
@@ -1494,14 +1494,14 @@ final class PickerState {
     /// Shows one of Claude Code's settings files in the Finder, from a warning about it.
     func revealClaudeSettings(_ item: ClaudeOverride) {
         let url = URL(fileURLWithPath: item.file)
-        guard fm.fileExists(atPath: url.path) else { notice = "That settings file is not there any more."; readClaudeSettings(); return }
+        guard fm.fileExists(atPath: url.path) else { say("That settings file is not there any more."); readClaudeSettings(); return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
     /// Opens one of Claude Code's settings files in the app that opens JSON files, for the person to change.
     func openClaudeSettings(_ item: ClaudeOverride) {
         let url = URL(fileURLWithPath: item.file)
-        guard fm.fileExists(atPath: url.path) else { notice = "That settings file is not there any more."; readClaudeSettings(); return }
-        if !NSWorkspace.shared.open(url) { notice = "Could not open \(shortened(item.file))." }
+        guard fm.fileExists(atPath: url.path) else { say("That settings file is not there any more."); readClaudeSettings(); return }
+        if !NSWorkspace.shared.open(url) { say("Could not open \(shortened(item.file)).") }
     }
     /// The bar over a chat that warned about Claude Code's settings is put away. It does not come back for that chat.
     func dismissStartWarning(_ id: OpenChat.ID) { startWarnings[id] = nil }
@@ -2349,10 +2349,10 @@ final class PickerState {
         let choice = place.harness(id)
         guard choice.unavailable.isEmpty else { say(choice.unavailable); return }
         guard choice.installed else { installRequest = choice; return }
+        if place.asker == .steps { firstSteps.chose.harness = id }
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, harness: id) }
-                choseBeside(place, harness: id)
                 uses[target] = id
                 if place.asker == .steps { say("") }
                 guard path == target else { return readStepsSettings() }
@@ -2400,12 +2400,12 @@ final class PickerState {
                 yesAwaited = false
                 readEngines()
                 adoptEngine()
-                if firstSteps.open { askAboutEndpoint(of: steps.engine) }
+                if firstSteps.open { steps.asks { askAboutEndpoint(of: steps.engine) } }
             }
             return
         }
         guard outsideRequest == nil, endpointQuestion == nil, outsideAsked.insert(endpoint.origin).inserted else { return }
-        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host)
+        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host, asker: asker)
     }
     /// The endpoint in the settings is outside this Mac, and the person hasn't agreed to it: nothing is sent there.
     var endpointUnsaid: Bool { endpoint.map { $0.address != nil && !$0.allowed } ?? false }
@@ -2417,7 +2417,7 @@ final class PickerState {
     /// Allow…: asks, also after a no.
     func askEndpoint(settings: Bool = false) {
         guard endpointUnsaid, let endpoint, outsideRequest == nil else { return }
-        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host, asker: settings ? .settings : .now)
+        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host, asker: settings ? .settings : asker)
     }
     /// The question is on screen.
     var asksOutside: Bool { outsideRequest.map { $0.asker != .main || screen == .projects } ?? false }
@@ -2530,10 +2530,10 @@ final class PickerState {
     func pickEngine(_ kind: EngineKind, for place: ChoicePlace) {
         let target = place.folder
         guard kind != place.kind || engineChoices[target] == nil else { return }
+        if place.asker == .steps { firstSteps.chose.engine = kind }
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, engine: kind) }
-                choseBeside(place, engine: kind)
                 engineChoices[target] = kind
                 guard path == target else { return }
                 say("")
@@ -2547,6 +2547,7 @@ final class PickerState {
     func take(_ kind: EngineKind, model id: String?, for place: ChoicePlace) {
         // Before there is a project the choice is that of new projects too.
         if place.starts { setDefaultEngine(kind) }
+        if place.asker == .steps { firstSteps.chose.engine = kind }
         let target = place.folder
         enqueue { [self] in
             do {
@@ -2554,7 +2555,6 @@ final class PickerState {
                     if let id { try $0.assign(target, model: id, engine: kind) }
                     try $0.assign(target, engine: kind)
                 }
-                choseBeside(place, engine: kind)
                 engineChoices[target] = kind
                 if place.asker == .steps, let id { firstSteps.saved[kind] = id }
                 guard path == target else { return }
@@ -4731,7 +4731,11 @@ final class PickerState {
     /// Takes down what a window asked, as it goes.
     func dropQuestions(of asker: Asker) {
         if unloadRequest?.asker == asker { cancelUnload() }
-        if outsideRequest?.asker == asker { outsideRequest = nil }
+        if let request = outsideRequest, request.asker == asker {
+            // Nobody has answered it: the main window asks once it is on that endpoint.
+            if case .endpoint(let settings) = request.what { outsideAsked.remove(settings.origin) }
+            outsideRequest = nil
+        }
         if installAsker == asker { installRequest = nil }
         if firstModels.asker == asker { firstModels.asked = nil }
     }

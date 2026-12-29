@@ -114,9 +114,9 @@ extension Store {
     @ObservationIgnored var leads: () -> Void = {}
     /// The person asked for them again: they show what is set, change nothing by themselves, and leave no card behind.
     var again = false
-    /// What was set then. Only what differs from it later was chosen here.
-    @ObservationIgnored var basis: Basis?
-    struct Basis: Equatable { var engine: EngineKind, harness: String }
+    /// The harness and the engine that were chosen here since they were last kept for new projects. What is chosen meanwhile in Settings, or
+    /// on the page of the chats without a project, isn't theirs to keep.
+    @ObservationIgnored var chose: (harness: String?, engine: EngineKind?)
     /// The last step is being taken: the folder that is opened now is its answer.
     @ObservationIgnored var ending = false
 
@@ -165,8 +165,8 @@ extension Store {
 
     /// What a repeat, or a new beginning, starts with.
     func clear() {
-        (basis, topHarness, topModel, order, gone, awaited, begins, acts, ending) = (nil, nil, [:], [:], nil, nil, .chat, .hello, false)
-        (awaitsServer, notice) = (false, "")
+        (topHarness, topModel, order, gone, awaited, begins, acts, ending) = (nil, [:], [:], nil, nil, .chat, .hello, false)
+        (chose, awaitsServer, notice) = ((nil, nil), false, "")
     }
 }
 

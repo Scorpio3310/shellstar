@@ -142,9 +142,12 @@ extension PickerState {
     /// What the First Steps choose for, whatever the main window shows: the chats without a project.
     var steps: ChoicePlace { ChoicePlace(self, LooseChats.folder, .steps) }
 
+    /// The window that work was begun for, or the main one once the First Steps have closed: what comes of it then is said and asked there.
+    var asker: Asker { heard(.now) }
+    private func heard(_ asker: Asker) -> Asker { asker == .steps && !firstSteps.open ? .main : asker }
     /// A word to the person, in the window that it is for.
     func say(_ words: String, to asker: Asker = .now) {
-        if asker == .steps { if firstSteps.notice != words { firstSteps.notice = words } } else { notice = words }
+        if heard(asker) == .steps { if firstSteps.notice != words { firstSteps.notice = words } } else { notice = words }
     }
     /// Keeps a model for the steps' folder. No launch waits for it, as for one chosen in the main window (`assign`), and no sheet there
     /// closes with it.

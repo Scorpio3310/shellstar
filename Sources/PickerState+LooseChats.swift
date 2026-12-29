@@ -174,19 +174,19 @@ extension PickerState {
     }
 
     /// Whether the page of these chats waits for its first harness or model, and the engine has said what there is. While the First Steps
-    /// are open the person chooses there.
+    /// are open for somebody new they choose.
     var looseUnsettled: Bool {
-        LooseChats.is(path) && terminals.shownID == nil && !firstSteps.open && catalog.state == .ready && listed != nil
+        LooseChats.is(path) && terminals.shownID == nil && !firstStepsChoose && catalog.state == .ready && listed != nil
             && (uses[path] == nil || saved[path] == nil && chosen?.blocked != false)
     }
     /// Chooses them on the page, where it came before the engine's answer.
     func settleLoose() async {
         let folder = path
-        guard LooseChats.is(folder), !loose.settling, !firstSteps.open else { return }
+        guard LooseChats.is(folder), !loose.settling, !firstStepsChoose else { return }
         loose.settling = true
         defer { loose.settling = false }
         // The First Steps may have been opened meanwhile: there the person chooses.
-        if await known(folder, patience: loose.patience), catalog.state == .ready, !firstSteps.open { await settle(folder) }
+        if await known(folder, patience: loose.patience), catalog.state == .ready, !firstStepsChoose { await settle(folder) }
     }
 
     /// Return came before the folder's first harness and model were chosen: they are now, and the chat begins with them.

@@ -27,6 +27,19 @@ import SwiftUI
         window.setFrame(frame, display: false)
         return window
     }
+
+    /// Closes it from without, as the main window goes or New Chat is chosen in the menu bar. A sheet that hangs on it then, and a question
+    /// over that sheet, end first, the last one before the others: a window that closes under its sheet leaves the sheet behind.
+    static func close(_ window: NSWindow) {
+        endSheets(of: window)
+        window.close()
+    }
+    private static func endSheets(of window: NSWindow) {
+        guard let sheet = window.attachedSheet else { return }
+        endSheets(of: sheet)
+        window.endSheet(sheet)
+        sheet.orderOut(nil)
+    }
 }
 
 /// Closing the window is Later, however it is closed. A delegate of its own: the main window's ends the app.

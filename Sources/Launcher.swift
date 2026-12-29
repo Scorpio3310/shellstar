@@ -586,7 +586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             // The agent's keys that come back from a page are nobody's here: `SyntheticInput` stops them.
             if SyntheticInput.made(event) { return event }
-            if let self, self.state.cancelsOutside(event) { return nil }
+            if let self, self.asksHere(event.window), self.state.cancelsOutside(event) { return nil }
             guard let self, let main = self.window, let source = event.window else { return event }
             let steps = self.steps, over = steps?.attachedSheet
             // What is typed right after a click on a line in Review is for the field that comes there.
@@ -734,7 +734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func closeSteps() {
         guard let steps else { return }
         self.steps = nil
-        steps.close()
+        FirstStepsWindow.close(steps)
     }
     /// The Software Update window, made the first time there is something to show. `quietly` puts it up without
     /// bringing the app forward, for a daily check that found a new version.
@@ -908,12 +908,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let key, let settings else { return false }
         return key === settings && key.attachedSheet == nil
     }
-    /// A sheet or a question over the First Steps has the keyboard. It is answered first: nothing acts in the main window behind it.
-    private var stepsAsk: Bool { steps.map { steps in keyWindow()?.sheetParent === steps } ?? false }
+    /// The windows from the one with the keyboard down to the First Steps, on which it hangs: a panel of theirs, their list of all models, or
+    /// a question, also one over that list. Empty while the keyboard is in their own window or in another.
+    private var overSteps: [NSWindow] { downToSteps(from: keyWindow()).dropLast() }
+    private func downToSteps(from window: NSWindow?) -> [NSWindow] {
+        guard let steps, let window else { return [] }
+        let down = Array(sequence(first: window) { $0 === steps ? nil : $0.sheetParent ?? $0.parent })
+        return down.last === steps ? down : []
+    }
+    /// Whether Escape in a window is for the question about another computer: over the First Steps it is theirs alone, and over the main
+    /// window not theirs.
+    func asksHere(_ window: NSWindow?) -> Bool {
+        guard let asker = state.outsideRequest?.asker, asker != .settings else { return true }
+        return (asker == .steps) != downToSteps(from: window).isEmpty
+    }
+    /// A sheet or a question among them is answered first: nothing acts in the main window behind it.
+    private var stepsAsk: Bool { overSteps.contains { $0.sheetParent != nil } }
     /// The window with the keyboard. The checks name one, because their windows are never on screen.
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     @objc func run(_ sender: NSMenuItem) {
         guard let command = Command(rawValue: sender.tag), !stepsAsk else { return }
+        // ⌘W in a panel of the First Steps closes the panel, as Escape does.
+        if command == .close, !overSteps.isEmpty { state.firstSteps.panels.open = nil; return }
         if command == .close, let other = Self.aside(key: keyWindow(), main: window) { other.performClose(nil); return }
         // ⌘F in Settings goes to its own search field, not to the projects behind it.
         if command == .find, Self.findsSettings(key: keyWindow(), settings: settings) {
@@ -929,7 +945,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if item.action == #selector(showFirstSteps(_:)) { return state.firstStep != nil || state.opensFirstSteps }
         guard item.action == #selector(run(_:)), let command = Command(rawValue: item.tag) else { return true }
         if stepsAsk { return false }
-        if command == .close && Self.aside(key: keyWindow(), main: window) != nil
+        if command == .close && (!overSteps.isEmpty || Self.aside(key: keyWindow(), main: window) != nil)
             || command == .find && Self.findsSettings(key: keyWindow(), settings: settings) {
             item.title = command.title
             return true

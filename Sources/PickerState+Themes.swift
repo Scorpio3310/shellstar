@@ -140,7 +140,7 @@ extension PickerState {
             let shown = ThemeFile.clean(url.lastPathComponent, most: 40), scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             var text: String
-            do { text = try ThemeFolder.text(url) } catch {
+            do throws(ThemeFolder.Unread) { text = try ThemeFolder.text(url) } catch {
                 let why = switch error {
                 case .large: "it is larger than a theme can be"
                 case .notText: "it isn’t text"
@@ -149,7 +149,7 @@ extension PickerState {
                 throw ThemeRefusal(words: "“\(shown)” wasn’t imported: \(why).")
             }
             let read: ThemeFile
-            do { read = try ThemeFile(text) } catch { throw ThemeRefusal(words: "“\(shown)” wasn’t imported. \(ThemeFile.Note(line: error.line, words: error.words).text).") }
+            do throws(ThemeJSON.Mistake) { read = try ThemeFile(text) } catch { throw ThemeRefusal(words: "“\(shown)” wasn’t imported. \(ThemeFile.Note(line: error.line, words: error.words).text).") }
             guard read.known else { throw ThemeRefusal(words: "“\(shown)” wasn’t imported: nothing in it is a theme’s.") }
             let name = ThemeFolder.free(read.name ?? ThemeFile.clean(url.deletingPathExtension().lastPathComponent), among: taken), file = ThemeFolder.file(name)
             if name != read.name { text = try ThemeFile.naming(name, in: text) }

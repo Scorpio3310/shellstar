@@ -23,7 +23,7 @@ extension Tests {
     }
 
     private static func mistake(_ text: String) -> String? {
-        do { _ = try ThemeFile(text); return nil } catch { return ThemeFile.Note(line: error.line, words: error.words).text }
+        do throws(ThemeJSON.Mistake) { _ = try ThemeFile(text); return nil } catch { return ThemeFile.Note(line: error.line, words: error.words).text }
     }
     private static func read(_ text: String) -> ThemeFile? { try? ThemeFile(text) }
 

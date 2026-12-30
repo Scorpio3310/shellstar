@@ -61,14 +61,14 @@ extension ChatSessionController {
                       fresh: fresh, failed: failed, caveat: fresh && !recorded && AcpHarness.harnesses.contains(harness) ? AcpHarness.caveat(harness) : nil)
     }
     /// The message as a turn of its own at the column's end, with what is said under it.
-    var standing: ChatTurn? {
+    var ownTurn: ChatTurn? {
         guard let way else { return nil }
         let note = way.failed == nil ? way.caveat.map { [ChatItem(id: way.caveatRow, content: .notice(ChatNote(level: .info, text: $0)))] } : nil
         return ChatTurn(id: way.row, items: [ChatItem(id: way.row, content: .user(underway ?? way.message))] + (note ?? []))
     }
     /// A note that the engine gives as the program starts, before there is a turn: it would push the message down that stands there already.
     /// It waits until the message is in its turn, and goes under it.
-    func holds(_ event: ChatEvent) -> Bool {
+    func comesEarly(_ event: ChatEvent) -> Bool {
         guard case .notice = event, onItsWay, way?.fresh == true, transcript.turns.isEmpty else { return false }
         early.append(event)
         return true
@@ -79,7 +79,7 @@ extension ChatSessionController {
         early = []
         for event in notes {
             guard case .notice(let id, let note) = event else { continue }
-            transcript.apply(event)
+            put(note: event)
             if message, note.text == way?.caveat, let way, let item = id ?? transcript.turns.last?.items.last?.id { rows.follow(way.caveatRow, as: item) }
         }
     }

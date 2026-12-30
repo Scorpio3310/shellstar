@@ -823,7 +823,7 @@ extension Tests {
         func bubble(_ chat: ChatSessionController) -> (row: String, words: String, around: String)? {
             let all = ChatBlock.placed(chat.said)
             guard let place = all.lastIndex(where: { if case .user = $0.block { true } else { false } }), case .user(let item, let message) = all[place].block else { return nil }
-            let notes = all[(place + 1)...].filter { if case .notice = $0.block { true } else { false } }.map { chat.rows.row(of: $0.id) }
+            let notes = all[(place + 1)...].compactMap { entry in if case .notice(_, let note) = entry.block { chat.rows.row(of: entry.id) + " " + note.text.prefix(60) } else { nil } }
             return (chat.rows.row(of: item.id), ChatUndo.parted(message.text).text, "\(place) before, under it \(notes)")
         }
         func line(_ chat: ChatSessionController, at now: Date) -> String {
@@ -870,7 +870,7 @@ extension Tests {
             "\(found.times) | rows \(found.rows.sorted()) lost \(found.lost) idle \(found.idle) over \(found.over) | \(found.lines.joined(separator: " > ")) | \(chat.turns.count) turns, \(run.last(chat))"
         }
 
-        let chat = run.chat(permission: .bypass)
+        let chat = run.chat(permission: ChatSessionController.standard(run.harness))
         chat.recorded = false
         let first = await goes(chat, "Say hello", by: press(chat, "Say hello"))
         run.say("from Return to the end", sound(first) && chat.turns.last?.stop == .endTurn && run.last(chat).contains("Hello") && chat.queued.isEmpty && chat.draft.isEmpty, how(first, chat))
@@ -879,7 +879,7 @@ extension Tests {
         await chat.end()
 
         // It can't start, as with a wrong setting. Then it can.
-        let refused = run.chat(permission: .bypass)
+        let refused = run.chat(permission: ChatSessionController.standard(run.harness))
         refused.recorded = false
         var why: String? = "It can't start in this check"
         refused.startRefusal = { why }
@@ -891,7 +891,7 @@ extension Tests {
         await refused.end()
 
         // Its program goes at once.
-        let killed = run.chat(permission: .bypass)
+        let killed = run.chat(permission: ChatSessionController.standard(run.harness))
         killed.recorded = false
         let hit = Task { @MainActor in
             while !killed.active { try? await Task.sleep(for: .milliseconds(1)) }
@@ -907,7 +907,7 @@ extension Tests {
         // As the app starts it: the shell, the launcher script, the engine's recipe and then the harness.
         guard let app = given["SHELLSTAR_LIVE_APP"], let values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap({ try? JSONDecoder().decode([String: String].self, from: $0) }) else { return }
         for round in ["first", "again"] {
-            let own = run.chat(permission: .bypass, trusted: true, launched: LiveLaunch("open", harness: run.harness, project: run.project, app: app, environment: values))
+            let own = run.chat(permission: ChatSessionController.standard(run.harness), trusted: true, launched: LiveLaunch("open", harness: run.harness, project: run.project, app: app, environment: values))
             own.recorded = false
             let found = await goes(own, "Say hello", by: press(own, "Say hello"))
             run.say("by the app's launcher, \(round)", sound(found) && own.turns.last?.stop == .endTurn, how(found, own))

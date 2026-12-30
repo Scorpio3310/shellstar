@@ -172,7 +172,7 @@ final class ChatSessionController {
     }
     /// The message that stands in the conversation and that the harness has not said yet, from Return on (ChatWay.swift).
     var way: ChatWay?
-    /// What the engine said of the harness before the message was in its turn (`holds`).
+    /// What the engine said of the harness before the message was in its turn (`comesEarly`).
     @ObservationIgnored var early: [ChatEvent] = []
     /// What the queue waits for while another chat, or the benchmark, has the engine. Nil while it does not.
     var held: ChatHeld? {
@@ -548,7 +548,7 @@ final class ChatSessionController {
     var openTurn: String? { transcript.openTurn == nil ? nil : turns.last?.id }
     /// The same with the message that is on its way to the harness, or waits for it to start, as a turn of its own, where it will stand.
     var said: [ChatTurn] {
-        turns + (standing.map { [$0] } ?? [])
+        turns + (ownTurn.map { [$0] } ?? [])
     }
     var items: [ChatItem] { turns.flatMap(\.items) }
     /// A new conversation: nothing was said in it, here or in its records.
@@ -1168,6 +1168,8 @@ final class ChatSessionController {
         underway = Self.outgoing(text, attachments, folder: folder)
         try await standing { try await go(text, attachments: attachments) }
     }
+    /// A note that came too early for its place (`placeEarly`).
+    func put(note event: ChatEvent) { transcript.apply(event) }
     /// What is sent stands in the conversation meanwhile. One that the harness did not start for stays there.
     private func standing(_ work: () async throws -> Void) async throws {
         do { try await work() } catch {
@@ -1917,7 +1919,7 @@ final class ChatSessionController {
             }
         }
         let event = named(answering(event, run: run))
-        if !replaying, holds(event) { return }
+        if !replaying, comesEarly(event) { return }
         transcript.apply(event)
         if case .user(let id, _) = event, !queued.isEmpty { read(id) }
         if case .unsaid(let id, let kept, let why) = event { unsaid(id, kept: kept, why: why) }

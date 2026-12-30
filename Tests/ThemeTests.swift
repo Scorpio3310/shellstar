@@ -20,6 +20,7 @@ extension Tests {
         try await themeWatched(root)
         try await themePage(root)
         try await themeOpen(root)
+        try await themeHostile(root)
     }
 
     private static func mistake(_ text: String) -> String? {

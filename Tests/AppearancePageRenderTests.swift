@@ -43,7 +43,7 @@ extension Tests {
           "colours": {
             "page": { "light": "#EEF4EC", "dark": "#13212B" },
             "words": { "light": "#22332B", "dark": "#D5E3E8" }, "bold": { "light": "#0E1F17", "dark": "#FFFFFF" },
-            "title": { "light": "#B4531C", "dark": "#F2A365" }, "headings": { "light": "#0B6E55", "dark": "#7FE0C3" }, "headingSign": { "light": "#E07A3F", "dark": "#F2A365" },
+            "title": { "light": "#9C4312", "dark": "#F2A365" }, "headings": { "light": "#0B6E55", "dark": "#7FE0C3" }, "headingSign": { "light": "#E07A3F", "dark": "#F2A365" },
             "boldGround": { "light": "#FBE3B5", "dark": "#4A3B1E" }, "marks": { "light": "#B4531C", "dark": "#F2A365" },
             "code": { "light": "#8A2A5B", "dark": "#FFA6CF" }, "codeGround": "none", "codeFrame": { "light": "#C9B3BF", "dark": "#5C4553" },
             "link": { "light": "#0B5CD6", "dark": "#8CC4FF" }

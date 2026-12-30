@@ -66,6 +66,12 @@ extension Tests {
         try await secondGreeting()
         try await secondStill()
         try await secondAtOnce()
+        try await secondCommandTurn()
+        try await secondCompactHeld()
+        try await secondTrust(root)
+        try await secondSaidAgain(root)
+        try await secondOpening()
+        try await secondHook()
         try await secondAfterTryAgain()
         try await secondPrompts()
         try await secondLoads()
@@ -755,6 +761,204 @@ extension Tests {
         _ = await secondSoon { talk.turns.count == 2 }
         check(!talk.unfilled, "A later turn that nothing has counted says that it isn't known")
         await talk.end()
+    }
+
+    /// A command in a chat that runs, whose model loads for it, and a message behind it: one at a time, and the command is seen meanwhile.
+    private static func secondCommandTurn() async throws {
+        for (command, words) in [(ChatCommand(name: "init", description: "", kind: .prompt), "/init"), (ChatCommand(name: "new", description: "", kind: .engine), "/new")] {
+            let start = SecondStart("vibe"), talk = start.talk, loads = WayGate(), slow = Shared(false)
+            let bring: @MainActor () async -> String? = { await loads.wait(); return nil }
+            talk.brings = { slow.get() ? bring : nil }
+            talk.commandLull = .milliseconds(200)
+            start.gate.go()
+            start.send("Which beans?")
+            _ = await secondSoon { talk.busy }
+            await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+            _ = await secondSoon { !talk.busy }
+            slow.set(true)
+            start.give(command)
+            await secondRest()
+            let shown = secondWhere(talk, words), way = talk.onItsWay
+            start.send("And water?")
+            await secondRest()
+            loads.go()
+            _ = await secondSoon(.seconds(5)) { await secondSent(start.last).count > 1 }
+            let first = await secondSent(start.last)
+            check(first == ["send Which beans?", "send " + words] && shown == "1 in the column, 0 over the composer, 0 in the field" && way, "\(words) while the model loads, then a message: the message waits for the command, which stands in the conversation meanwhile: \(first), \(shown)")
+            _ = await secondSoon { talk.busy }
+            await start.last?.say(.textDelta(id: "b", "Done."), .turnEnded(.endTurn, usage: nil))
+            _ = await secondSoon { await secondSent(start.last).count > 2 }
+            check(await secondSent(start.last) == ["send Which beans?", "send " + words, "send And water?"] && secondCount(talk, "And water?") == 1, "and goes once \(words) is through: \(await secondSent(start.last))")
+            await talk.end()
+        }
+        // One that the harness does at once is no message, and doesn't come and go in the column.
+        let start = SecondStart("codex"), talk = start.talk
+        start.gate.go()
+        start.send("Which beans?")
+        _ = await secondSoon { talk.busy }
+        await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+        _ = await secondSoon { !talk.busy }
+        start.give(ChatCommand(name: "new", description: "", kind: .engine))
+        var seen = false
+        _ = await secondSoon { seen = seen || secondCount(talk, "/new") > 0; return await secondSent(start.last).last == "send /new" }
+        check(!seen && !talk.nextTaken, "/new in a chat that runs goes at once and stands nowhere: \(seen), \(await secondSent(start.last))")
+        await talk.end()
+    }
+
+    /// A command waits in the queue; as it is to go its harness takes a while, and another chat has the engine by then.
+    private static func secondCompactHeld() async throws {
+        let turns = ChatTurns(), other = UUID(), me = UUID(), busy = Shared(false), engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) })
+        turns.facts = { [ChatTurns.Fact(id: other, name: "design-system", folder: "/a", engine: engine, state: busy.get() ? .working : .resting), ChatTurns.Fact(id: me, name: "coffee", folder: "/b", engine: engine)] }
+        turns.step = .milliseconds(20)
+        turns.grace = 0.05
+        for word in ["/compact", "/init"] {
+            busy.set(false)
+            let start = SecondStart("claude"), talk = start.talk, slow = Shared(false), gate = WayGate()
+            talk.line = ChatLinePlace(turns: turns, chat: me)
+            talk.commandLull = .milliseconds(200)
+            talk.beforeNext = { if slow.get() { await gate.wait() } }
+            start.gate.go()
+            start.send("Which beans?")
+            _ = await secondSoon { talk.busy }
+            talk.queued.append(ChatQueuedMessage(text: word, command: ChatCommand(name: String(word.dropFirst()), description: "", kind: word == "/init" ? .prompt : .engine)))
+            slow.set(true)
+            await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+            _ = await secondSoon { !talk.busy }
+            try? await Task.sleep(for: .milliseconds(200))
+            busy.set(true)
+            gate.go()
+            _ = await secondSoon(.seconds(5)) { talk.held != nil }
+            await secondRest()
+            let waits = "held \(talk.held != nil), queue \(talk.queued.map(\.text)), on its way \(talk.onItsWay)"
+            busy.set(false)
+            let went = await secondSoon(.seconds(5)) { await start.last?.asked.contains("send " + word) == true }
+            check(went, "\(word) waited for another chat's reply and goes once that is over: \(await secondSent(start.last)); while it waited: \(waits); now on its way \(talk.onItsWay)")
+            await talk.end()
+        }
+        // Stop while it waits for its harness: it is in the field, and nothing of it goes.
+        let start = SecondStart("claude"), talk = start.talk, slow = Shared(false), gate = WayGate()
+        talk.beforeNext = { if slow.get() { await gate.wait() } }
+        start.gate.go()
+        start.send("Which beans?")
+        _ = await secondSoon { talk.busy }
+        talk.queued.append(ChatQueuedMessage(text: "/compact", command: ChatCommand(name: "compact", description: "", kind: .engine)))
+        await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+        slow.set(true)
+        _ = await secondSoon { !talk.busy }
+        await secondRest()
+        await talk.stop()
+        gate.go()
+        await secondRest()
+        check(talk.draft == "/compact" && !talk.onItsWay && talk.queued.isEmpty, "Stop has a /compact back that hasn't gone, once: “\(talk.draft)”, on its way \(talk.onItsWay), \(await secondSent(start.last))")
+        await talk.end()
+    }
+
+    /// A first command in a folder that waits for the person's trust is in the field again, once, as a message is.
+    private static func secondTrust(_ root: URL) async throws {
+        let engines = Shared<[FakeChatEngine]>([]), failing = SecondStart("codex")
+        failing.why = "Codex stopped (exit code 1)."
+        failing.gate.go()
+        failing.send("Which beans?")
+        _ = await secondSoon { failing.talk.way?.failed != nil }
+        await secondRest()
+        let state = secondState(root, "seconds-trust", [KeptChat(folder: "/tmp", harness: "codex", model: "m", session: nil, surface: .chat, composer: KeptComposer(failing.talk))], engines)
+        guard let chat = state.terminals.chats.last, let talk = chat.conversation else { return check(false, "A chat") }
+        await secondRest()
+        talk.changeFailed()
+        talk.gate = ChatFolderGate(ask: { ChatFolderTrust(harness: $0, folder: $1, found: [".mcp.json"]) }, keep: { _ in })
+        for words in ["Which beans?", "/init Only the shop folder"] {
+            talk.draft = words
+            ChatComposer.send(state: state, chat: chat)
+            _ = await secondSoon(.seconds(5)) { !talk.draft.isEmpty && talk.way == nil }
+            await secondRest()
+            check(talk.draft == words && talk.queued.isEmpty, "In a folder that waits for trust “\(words)” is in the field, once: “\(talk.draft)”")
+        }
+        await talk.end()
+        await failing.talk.end()
+    }
+
+    /// A quit while the model still reads, with a harness whose turns only its own program says again, without times.
+    private static func secondSaidAgain(_ root: URL) async throws {
+        for (second, had) in [("And water?", true), ("Which beans?", true), ("Which beans?", false)] {
+            let start = SecondStart("vibe", session: "7e6f1860-f0fe-4d6e-91ea-1822725548e1"), talk = start.talk
+            start.gate.go()
+            start.send("Which beans?")
+            _ = await secondSoon { talk.busy }
+            await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+            _ = await secondSoon { !talk.busy }
+            start.send(second)
+            _ = await secondSoon { talk.wordless?.text == second && talk.turns.count == 2 }
+            let kept = KeptComposer(talk).flatMap { try? JSONDecoder().decode(KeptComposer.self, from: JSONEncoder().encode($0)) }
+            let again = FakeChatEngine(harness: "vibe"), gate = WayGate()
+            let back = ChatSessionController(harness: "vibe", folder: "/tmp", model: "m", session: "7e6f1860-f0fe-4d6e-91ea-1822725548e1") { _ in again }
+            back.startRefusal = { await gate.wait(); return nil }
+            back.load(nil)
+            kept?.restore(into: back)
+            back.begin()
+            await again.say(.turnStarted(id: "r-1"), .user(id: "v-1", ChatUserMessage(text: "Which beans?")), .textDelta(id: "v-a", "These."), .turnEnded(.endTurn, usage: nil))
+            if had { await again.say(.turnStarted(id: "r-2"), .user(id: "v-2", ChatUserMessage(text: second)), .turnEnded(.endTurn, usage: nil)) }
+            gate.go()
+            _ = await secondSoon { back.running && back.turns.count == (had ? 2 : 1) }
+            _ = await secondSoon(.seconds(3)) { back.queued.isEmpty == had }
+            await secondRest()
+            check(kept?.queued.count == 1 && back.queued.count == (had ? 0 : 1) && secondWords(back.said).count + back.waitingRows.count == 2,
+                  "After a quit “\(second)” is there once, \(had ? "where the harness has it" : "also where it doesn't and the same words went before"): \(secondWords(back.said)), over the composer \(back.waitingRows.map(\.message.text))")
+            await back.end()
+            await talk.end()
+        }
+    }
+
+    /// That a reply is about to come (`opening`): a quit, a move and a switch of Block Internet wait for it.
+    private static func secondOpening() async throws {
+        let turns = ChatTurns(), other = UUID(), me = UUID(), engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) })
+        turns.facts = { [ChatTurns.Fact(id: other, name: "design-system", folder: "/a", engine: engine, state: .working), ChatTurns.Fact(id: me, name: "coffee", folder: "/b", engine: engine)] }
+        turns.step = .milliseconds(20)
+        let start = SecondStart("claude"), talk = start.talk
+        talk.line = ChatLinePlace(turns: turns, chat: me)
+        start.gate.go()
+        start.send("Which beans?")
+        _ = await secondSoon { talk.held != nil }
+        await secondRest()
+        await talk.stop()
+        await secondRest()
+        check(!talk.opening && talk.draft == "Which beans?", "A first message that waited for another chat, taken back with Stop: no reply is about to come: \(talk.opening), “\(talk.draft)”")
+        await talk.end()
+        let command = SecondStart("codex", saysLate: true), told = command.talk
+        told.commandLull = .milliseconds(100)
+        command.gate.go()
+        command.give(ChatCommand(name: "new", description: "", kind: .engine))
+        _ = await secondSoon { await command.last?.asked.contains("send /new") == true }
+        _ = await secondSoon(.seconds(3)) { !told.opening && !told.onItsWay }
+        check(!told.opening && !told.onItsWay && !told.nextTaken, "Nor after a first command that begins no turn: \(told.opening), on its way \(told.onItsWay)")
+        await told.end()
+    }
+
+    /// A hook of the person's for a session's start comes before Claude Code's first answer, and may take minutes.
+    private static func secondHook() async throws {
+        func hook(_ what: String) -> String { #"{"type":"system","subtype":"hook_\#(what)","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","session_id":"s"}"# }
+        for ends in [true, false] {
+            let link = CommandLink(), limit = Duration.milliseconds(800)
+            let talk = ChatSessionController(harness: "claude", folder: "/tmp", model: "m", session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e75") { _ in ClaudeStreamEngine(patience: limit / 8, grace: .milliseconds(50)) { _, _ in link.claude } }
+            talk.recorded = false
+            talk.load(nil)
+            talk.draft = "Which beans?"
+            Task.immediate { await talk.asked { try await talk.enter() } }
+            let id = await link.request("initialize") ?? ""
+            link.play(hook("started"))
+            try? await Task.sleep(for: limit * 3)
+            check(talk.onItsWay && talk.active && talk.way?.failed == nil, "Claude Code that runs a hook of the person's isn't silent, however long that takes: \(talk.way?.failed ?? "on its way"), \(talk.phase)")
+            link.play(hook("response"))
+            if ends {
+                link.play(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"commands":[],"models":[]}}}"#)
+                _ = await secondSoon { talk.busy }
+                check(talk.busy && link.written.count { $0["type"]?.string == "user" } == 1, "and once it is through the message goes: \(talk.phase)")
+            } else {
+                let clock = ContinuousClock(), began = clock.now
+                _ = await secondSoon { talk.way?.failed != nil }
+                check(talk.way?.failed == "Claude Code didn’t answer." && clock.now - began > limit / 2, "One that says nothing after its hook either has its time again, and is ended then: \(talk.way?.failed ?? "not ended"), after \(clock.now - began)")
+            }
+            await talk.end()
+        }
     }
 
     /// What ought to hold, and is expected to.

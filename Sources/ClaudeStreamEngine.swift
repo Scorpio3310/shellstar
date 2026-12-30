@@ -260,11 +260,7 @@ actor ClaudeStreamEngine: ChatEngine {
         if !write(.control(requestID: id, .initialize)) { controls[id] = nil }
         // Before the first message, which may come at once. A conversation gone on with has it off, whatever it was before.
         if let ultracode = start.ultracode { _ = write(.control(requestID: requestIDs.next(), .ultracode(ultracode))) }
-        let patience = patience * 8
-        Task {
-            try? await Task.sleep(for: patience)
-            silent(id)
-        }
+        listens(id, for: patience * 8)
     }
 
     /// Who waits for the answer to the first request.
@@ -285,10 +281,23 @@ actor ClaudeStreamEngine: ChatEngine {
         if greeting != nil { greets(.failure(ChatEngineError.unread(loss))) } else { say(.unfollowed(loss)) }
     }
     /// The first request has had no answer, while the program runs. One that has begun its session all the same is there.
-    private func silent(_ id: String) {
+    private func silent(_ id: String, after patience: Duration) {
         guard case .initialize? = controls[id], running, !stopping, session == nil else { return }
+        // The person's hooks for a session's start come before the answer, and may install packages for minutes. That is no silence, and once
+        // they are through it has its time again.
+        if !hooks.isEmpty { return listens(id, for: patience) }
+        if let hooked, case let left = patience - (ContinuousClock.now - hooked), left > .zero { return listens(id, for: left, of: patience) }
         lost(.silent)
     }
+    private func listens(_ id: String, for time: Duration, of patience: Duration? = nil) {
+        Task {
+            try? await Task.sleep(for: time)
+            silent(id, after: patience ?? time)
+        }
+    }
+    /// The hooks that run, by their ids, and when the last one ended.
+    private var hooks: Set<String> = []
+    private var hooked: ContinuousClock.Instant?
 
     func send(_ message: ChatUserMessage) async throws {
         let uuid = try put(message)
@@ -846,6 +855,10 @@ actor ClaudeStreamEngine: ChatEngine {
             }
         case .system("session_title_changed", let raw):
             if let title = raw["title"]?.string { say(.title(title)) }
+        case .system("hook_started", let raw): hooks.insert(raw["hook_id"]?.string ?? "")
+        case .system("hook_response", let raw):
+            hooks.remove(raw["hook_id"]?.string ?? "")
+            hooked = .now
         case .system("session_state_changed", let raw):
             idles = raw["state"]?.string == "idle"
             if idles { idle() }

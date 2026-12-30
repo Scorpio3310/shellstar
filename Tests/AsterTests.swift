@@ -542,14 +542,17 @@ extension Tests {
         func send(_ words: String, begins: Bool = true) async {
             Task { try? await conversation.send(words) }
             for _ in 0 ..< 400 where await !engine.asked.contains("send " + words) { try? await Task.sleep(for: .milliseconds(10)) }
-            guard begins else { return }
+            if begins { await answers() }
+        }
+        func answers() async {
             await engine.says()
             _ = await until { conversation.status == .working }
         }
         check(conversation.endsInFailure && !turn().failed && turn().finished == nil, "A failure read from the records isn't acted out")
         await send("Go", begins: false)
         check(holds() == .dots, "A message is on its way: the dots")
-        await send("Go on")
+        // Another one would wait for this one's turn.
+        await answers()
         check(conversation.status == .working && holds() == .dots, "A turn begins: the dots")
         await engine.say(.toolStarted(id: "a", name: "Edit", kind: .edit, title: "a.ts"))
         check(await until { holds() == .uses(.editing) }, "It edits, while its input is still being written")

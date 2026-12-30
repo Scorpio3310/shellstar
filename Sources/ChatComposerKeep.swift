@@ -26,6 +26,7 @@ extension ChatSessionController {
         var found: [String: Int] = [:]
         queued.removeAll { message in
             guard let left = message.left else { return false }
+            if let among = left.among, among > 0, !began.contains(where: { $0 != nil }) { return times(message.asked, turns[...]) >= among }
             // One for the turn that ran stands in that, which had begun before it was written, and another in one that began later.
             let first = left.step ? began.lastIndex { $0.map { $0 <= left.written.addingTimeInterval(1) } ?? false } ?? began.firstIndex { $0 != nil }
                 : began.firstIndex { $0.map { $0 >= left.written.addingTimeInterval(-1) } ?? false }
@@ -74,7 +75,8 @@ extension ChatSessionController {
             // Now, whoever has the engine: the person sees for whom it waits.
             if waits { line?.pass() }
             do { try await carryOut(message) } catch {
-                queued.insert(message, at: 0)
+                // One that stands in the conversation, over a card that says why, is there already.
+                if way?.failed == nil || way?.one.text != message.text { queued.insert(message, at: 0) }
                 throw error
             }
             return
@@ -169,6 +171,9 @@ struct KeptComposer: Codable, Equatable, Sendable {
             var given: Bool
             /// How often the turn that ran had the same words already.
             var said = 0
+            /// How often the whole conversation has them once this one is in it. An agent that says its turns again gives them no times: where it
+            /// has said them that often, this one is among them. Nil in a chat kept before there was any.
+            var among: Int? = nil
         }
         /// The notes on lines in Review. A list of their own, which an app from before there were any reads past.
         var notes: [ChatLineNote]? = nil
@@ -217,12 +222,13 @@ struct KeptComposer: Codable, Equatable, Sendable {
             let own = ChatLineNote.parted(sent.text)
             var sent = ChatQueuedMessage(text: own.text, attachments: sent.attachments + own.notes.map { ChatAttachment($0) })
             // One that it hasn't been given yet has surely not been read.
-            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: conversation.way?.handed ?? true)
+            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: conversation.way?.handed ?? true,
+                                     among: ChatMidway.times(sent.asked, in: conversation.turns[...]) + 1)
             waiting.insert(sent, at: 0)
         } else if whole, let asked = conversation.wordless {
             // The harness has it, and nothing came of it yet: whether it wrote it down its records tell as the chat comes back (`sift`).
             var sent = ChatQueuedMessage(text: asked.text, attachments: asked.attachments)
-            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true)
+            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true, among: ChatMidway.times(sent.asked, in: conversation.turns[...]))
             waiting.insert(sent, at: 0)
         }
         draft.fit(&room, others: waiting.prefix(Self.most).reduce(0) { $0 + $1.text.utf8.count + $1.attachments.compactMap(\.note).reduce(0) { $0 + $1.short.size } })

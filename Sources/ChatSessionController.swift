@@ -1185,7 +1185,10 @@ final class ChatSessionController {
     /// the message goes into the queue instead, and by itself once it is the chat's turn (see `mayGo`).
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
         // One at a time: behind the one that has the next turn it waits for that turn's end, whoever sends it (`proceed`).
-        if transcript.openTurn == nil, nextTaken || way?.failed != nil { return waitsBehind(ChatQueuedMessage(text: text, attachments: attachments)) }
+        if transcript.openTurn == nil, nextTaken || way?.failed != nil {
+            try barred(attachments)
+            return waitsBehind(ChatQueuedMessage(text: text, attachments: attachments))
+        }
         try await deliver(text, attachments: attachments)
     }
     /// The same for the one that has the next turn.
@@ -1333,13 +1336,22 @@ final class ChatSessionController {
     /// `mine`: it has the next turn, and comes from the queue (`proceed`).
     func run(_ command: ChatCommand, arguments: String = "", mine: Bool = false) async throws {
         let line = command.line(arguments), one = ChatQueuedMessage(text: line, command: command)
-        if !mine, transcript.openTurn == nil {
+        let first = !mine && transcript.openTurn == nil
+        if first {
             if nextTaken || way?.failed != nil { return waitsBehind(one) }
-            // One that the harness starts for stands in the conversation meanwhile, as a message does, and can be had back until it goes.
-            if runningEngine == nil {
-                if held == nil { stand(one, fresh: true) }
+            // It takes the next turn as a message does, stands in the conversation meanwhile, and can be had back until it goes. Not one of the
+            // harness's own that it does at once: that is no message, and would only come and go there.
+            if runningEngine == nil || command.kind != .engine || brings?() != nil {
+                if held == nil { stand(one, fresh: runningEngine == nil) }
                 queued.insert(one, at: 0)
-                return try await proceed(person: true)
+                return try await proceed(person: true, command: one.id)
+            }
+            aside = true
+        }
+        defer {
+            if first {
+                aside = false
+                if !queued.allSatisfy(\.kept) { afterCommand() }
             }
         }
         let row = way?.row
@@ -1350,8 +1362,11 @@ final class ChatSessionController {
             wrote(line)
             try await pictured(line) { try await hand(row) { try await engine.run(command, arguments: arguments) } }
         }
+        lulls(row)
+    }
+    /// A command that begins no turn is not said by the harness either: after a while its place is free, and what waits behind it goes.
+    private func lulls(_ row: String?) {
         guard underway != nil else { return }
-        // One that begins no turn is not said by the harness either.
         Task { [weak self, commandLull] in
             try? await Task.sleep(for: commandLull)
             guard let self, self.way?.row == row, self.underway != nil, self.transcript.openTurn == nil else { return }
@@ -1412,13 +1427,19 @@ final class ChatSessionController {
                 if !queued.allSatisfy(\.kept) { afterCommand() }
             }
         }
-        let engine = try await ready()
-        guard mayGo("/compact", command: true) else { return }
+        let row = way?.row, engine = try await ready()
+        // The person has it back.
+        guard !tookBack(row) else { return }
+        // It waits in the queue, which shows it.
+        guard mayGo("/compact", command: true) else { underway = nil; return }
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
         let command = transcript.commands.first { $0.name == "compact" }
-        try await pictured("/compact") {
-            if let command { try await engine.run(command, arguments: "") } else { try await engine.compact() }
-        }
+        do {
+            try await pictured("/compact") {
+                try await hand(row) { if let command { try await engine.run(command, arguments: "") } else { try await engine.compact() } }
+            }
+        } catch is ChatTakenBack { return }
+        lulls(row)
     }
     /// Throws why the conversation does not take what is asked now: another program opened it after this chat did, in
     /// another chat here or outside the app, and two programs writing one conversation lose each other's messages. It

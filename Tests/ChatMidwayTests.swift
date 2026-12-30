@@ -1,4 +1,5 @@
 import AppKit
+import SQLite3
 import SwiftUI
 import Synchronization
 
@@ -637,6 +638,13 @@ extension Tests {
         }
     }
 
+    /// A row that an agent writes down while the app looks.
+    nonisolated private static func written(_ row: String, into database: URL) {
+        var handle: OpaquePointer?
+        guard sqlite3_open(database.path, &handle) == SQLITE_OK else { return }
+        sqlite3_exec(handle, row, nil, nil, nil)
+        sqlite3_close(handle)
+    }
     /// Hermes Agent takes one that a Stop met into its conversation as the command it ended is over, and says nothing of it. Its database does.
     static func chatMidwayHermesStopped() async throws {
         let folder = fm.temporaryDirectory.appendingPathComponent("midway-hermes-" + UUID().uuidString, isDirectory: true)
@@ -646,26 +654,33 @@ extension Tests {
         defer { ChatSessionController.graceful = was }
         ChatSessionController.graceful = .milliseconds(30)
         let told = ChatMidway.told("Also the tax")
-        for has in ["there", "in the next session", "before", "not"] {
+        // "late": it is written down a moment after the Stop has its answer, between the app's first look and its second.
+        for has in ["there", "in the next session", "late", "before", "not"] {
             let agent = StepAgent("hermes", takes: { agent, said in agent.over(said) }), database = folder.appendingPathComponent(has + ".db")
-            let engine = AcpEngine(harness: "hermes", grace: .milliseconds(600), databases: { [database] }) { _, _ in agent.program.agent }
+            let looks = Mutex(0), late = Mutex<String?>(nil)
+            let engine = AcpEngine(harness: "hermes", grace: .milliseconds(600), databases: {
+                if looks.withLock({ $0 += 1; return $0 }) == 2, let row = late.withLock({ $0 }) { Self.written(row, into: database) }
+                return [database]
+            }) { _, _ in agent.program.agent }
             let chat = ChatSessionController(harness: "hermes", folder: "/p", model: "demo-model") { _ in engine }
             func row(_ session: String, _ text: String, _ at: Double) -> String {
                 "INSERT INTO messages VALUES ('\(session)', 'user', '[OUT-OF-BAND USER MESSAGE]\n\(text)\n[/OUT-OF-BAND USER MESSAGE]', \(Date().timeIntervalSince1970 + at))"
             }
             _ = Self.database(database, ["CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL)", "CREATE TABLE sessions (id TEXT, parent_session_id TEXT)",
-                                         "INSERT INTO sessions VALUES ('ses_1', NULL), ('ses_2', 'ses_1'), ('ses_3', NULL)", row("ses_1", "Go", 0), row("ses_3", told, 1)]
-                              + (has == "there" ? [row("ses_1", told, 1)] : has == "before" ? [row("ses_1", told, -600)] : has == "not" ? [] : [row("ses_2", told, 1)]))
+                                         "INSERT INTO sessions VALUES ('ses_1', NULL), ('ses_2', 'ses_1'), ('ses_3', NULL)", row("ses_1", "Go", 0)])
             try await chat.send("Go")
             agent.begin("a")
             _ = await commandSoon { chat.transcript.item("a") != nil }
             chat.draft = "Also the tax"
             try await chat.enter()
             _ = await commandSoon { agent.prompts.count == 2 && chat.queued.first?.given?.isEmpty == false }
+            // What Hermes writes down is of now, however long the chat took to get here.
+            _ = Self.database(database, [row("ses_3", told, 0)] + (has == "there" ? [row("ses_1", told, 0)] : has == "before" ? [row("ses_1", told, -600)] : has == "in the next session" ? [row("ses_2", told, 0)] : []))
+            if has == "late" { late.withLock { $0 = row("ses_1", told, 0) } }
             await chat.stop()
             _ = await commandSoon { chat.status == .idle }
             try await Task.sleep(for: .milliseconds(80))
-            let shown = users(chat.transcript), took = has == "there" || has == "in the next session"
+            let shown = users(chat.transcript), took = has == "there" || has == "in the next session" || has == "late"
             check(shown == ["Go", "a"] + (took ? ["Also the tax"] : []) && chat.queued.isEmpty && chat.draft == (took ? "" : "Also the tax"), "hermes: after Stop a message is in the chat where Hermes has it, and else in the field again (\(has)): \(shown) \(chat.draft)")
             await chat.end()
         }

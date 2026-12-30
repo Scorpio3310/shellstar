@@ -224,6 +224,12 @@ enum LooseFiles {
 }
 
 extension ChatSessionController {
+    /// A link that leads out of the project goes to no harness. Said before the words leave the field, also where the message will wait; it is
+    /// looked at again as it goes (`brought`), as a link can be put there meanwhile.
+    func barred(_ attachments: [ChatAttachment]) throws {
+        guard let kept = keptTo(), let one = attachments.first(where: { !$0.path.isEmpty && kept.planted($0.path) }) else { return }
+        throw LooseFiles.Refusal(words: LooseFiles.planted((one.path as NSString).lastPathComponent))
+    }
     /// A message's attachments as the harness can read them. In a kept chat a file from elsewhere is copied to where the
     /// harness can, and goes by its name there; so is a picture that the harness opens itself, as Codex does each, and any
     /// harness one whose model can't see it. The rest go as they are. `opened`: the harness opens every picture itself, as in

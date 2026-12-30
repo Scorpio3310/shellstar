@@ -125,6 +125,8 @@ extension ChatSessionController {
     func settleWay() {
         guard let way, underway == nil, !queued.contains(where: { $0.id == way.one.id }) else { return }
         self.way = nil
+        // Nor does a reply to it come, unless its turn is open.
+        if transcript.openTurn == nil { opening = false }
         if !early.isEmpty { placeEarly(under: false) }
     }
     /// The harness has said it, under this id: the same row, and the time it was sent at.

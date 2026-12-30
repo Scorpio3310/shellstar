@@ -632,14 +632,19 @@ actor AcpEngine: ChatEngine {
         if case .failure(let failure) = result, failure.refuses { return false }
         if ["opencode", "hermes"].contains(harness), let session, let text = one.prompt.first?["text"]?.string {
             let databases = databases
-            // It may be in the middle of something for a moment.
+            // It may be in the middle of something for a moment. And Hermes Agent writes one that a Stop met down only as the command it ended is
+            // over: that it isn't there yet is asked again, as one that is given back though Hermes has it could go twice.
+            var known = false
             for look in 0 ..< 3 {
                 if look > 0 { try? await Task.sleep(for: .milliseconds(200)) }
                 let told = await VibeCrew.away { [harness] in
                     databases().compactMap { harness == "hermes" ? AcpHistory.hermesHas(text, in: session, since: one.at, at: $0) : AcpHistory.opencodeHas(text, in: session, since: one.at, at: $0) }
                 }
-                if !told.isEmpty { return told.contains(true) }
+                if told.contains(true) { return true }
+                if !told.isEmpty, harness != "hermes" { return false }
+                known = known || !told.isEmpty
             }
+            if known { return false }
         }
         return nil
     }

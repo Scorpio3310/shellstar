@@ -383,7 +383,10 @@ extension Tests {
             state.terminals.chatMode.startRefusal = { _ in await gate.wait(); return nil }
             mac.open("shop")
             if harness != "claude" { state.pickHarness(harness); await state.settled(); state.settleDraft() }
-            mac.words = "Which beans are in the shop?"
+            // Where its words are, which is what is seen: the element around them reaches as far as the time beside them, which shows under the
+            // pointer alone.
+            let asked = "Which beans are in the shop?"
+            mac.words = asked
             let window = wayWindow(state)
             enhancedAccessibility(true)
             defer { enhancedAccessibility(false); window.contentView = nil; window.close() }
@@ -400,7 +403,7 @@ extension Tests {
                     all.first { text($0.text) && $0.frame.height > 0 }.map { "\(Int($0.frame.minX)),\(Int($0.frame.minY.rounded())),\(Int($0.frame.height.rounded()))" } ?? "none"
                 }
                 let line = place { text in ["Starting ", "Working", "Reading your message", "Loading model"].contains { text.hasPrefix($0) } }
-                return "title \(SidebarWords.title(chat)) | field \(place { $0 == "Message to " + name }) | bubble \(place { $0 == "Your message" }) | line \(line.split(separator: ",").dropFirst().joined(separator: ",")) | stop \(place { $0 == "Stop" })"
+                return "title \(SidebarWords.title(chat)) | field \(place { $0 == "Message to " + name }) | bubble \(place { $0 == asked }) | line \(line.split(separator: ",").dropFirst().joined(separator: ",")) | stop \(place { $0 == "Stop" })"
                     + " | hint \(chat.conversation?.hint(name) ?? "")" + (all.contains { $0.text.contains("queued") || $0.text.hasPrefix("New chat") } ? " | queued or new" : "")
             }
             var layouts: [String] = []
@@ -415,6 +418,12 @@ extension Tests {
             _ = await soon { look(); return state.terminals.shown?.conversation?.busy == true }
             for _ in 0 ..< 20 { look(); try? await Task.sleep(for: .milliseconds(10)) }
             check(layouts.count == 2 && layouts.first == "page" && layouts.last?.contains("none") == false, "\(name): between the page and the first word the window has two layouts: \(layouts.count)\n  " + layouts.joined(separator: "\n  "))
+            // At midnight that time gets its date, and is longer: the words stay where they are.
+            func whole() -> Int { window.contentView?.layoutSubtreeIfNeeded(); return elements(window).first { $0.text == "Your message" && $0.frame.height > 0 }.map { Int($0.frame.minX) } ?? 0 }
+            let before = (whole(), layout())
+            if let talk = state.terminals.shown?.conversation, let id = talk.said.first?.items.first?.id { talk.seen[id] = Date(timeIntervalSinceNow: -86_400) }
+            _ = await soon { whole() < before.0 }
+            check(whole() < before.0 && layout() == before.1, "\(name): and past midnight it doesn't move either: \(before.0) \(whole())\n  \(before.1)\n  \(layout())")
             check(said.filter { $0.hasPrefix("Sent") } == ["Sent. Starting " + name], "\(name): VoiceOver hears once that it was sent: \(said)")
             await state.terminals.shown?.conversation?.end()
         }

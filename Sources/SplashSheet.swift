@@ -58,7 +58,7 @@ struct SplashModelsSheet: View {
             HStack {
                 Text("A download goes on while this sheet is closed.").font(.system(size: 11.5)).foregroundStyle(.secondary)
                 Spacer()
-                Button("Done", action: close).keyboardShortcut(.defaultAction)
+                Button("Done", action: close).closesSheet(close)
             }
             .padding(.horizontal, 20).padding(.vertical, 13)
         }

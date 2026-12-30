@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.10
+
+### Mended
+
+- **Mistral Vibe uses the whole context window.** With a window of a million tokens it compacted the chat at 256K, though the status bar said **1M**. Now it goes on to about 988K, and with 256K to about 202K. On oMLX a small window isn't compacted at half any more either. If you want it earlier, choose a shorter **Context Window** for the model on Splash.
+- **The context popover says where Mistral Vibe compacts**, as it does for Claude Code.
+
 ## 1.0.9
 
 ### New

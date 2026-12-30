@@ -9,7 +9,7 @@ extension Tests {
         let root = temp.appendingPathComponent("splash", isDirectory: true)
         // One part alone, by its name.
         if let part = ProcessInfo.processInfo.environment["SHELLSTAR_SPLASH_PART"] {
-            let parts: [String: @MainActor (URL) async throws -> Void] = ["early": splashEarly, "quit": splashQuit, "wakes": splashWakes, "outside": splashOutside, "back": splashBack, "answers": splashAnswers, "told": splashTold]
+            let parts: [String: @MainActor (URL) async throws -> Void] = ["early": splashEarly, "quit": splashQuit, "wakes": splashWakes, "outside": splashOutside, "back": splashBack, "owner": splashOwner, "two": splashTwo, "answers": splashAnswers, "told": splashTold]
             return try await parts[part]!(root)
         }
         try splashPlaces(root)
@@ -36,6 +36,9 @@ extension Tests {
         try await splashWakes(root)
         try await splashOutside(root)
         try await splashBack(root)
+        try await splashOwner(root)
+        try await splashTwo(root)
+        try splashMenu()
         try await splashAnswers(root)
         try await splashTold(root)
     }

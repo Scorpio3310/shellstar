@@ -250,10 +250,20 @@ extension Tests {
         try fm.createDirectory(at: other.store.dir, withIntermediateDirectories: true)
         try other.store.assign("/tmp/first", model: large)
         await other.open()
-        check(other.word.act == .useOllama && other.word.also == nil, "The engine that is there is offered: \(other.word.text)")
+        check(other.word.act == .use(.ollama) && other.word.also == nil, "The engine that is there is offered: \(other.word.text)")
         other.state.act(on: other.word) {}
         await other.state.settled()
         check(other.store.engine == .ollama, "and is then the one of new projects")
+
+        // Only Splash is.
+        let only = StartMac(root, "only", there: [.splash], answers: [.splash: Catalog(state: .ready, models: ready.models, engine: "Splash")])
+        try fm.createDirectory(at: only.store.dir, withIntermediateDirectories: true)
+        try only.store.assign("/tmp/first", model: large)
+        await only.open()
+        check(only.word.text == "oMLX is not installed. Splash is." && only.word.button == "Use Splash" && only.word.also == nil, "Splash is offered as Ollama is: \(only.word.text)")
+        only.state.act(on: only.word) {}
+        await only.state.settled()
+        check(only.store.engine == .splash, "and is then the one of new projects")
 
         // An endpoint at a wrong address, and one whose address waits for a yes.
         let far = StartMac(root, "far", answers: [.endpoint: Catalog(state: .invalid, engine: EngineKind.endpoint.name)])

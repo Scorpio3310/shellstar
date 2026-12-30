@@ -62,8 +62,12 @@ enum Asker: Equatable, Sendable {
         Requirement.list(catalog: catalog, starting: starting, absent: absent, listed: listed, standard: harness(state.fallbackTool),
                          overrides: overrides, startable: engine.has(.start))
     }
-    /// The engine is oMLX, which is not on this Mac, and Ollama is.
-    var lacksOnlyOMLX: Bool { engine.kind == .omlx && absent && state.ollamaThere && [.offline, .invalid].contains(catalog.state) }
+    /// The engine is oMLX, which is not on this Mac, and this one is.
+    var instead: EngineKind? {
+        guard engine.kind == .omlx, absent, [.offline, .invalid].contains(catalog.state) else { return nil }
+        return state.ollamaThere ? .ollama : state.splashThere ? .splash : nil
+    }
+    var lacksOnlyOMLX: Bool { instead != nil }
     /// What is said of a first model while there is none. Only of the window's own engine: on another one somebody has had models before.
     var firstModel: FirstModel.Said? { shared ? state.firstModel : nil }
     /// There is no project yet: what is chosen here is that of new projects too.

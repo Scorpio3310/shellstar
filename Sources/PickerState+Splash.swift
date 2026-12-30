@@ -283,22 +283,30 @@ extension PickerState {
     }
 
     /// The person said that these go for Splash's model. Each engine asks first where a reply would stop, and once they are gone the model starts.
+    /// They go one after the other, as one such question stands at a time.
     func makeRoom(_ lacking: SplashDesk.Lacking) {
         splashDesk.lacking = nil
         let tool = tool
-        for held in lacking.held { toggleLoaded(held.model, on: engine(held.kind), for: tool) }
         splashDesk.clearing = lacking.model
         Task {
             defer { splashDesk.clearing = nil }
-            let end = ContinuousClock.now + .seconds(120)
-            while ContinuousClock.now < end {
-                try? await Task.sleep(for: .milliseconds(300))
-                let left = lacking.held.filter { held in catalog(of: engine(held.kind), for: tool).model(held.model)?.loaded == true }
-                // Also one that only rests: the person said that it is to have the memory.
-                if left.isEmpty { return goOn(lacking) }
-                // The person kept one after all.
-                if unloadRequest == nil, left.allSatisfy({ change(of: $0.model, on: engine($0.kind)) == nil }) { return declineSplash(lacking.model) }
+            for held in lacking.held {
+                let target = engine(held.kind)
+                @MainActor func stays() -> Bool { catalog(of: target, for: tool).model(held.model)?.loaded == true }
+                guard stays() else { continue }
+                toggleLoaded(held.model, on: target, for: tool)
+                var end = ContinuousClock.now + .seconds(120)
+                repeat {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    // The time runs for the engine, not for the person who thinks about it.
+                    if unloadRequest != nil { end = .now + .seconds(120); continue }
+                    // The person kept it after all.
+                    if stays(), change(of: held.model, on: target) == nil { return declineSplash(lacking.model) }
+                } while stays() && ContinuousClock.now < end
+                if stays() { return declineSplash(lacking.model) }
             }
+            // Also one that only rests: the person said that it is to have the memory.
+            goOn(lacking)
         }
     }
     /// The sheet of models to get, over the window that asked for it.

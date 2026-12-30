@@ -10,7 +10,7 @@ struct ProjectWord: Equatable {
         case symbol(String)
     }
     enum Act: Equatable {
-        case start, reload, allow, useOllama, source, firstModel, choose, install, overrides, note(HarnessNote)
+        case start, reload, allow, use(EngineKind), source, firstModel, choose, install, overrides, note(HarnessNote)
         /// An engine's page in the browser, and Settings › Engine.
         case get(EngineKind), settings
     }
@@ -41,7 +41,7 @@ struct ProjectWord: Equatable {
         let facts = ChatHeader.Facts(state), engine = state.engine.name, harness = state.harness, catalog = state.catalog
         // Nothing runs without the engine.
         if state.starts, let word = first(state, facts) { return word }
-        if state.lacksOnlyOMLX { return warning("oMLX is not installed. Ollama is.", "Use Ollama", .useOllama, help: LooseChats.is(state.path) ? "Runs these chats on Ollama" : "Runs this project on Ollama") }
+        if let there = state.page.instead { return warning("oMLX is not installed. \(there.name) is.", "Use \(there.name)", .use(there), help: LooseChats.is(state.path) ? "Runs these chats on \(there.name)" : "Runs this project on \(there.name)") }
         if let said = state.firstModel {
             var word = said.model == nil ? warning("\(engine) has no model yet.", "Get a Model…", .source)
                 : warning("\(engine) has no model yet.", "Get It…", .firstModel, help: "Says how \(engine) gets it. Nothing is downloaded before you start it there.")
@@ -140,7 +140,7 @@ extension PickerState {
         case .reload: perform(.reload)
         case .allow: askEndpoint()
         // Before there is a project it is the engine of new projects.
-        case .useOllama: if starts { setDefaultEngine(.ollama) } else { pickEngine(.ollama) }
+        case .use(let kind): if starts { setDefaultEngine(kind) } else { pickEngine(kind) }
         case .get(let kind): firstModels.open(engines(kind, store).source)
         case .settings: openSettings(pane: .engine)
         case .firstModel: getFirstModel()

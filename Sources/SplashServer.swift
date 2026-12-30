@@ -218,7 +218,8 @@ struct SplashServer: Equatable, Sendable {
             server.since = Date(timeIntervalSince1970: Double(entry.started) / 1_000_000)
             server.noted = note.map { $0.pid == entry.pid && $0.started == entry.started } ?? false
             server.own = server.noted && note?.mine(site.owner) == true
-            if leaving.contains(Self.run(entry)) { server.phase = .ending }
+            // One that its chat in the Terminal app has left goes by itself, and answers nobody while it does.
+            if leaving.contains(Self.run(entry)) || server.noted && note?.left == true && !server.phase.fails { server.phase = .ending }
         }
         var found: [SplashServer] = []
         for name in (try? fm.contentsOfDirectory(atPath: site.runtime.path)) ?? [] where name.hasPrefix("serve-") && name.hasSuffix(".lock") {
@@ -440,8 +441,9 @@ struct SplashNote: Codable, Equatable, Sendable {
         try? data.write(to: folder.appendingPathComponent(Self.file), options: .atomic)
     }
     /// Whether whoever asks may stop it: who started it, and anybody once that one has gone.
-    func mine(_ asks: pid_t) -> Bool {
-        guard owner != asks else { return true }
+    func mine(_ asks: pid_t) -> Bool { owner == asks || left }
+    /// Whether the one who started it has gone.
+    var left: Bool {
         guard let entry = ProcessTree.entry(owner), !entry.zombie else { return true }
         return entry.started != ownerStarted
     }

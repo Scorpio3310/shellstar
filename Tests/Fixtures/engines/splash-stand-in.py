@@ -79,7 +79,7 @@ if app and not behave.get("deaf"):
             queue.control([event], 1, None)
         except OSError:
             pass
-        os._exit(0)
+        ends()
 
     threading.Thread(target=watch, daemon=True).start()
 

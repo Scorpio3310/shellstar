@@ -329,19 +329,26 @@ extension Tests {
             view.appearance = NSAppearance(named: .aqua)
             view.show(look.line, sign: nil, size: 14)
             layout.ensureLayout(for: container)
-            // Only what is under the letters is drawn: they themselves are clear.
-            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: NSRange(location: 0, length: storage.length))
-            var due = NSRange(location: 0, length: 0)
-            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, range, _ in
-                if attributes[what == "bold" ? .chatStrong : what == "code" ? .chatCode : .link] != nil { due = range }
+            /// From where to where something is drawn.
+            func drawn() -> (first: CGFloat, last: CGFloat)? {
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+                view.appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+                let scale = CGFloat(rep.pixelsWide) / view.bounds.width, seen = (0 ..< rep.pixelsWide).filter { x in (0 ..< rep.pixelsHigh).contains { (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.05 } }
+                return seen.first.flatMap { first in seen.last.map { (CGFloat(first) / scale, CGFloat($0 + 1) / scale) } }
             }
-            let place = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: due, actualCharacterRange: nil), in: container)
-            guard due.length > 0, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { check(false, "\(words) has \(what)"); continue }
-            view.appearance?.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
-            let scale = CGFloat(rep.pixelsWide) / view.bounds.width
-            var first = CGFloat.infinity, last = -CGFloat.infinity
-            for x in 0 ..< rep.pixelsWide { for y in 0 ..< rep.pixelsHigh where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.02 { (first, last) = (min(first, CGFloat(x) / scale), max(last, CGFloat(x + 1) / scale)); break } }
-            check(abs(first - place.minX) <= 6 && abs(last - place.maxX) <= 6, "\(what) in “\(words)” is drawn where its words are: \(first) to \(last), they from \(place.minX) to \(place.maxX)")
+            // First these letters alone, then what is under them alone.
+            let whole = NSRange(location: 0, length: storage.length), key: NSAttributedString.Key = what == "bold" ? .chatStrong : what == "code" ? .chatCode : .link
+            var due: [NSRange] = [], bare = look.line
+            storage.enumerateAttribute(key, in: whole) { value, range, _ in if value != nil { due.append(range) } }
+            (bare.marker, bare.code.ground, bare.link.line) = (nil, nil, .clear)
+            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: whole)
+            for range in due { storage.addAttribute(.foregroundColor, value: NSColor.black, range: range) }
+            view.show(bare, sign: nil, size: 14)
+            let letters = drawn()
+            storage.addAttribute(.foregroundColor, value: NSColor.clear, range: whole)
+            view.show(look.line, sign: nil, size: 14)
+            guard let letters, let under = drawn() else { check(false, "\(words) has \(what)"); continue }
+            check(under.first <= letters.first + 1.5 && under.first >= letters.first - 6 && under.last >= letters.last - 1.5 && under.last <= letters.last + 6, "\(what) in “\(words)” has its ground or line where its letters are: \(under), they \(letters)")
         }
     }
 

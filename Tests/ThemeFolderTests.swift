@@ -49,7 +49,8 @@ extension Tests {
         await state.settled()
         check(text("My Theme.json")?.contains("// mine") == true && opened().count == 2, "It is opened again as it is")
         state.reload()
-        check(state.theme.measure.line == 26 && state.theme.base == .ink && names() == ["Evening"] && store.readingInks != inks, "What is saved there is read")
+        check(state.theme.measure.line == 26 && state.theme.base == .ink && names() == ["Evening"], "What is saved there is read: \(state.theme.measure.line) \(state.theme.base) \(names()) \(state.themes.mistake ?? "")")
+        check(state.readingInks != inks, "And the four rows show its colours")
         await state.settled()
         check(store.readingInks == state.theme.inks && ChatInks(text: (try? String(contentsOf: store.file(ReadingSettings.inks), encoding: .utf8)) ?? "") == state.readingInks, "Versions that know no themes have its four colours")
 

@@ -508,7 +508,9 @@ extension Tests {
         try files("echo Welcome back\nmine() { echo from the start-up file; }\nexport PATH=\"$PATH:/opt/mine\"")
         for (name, runner) in [("zsh", zsh), ("bash", bash)] {
             let run = await runner.run(command, folder: place.path)
-            check(run.state == .failed(7) && run.output == "one\nfrom the start-up file", "\(name) reads the account's start-up files, and what they print is no part of the output: \(run)")
+            // On a very busy Mac the bash of macOS now and then says that a child it has just started is in its group already. That is no fault, and no word of the command's.
+            let said = run.output.split(separator: "\n").filter { !$0.hasPrefix("bash: child setpgid (") }.joined(separator: "\n")
+            check(run.state == .failed(7) && said == "one\nfrom the start-up file", "\(name) reads the account's start-up files, and what they print is no part of the output: \(run)")
         }
         // Each of these would look like a check that passed, or that failed.
         for text in ["exit 0", "exec /usr/bin/true", "exit 3", "echo nope >&2; exec /usr/bin/false"] {

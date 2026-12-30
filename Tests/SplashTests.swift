@@ -616,13 +616,21 @@ extension Tests {
         first.cancel(qwen)
         check(first.loads[qwen]?.phase == .stopped && first.loads[qwen]?.words.hasPrefix("Stopped at") == true, "Cancel stops it: \(first.loads[qwen]?.words ?? "-")")
         check(await splashSoon { !rig.calls.isEmpty && ProcessTree.table().allSatisfy { !ProcessTree.arguments(of: $0.pid).contains(install.appendingPathComponent("models.py").path) } }, "and nothing of it runs on")
+        // Go On at once after Cancel, while the run before is still on its way out.
+        first.get(qwen, size: 22_000_000_000)
+        first.cancel(qwen)
+        first.get(qwen, size: 22_000_000_000)
+        check(await splashSoon { first.loads[qwen]?.share.map { $0 > 0.4 && $0 < 1 } == true }, "Go On right after Cancel goes on: \(String(describing: first.loads[qwen]))")
+        first.cancel(qwen)
         // As after a quit.
         let second = desk()
         second.look()
         check(second.loads[qwen]?.phase == .stopped, "The app's next start knows of it")
         second.get(qwen, size: 22_000_000_000)
         check(await splashSoon { second.loads[qwen] == nil }, "and it goes on to its end: \(String(describing: second.loads[qwen]))")
-        check(rig.calls.filter { $0.hasPrefix("models") } == Array(repeating: "models --model \(qwen) prepare --json-progress", count: 2), "by the installer's own words: \(rig.calls)")
+        // The one that was stopped at once may not have got as far as to say so.
+        let asked = rig.calls.filter { $0.hasPrefix("models") }
+        check(Set(asked) == ["models --model \(qwen) prepare --json-progress"] && (3 ... 4).contains(asked.count), "by the installer's own words: \(rig.calls)")
         check(await rig.engine.catalog(for: "claude").models.map(\.id) == [qwen], "Then it is among Splash's models")
         let third = desk()
         third.look()
@@ -742,6 +750,7 @@ extension Tests {
         for each in [folder, docs] { try fm.createDirectory(atPath: each, withIntermediateDirectories: true) }
         try rig.list(qwen, gguf)
         try rig.behave([qwen: ["load": 0.6], gguf: ["load": 0.6]])
+        let theirs = Model(id: gguf, alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 38 << 30)
         let big = EngineLog(), holds = Shared(0), twin = Shared<Int?>(nil), held = Catalog(state: .ready, models: [Model(id: "Big-30B", alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 30 << 30)], engine: "oMLX")
         var services = inert
         services.present = { $0.present() }
@@ -750,7 +759,7 @@ extension Tests {
         services.activity = { await $0.activity() }
         let state = PickerState(store: Store(root.appendingPathComponent("window-config")), handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services,
                                 engines: { kind, _ in kind == .splash ? rig.engine as any Engine : FakeEngine(kind: kind, answer: { _ in
-                                    if kind == .endpoint, twin.get() != nil { return Catalog(state: .ready, models: [Model(id: gguf, alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 38 << 30)]) }
+                                    if kind == .endpoint, twin.get() != nil { return Catalog(state: .ready, models: [theirs]) }
                                     guard kind == .omlx else { return Catalog(state: .offline) }
                                     var now = held
                                     (now.models[0].loaded, now.models[0].size) = (holds.get() > 0 && !big.all.contains("unload Big-30B"), max(1, holds.get()) << 30)

@@ -186,10 +186,11 @@ enum SplashStep: Equatable {
     /// said to take, in bytes.
     func get(_ id: String, size: Int = 0, draftFor: String? = nil) {
         guard loads[id]?.runs != true, SplashServer.named(id) else { return }
-        let site = site, before = loads[id], log = folder.appendingPathComponent("splash-download-\(Recipe.digest(id)).log")
+        // Each run has a file of its own: the one before may still be on its way out, and takes its file with it.
+        let site = site, before = loads[id], name = "splash-download-\(Recipe.digest(id))", log = folder.appendingPathComponent("\(name)-\(UUID().uuidString.prefix(8)).log")
         loads[id] = Load(expected: max(size, before?.expected ?? 0), draftFor: draftFor ?? before?.draftFor)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? fm.removeItem(at: log)
+        for old in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where old.hasPrefix(name) { try? fm.removeItem(at: folder.appendingPathComponent(old)) }
         guard let words = words(loads[id]?.draftFor == nil ? ["--model", id, "prepare", "--json-progress"] : ["component", "--kind", "draft", "--repo", id]),
               let pid = EngineRun.detach(words[0], Array(words.dropFirst()), environment: site.environment, log: log.path), let entry = ProcessTree.entry(pid)
         else { loads[id]?.phase = .failed("Splash’s installer could not be started."); return }

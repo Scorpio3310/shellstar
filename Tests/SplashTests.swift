@@ -7,6 +7,11 @@ import SwiftUI
 extension Tests {
     @MainActor static func splash(_ temp: URL) async throws {
         let root = temp.appendingPathComponent("splash", isDirectory: true)
+        // One part alone, by its name.
+        if let part = ProcessInfo.processInfo.environment["SHELLSTAR_SPLASH_PART"] {
+            let parts: [String: @MainActor (URL) async throws -> Void] = ["early": splashEarly, "quit": splashQuit, "wakes": splashWakes, "outside": splashOutside, "back": splashBack, "told": splashTold]
+            return try await parts[part]!(root)
+        }
         try splashPlaces(root)
         splashList()
         splashReads()
@@ -26,6 +31,12 @@ extension Tests {
         try await splashGets(root)
         try await splashContexts(root)
         try await splashWindow(root)
+        try await splashEarly(root)
+        try await splashQuit(root)
+        try await splashWakes(root)
+        try await splashOutside(root)
+        try await splashBack(root)
+        try await splashTold(root)
     }
 
     /// A stand-in in a folder of its own, and an engine of the app's on it.
@@ -83,7 +94,7 @@ extension Tests {
         while ContinuousClock.now < end { if await done() { return true }; try? await Task.sleep(for: .milliseconds(20)) }
         return await done()
     }
-    private static let qwen = "mlx-community/Qwen3.8-27B-4bit", gguf = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+    static let qwen = "mlx-community/Qwen3.8-27B-4bit", gguf = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
 
     // MARK: What there is
 
@@ -234,7 +245,7 @@ extension Tests {
     }
     private static let next4 = "mlx-community/Qwen4-35B-A3B-4bit"
     /// Splash's parts beside the stand-in: its installer, the families it knows, what it suggests, and a Python.
-    private static func splashParts(_ rig: SplashRig, _ suggested: String) throws {
+    static func splashParts(_ rig: SplashRig, _ suggested: String) throws {
         let install = rig.dir.appendingPathComponent("install"), python = rig.dir.appendingPathComponent("python/bin")
         for folder in [install, python, rig.dir.appendingPathComponent("models")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/engines/splash-models-stand-in.py"), to: install.appendingPathComponent("models.py"))
@@ -845,7 +856,7 @@ extension Tests {
         check(state.splashDesk.lacking == .init(model: gguf, held: [.init(kind: .omlx, model: "Big-30B", bytes: 4_000 << 30)], asker: .main), "and a button offers to: \(String(describing: state.splashDesk.lacking))")
         // One that leaves room enough: Splash is told how much.
         holds.set(1)
-        let fits = await state.splash(next)?(), room = Int(clamping: OllamaEngine.graphicsMemory >> 30) - 1
+        let fits = await state.splash(next)?(), room = Int(clamping: SplashRoom.most >> 30) - 1
         check(fits == nil && rig.calls.last?.contains("--max-memory \(room)G") == true, "Beside a small one it starts, with a limit: \(fits ?? "") \(rig.calls.last ?? "-")")
         // The custom endpoint may be the address of this very Splash, as somebody has it who started theirs by hand before.
         let own = rig.server()?.port

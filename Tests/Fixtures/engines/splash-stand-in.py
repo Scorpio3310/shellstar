@@ -5,7 +5,9 @@ Beside it lie `list.txt`, which `list` prints, `behave.json`, which says how a m
 `runtime`, the folder of locks and records (install/launcher.py, `serve`; server/serve_record.py). A server holds its port's lock for as long
 as it runs, writes its record in phases, answers what server/server.py answers, and ends with SIGINT, SIGTERM, or the process that
 SPLASH_APP_PID names. `behave.json` has for a model any of: "load", the seconds until it is ready; "failure", the record's failure; "quit",
-an exit status without a word; "deaf", which ignores the end of that process; "most", the longest context window that fits; "status", what /status adds. So does `status.json`, at once.
+an exit status without a word; "late", the seconds that a login shell and Python take before there is a lock, and "lost", with which that shell
+keeps a Ctrl+C to itself; "slow", the seconds that its engine takes to stop, while the server answers nobody and its record still says "ready"; "deaf", which ignores the end of that process; "most", the longest context window that fits; "status", what /status adds. So does `status.json`, at once.
+A model that a request had load its weights again is a line in `woken.txt`.
 """
 import fcntl, json, os, select, signal, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +36,9 @@ try:
     behave = json.load(open(os.path.join(here, "behave.json"))).get(model, {})
 except OSError:
     behave = {}
+if behave.get("lost"):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+time.sleep(behave.get("late", 0))
 runtime = os.path.join(here, "runtime")
 os.makedirs(runtime, exist_ok=True)
 lock = open(os.path.join(runtime, f"serve-{port}.lock"), "a+")
@@ -56,6 +61,9 @@ def record(phase, **more):
 
 
 def ends(*_):
+    if behave.get("slow") and "server" in globals():
+        server.socket.close()
+        time.sleep(behave["slow"])
     os._exit(0)
 
 
@@ -121,6 +129,7 @@ class Answers(BaseHTTPRequestHandler):
             self.say(200, {"released": True, "weights": {"released": True, "restoring": False}})
         elif self.path == "/v1/completions" and body != b"[]":
             state["released"] = False
+            open(os.path.join(here, "woken.txt"), "a").write(model + "\n")
             self.say(200, {"choices": [{"text": "a"}]})
         elif self.path in ("/v1/messages", "/v1/responses", "/v1/chat/completions", "/v1/completions"):
             self.say(400, {"error": {"message": "the request body must be a JSON object", "code": "invalid_request_error"}})

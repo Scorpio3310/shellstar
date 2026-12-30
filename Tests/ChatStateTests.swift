@@ -1845,7 +1845,8 @@ extension Tests {
         guard let fourth = state.terminals.chats.last, fourth !== third, let threaded = fourth.conversation else {
             return check(false, "With ⌥, a new Codex chat begins in the Chat view")
         }
-        check(await until { fourth.running } && engines.lines == ["claude", "codex"] && engines.starts.last?.named == nil
+        // It says the thread's name a moment after it is there.
+        check(await until { fourth.running && threaded.session != nil } && engines.lines == ["claude", "codex"] && engines.starts.last?.named == nil
               && engines.starts.last?.resume == nil && threaded.session == "11111111-1111-4111-8111-111111111111",
               "Codex begins a thread there, which names itself")
 
@@ -2180,13 +2181,12 @@ extension Tests {
         let (chats, _, _) = watched()
         let chat = chats.open(try ChatLaunch.make(mode: .new, path: folder.path, model: "m", setup: setup), mode: .new, model: "m")
         // A Chat view's pipes are being made: the terminal's fork waits until they are close-on-exec.
-        final class Held: Sendable { let state = Mutex(false) }
+        final class Held: Sendable { let state = Mutex(false), over = Mutex(false) }
         let held = Held()
-        Thread { ChatPipe.forking { held.state.withLock { $0 = true }; Thread.sleep(forTimeInterval: 0.3) } }.start()
+        Thread { ChatPipe.forking { held.state.withLock { $0 = true }; Thread.sleep(forTimeInterval: 0.3); held.over.withLock { $0 = true } } }.start()
         _ = await until { held.state.withLock { $0 } }
-        let clock = ContinuousClock(), asked = clock.now
         chat.begin()
-        check(clock.now - asked >= .milliseconds(200), "A terminal's program is forked only while no pipe of a chat's is open without close-on-exec")
+        check(held.over.withLock { $0 }, "A terminal's program is forked only while no pipe of a chat's is open without close-on-exec")
         check(await until { number(folder, "old") != nil && chat.running }, "A chat runs")
         let old = number(folder, "old")
         chats.restart(chat, try ChatLaunch.make(mode: .continue, path: folder.path, model: "m", setup: setup), mode: .continue, model: "m")

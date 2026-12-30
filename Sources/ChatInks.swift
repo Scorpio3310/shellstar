@@ -112,10 +112,4 @@ struct ChatInks: Hashable, Sendable {
         guard let own = colour.usingColorSpace(.sRGB) else { return nil }
         return [own.redComponent, own.greenComponent, own.blueComponent].reduce(0) { $0 << 8 | UInt32((min(max($1, 0), 1) * 255).rounded()) }
     }
-    /// The colour of a part. With Increase Contrast it is the nearest of its hue that has 7:1.
-    func shade(_ part: Part) -> NSColor {
-        let pair = self[part]
-        return ChatColumn.shade(Self.shade(pair.light), Self.shade(pair.dark),
-                                contrast: (Self.shade(Self.mended(pair.light, dark: false, to: 7.1)), Self.shade(Self.mended(pair.dark, dark: true, to: 7.1))))
-    }
 }

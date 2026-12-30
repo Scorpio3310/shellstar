@@ -227,7 +227,7 @@ extension Tests {
         let before = ChatColumn.strong
         defer { ChatColumn.strong = before }
         ChatColumn.strong = true
-        let strong = ChatInks.Part.allCases.flatMap { part in [false, true].map { dark in ChatInks.ratio(shown(inks.shade(part), dark) ?? 0, dark: dark) } }
+        let look = ChatReading.own.look(inks), strong = [look.heading, look.line.code.ink, look.mark, look.line.link.ink].flatMap { ink in [false, true].map { dark in ChatInks.ratio(shown(ink, dark) ?? 0, dark: dark) } }
         check(strong.allSatisfy { $0 >= 7 }, "Increase Contrast wins over them: \(strong.map { ($0 * 10).rounded() / 10 })")
     }
 

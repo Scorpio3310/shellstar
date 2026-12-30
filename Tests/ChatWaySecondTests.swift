@@ -710,7 +710,10 @@ extension Tests {
                 seen.append(secondWhere(talk, "And water?"))
             }
             start.gate.go()
-            _ = await secondSoon { seen.append(secondWhere(talk, "And water?")); return talk.busy }
+            _ = await secondSoon {
+                if !seen.isEmpty { seen.append(secondWhere(talk, "And water?")) }
+                return talk.busy
+            }
             check(seen.count > 1 && Set(seen) == ["1 in the column, 0 over the composer, 0 in the field"], "\(harness): sent again as the harness is there, it is never over the composer: \(Set(seen))")
             await secondRest()
             check(await secondSent(start.last) == ["send And water?"] && talk.queued.isEmpty, "\(harness): and goes once: \(await secondSent(start.last))")

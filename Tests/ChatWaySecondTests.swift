@@ -65,6 +65,7 @@ extension Tests {
         try await secondWhy()
         try await secondGreeting()
         try await secondStill()
+        try await secondAtOnce()
         try await secondAfterTryAgain()
         try await secondPrompts()
         try await secondLoads()
@@ -694,6 +695,27 @@ extension Tests {
         check(hangs.way?.failed == "Claude Code didn’t answer." && !hangs.onItsWay && hangs.unfollowed == nil && !hangs.active && prompts(mute).isEmpty && secondWords(hangs.said) == ["Which beans?"],
               "One that never answers: the line ends, and the card says so: \(hangs.way?.failed ?? "no card"), \(hangs.phase)")
         await hangs.end()
+    }
+
+    /// Stop while it starts, and Return in the very moment the harness is there: the message is the next one, and stands in the conversation at once.
+    private static func secondAtOnce() async throws {
+        for harness in ["claude", "vibe"] {
+            let start = SecondStart(harness), talk = start.talk
+            start.send("Which beans?")
+            await talk.stop()
+            var seen: [String] = []
+            talk.heard = { update in
+                guard update == .started else { return }
+                start.send("And water?")
+                seen.append(secondWhere(talk, "And water?"))
+            }
+            start.gate.go()
+            _ = await secondSoon { seen.append(secondWhere(talk, "And water?")); return talk.busy }
+            check(seen.count > 1 && Set(seen) == ["1 in the column, 0 over the composer, 0 in the field"], "\(harness): sent again as the harness is there, it is never over the composer: \(Set(seen))")
+            await secondRest()
+            check(await secondSent(start.last) == ["send And water?"] && talk.queued.isEmpty, "\(harness): and goes once: \(await secondSent(start.last))")
+            await talk.end()
+        }
     }
 
     /// What stands around the message keeps its place while the harness starts and answers: the field's mode and its level, and the bar's figures.

@@ -1805,8 +1805,8 @@ extension ChatSessionController {
         do {
             if let editing {
                 between = ChatQueuedMessage(text: text, attachments: files)
-                proceeds = true
-                defer { (between, proceeds) = (nil, false) }
+                aside = true
+                defer { (between, aside) = (nil, false) }
                 try await rewind(editing)
             }
             try await send(text, attachments: files)

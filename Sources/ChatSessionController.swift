@@ -177,6 +177,8 @@ final class ChatSessionController {
     /// What waits is on its road to the harness: the program starts for it, or it is about to (`proceed`). No second one goes beside it.
     @ObservationIgnored var proceeds = false
     @ObservationIgnored var booked = false
+    /// The conversation is at something else that has the next turn: it goes back to an earlier message, or is compacted.
+    @ObservationIgnored var aside = false
     /// The rows of the messages the person had back while they were on their way.
     @ObservationIgnored var givenBack: Set<String> = []
     /// What the engine said of the harness before the message was in its turn (`comesEarly`).
@@ -1403,10 +1405,10 @@ final class ChatSessionController {
     func compact(mine: Bool = false) async throws {
         guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
         guard !busy, mine || !nextTaken else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
-        if !mine { proceeds = true }
+        if !mine { aside = true }
         defer {
             if !mine {
-                proceeds = false
+                aside = false
                 if !queued.allSatisfy(\.kept) { afterCommand() }
             }
         }

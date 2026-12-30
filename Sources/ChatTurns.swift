@@ -444,13 +444,13 @@ extension ChatSessionController: ChatInLine {
     }
     /// The next turn is somebody's already: of a message or a command on its way to the harness, or that waits for its program to start. Another
     /// one waits behind it for the turn's end, whoever sends it. Two at once are two prompts to the harness, and most lose one of them.
-    var nextTaken: Bool { transcript.openTurn == nil && (onItsWay || proceeds || booked) }
+    var nextTaken: Bool { transcript.openTurn == nil && (onItsWay || proceeds || booked || aside) }
     /// The one road on which what waits goes to the harness, for one at a time. The message that stands in the conversation goes alone, and the
     /// others at the end of its turn. Without one, all that waited as this was asked goes as one message, as the terminals send their queues; a
     /// command goes alone. What is kept waits on. Each stays in the queue, where it can still be taken out, until the program has been seen to run.
     /// What does not go is given back to the composer. `person`: they press Return, and are there to take it out of it.
     func proceed(person: Bool = false) async throws {
-        guard !proceeds, underway == nil else { return }
+        guard !proceeds, !aside, underway == nil else { return }
         proceeds = true
         let chosen = Set(queued.filter { !$0.kept }.map(\.id))
         var waiting: [ChatQueuedMessage] = []

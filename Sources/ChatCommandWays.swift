@@ -32,6 +32,8 @@ extension ChatSessionController {
     }
     /// It goes once the turn of the one before it has ended. That one goes again first, where a card asks about it.
     func waitsBehind(_ one: ChatQueuedMessage) {
+        // The one before it was taken back meanwhile: then it is the next itself, and stands in the conversation.
+        if proceeds, way == nil, held == nil, queued.allSatisfy(\.kept) { stand(one, fresh: runningEngine == nil) }
         queued.append(one)
         if way?.failed != nil { sendResting(all: false) }
     }

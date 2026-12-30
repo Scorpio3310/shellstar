@@ -226,9 +226,14 @@ struct UnloadRequest: Equatable {
     var title: String { next.map { $0 == id ? "Start \(id) again?" : "Switch \(engine) to \($0)?" } ?? "Unload \(id)?" }
     var act: String { next == nil ? "Unload" : next == id ? "Start Again" : "Switch" }
     var message: String {
+        if next != nil, chats.isEmpty {
+            let about = active == nil ? "doesn’t say whether it is answering a request with \(id)" : "is answering a request with \(id)"
+            return next == id ? "A model gets its context window as it starts. \(engine) \(about), and starting it again stops \(active == nil ? "any" : "that") reply."
+                : "\(engine) has one model at a time, and it \(about). Switching stops \(active == nil ? "any" : "that") reply."
+        }
         if next == id { return "A model gets its context window as it starts. \(Phrase.list(chats)) \(chats.count == 1 ? "is" : "are") at work with it now, and starting it again stops that reply." }
         if next != nil {
-            return "\(engine) has one model at a time, and \(chats.isEmpty ? "it is answering a request" : "\(Phrase.list(chats)) \(chats.count == 1 ? "is" : "are") at work") with \(id). Switching stops that reply."
+            return "\(engine) has one model at a time, and \(Phrase.list(chats)) \(chats.count == 1 ? "is" : "are") at work with \(id). Switching stops that reply."
         }
         let busy = switch active {
         case nil: "\(engine) \(tells ? "did" : "does") not say whether it is answering a request."
@@ -1128,7 +1133,11 @@ final class PickerState {
         // Before anything is read: what the window finds it writes down itself, and nobody would be new any more.
         beginFirstSteps()
         // A server of Splash's that a crash left. Nothing is asked where there is none.
-        if let splash = engines(.splash, store) as? SplashEngine { Task.detached(priority: .utility) { await SplashServer.sweep(splash.site) } }
+        if let splash = engines(.splash, store) as? SplashEngine {
+            Task.detached(priority: .utility) { await SplashServer.sweep(splash.site) }
+            // Nor a download that it left, or one that was over only once it had gone.
+            splashDesk.look()
+        }
         reload()
         restoreDrafts()
         restoreChats()
@@ -4277,11 +4286,12 @@ final class PickerState {
         await overElsewhere(.load, id, outcome, on: target, for: tool)
         return outcome
     }
-    /// Asks before Splash goes over from a model that a chat is at work on to another.
-    func askSwitch(from id: String, to next: String, on target: any Engine, for tool: String, chats: [String]) {
+    /// Asks before Splash goes over from a model that a chat is at work on to another. Without a chat it is somebody whom the window doesn't know,
+    /// and `active` is what Splash says of that.
+    func askSwitch(from id: String, to next: String, on target: any Engine, for tool: String, chats: [String], active: Int? = nil) {
         guard unloadRequest == nil else { return }
         unloadElsewhere = (target, tool)
-        unloadRequest = UnloadRequest(id: id, active: nil, engine: target.name, chats: chats, elsewhere: target.identity, next: next)
+        unloadRequest = UnloadRequest(id: id, active: active, engine: target.name, chats: chats, elsewhere: target.identity, next: next)
     }
     /// The end of a change on an engine that isn't the window's, or wasn't when it began.
     private func overElsewhere(_ change: Catalog.Change, _ id: String, _ outcome: Outcome, on target: any Engine, for tool: String) async {

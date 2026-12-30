@@ -172,6 +172,10 @@ struct SplashEngine: Engine {
         let site = site
         return await Task.detached { SplashServer.running(site).first.map { $0.model == id && $0.base != nil && [.ready, .recovering].contains($0.phase) } ?? false }.value
     }
+    /// Whether its model has given its memory back, and would load it again with the next message.
+    func rests() async -> Bool { await status().map { $0.released && !$0.restoring } ?? false }
+    /// The memory that the app's own server was started with, in GB. Nil where that planned for the whole Mac.
+    var planned: Int? { SplashNote.read(site.folder)?.room }
     /// The app's word to its helper that it starts Splash itself, for a chat in its window.
     static let keptVariable = "SHELLSTAR_SPLASH_KEPT"
     /// For the helper, as it is about to become a harness: waits until Splash has the model, and starts it with that where nobody else does.
@@ -197,6 +201,8 @@ struct SplashEngine: Engine {
         while began.duration(to: .now) < patience {
             try? await Task.sleep(for: pause)
             if await here(id) { return nil }
+            // The app won't start it, and nobody has said that it is to all the same.
+            if let refused = SplashRefusal.read(folder), refused.model == id, refused.at.timeIntervalSince1970 > since { return refused.words }
             // The app's own server for it has ended, and said why.
             if let note = SplashNote.read(folder), note.model == id, note != before || Double(note.started) / 1_000_000 > since, case .failed(let failure)? = SplashServer.phase(note.port, of: note.pid, in: site.runtime) {
                 return failure.words(id, log: site.log)
@@ -239,7 +245,7 @@ struct SplashEngine: Engine {
     func turn() async -> EngineTurnActivity? {
         guard let server = SplashServer.current(site) else { return nil }
         guard server.phase == .ready else {
-            return server.phase.fails ? nil : EngineTurnActivity(loading: .init(seconds: server.since.map { max(0, Date().timeIntervalSince($0)) }))
+            return server.phase.fails || server.phase == .ending ? nil : EngineTurnActivity(loading: .init(seconds: server.since.map { max(0, Date().timeIntervalSince($0)) }))
         }
         return await status()?.turn
     }
@@ -663,7 +669,11 @@ enum SplashRoom: Equatable {
     /// A model in another engine's memory.
     struct Held: Equatable, Sendable { var kind: EngineKind, model: String, bytes: Int? }
 
-    static func of(_ model: SplashModel, beside held: [Held], mac: UInt64 = OllamaEngine.graphicsMemory) -> SplashRoom {
+    /// The most that models may take: what Metal recommends, and never more than nine tenths of the Mac's memory, which Splash keeps to by itself.
+    /// A limit that it is told goes before that, so the app keeps to it, also where the person has raised Metal's.
+    static let most = min(OllamaEngine.graphicsMemory, ProcessInfo.processInfo.physicalMemory / 10 * 9)
+
+    static func of(_ model: SplashModel, beside held: [Held], mac: UInt64 = most) -> SplashRoom {
         if let draft = model.lacks { return .draft(draft) }
         guard !held.isEmpty else { return .free(nil) }
         let left = Int(clamping: mac) - held.compactMap(\.bytes).reduce(0, +), gigabyte = 1 << 30
@@ -684,4 +694,14 @@ enum SplashRoom: Equatable {
         for kind in [EngineKind.omlx, .ollama] { found += held(kind, await Engines.make(kind, store: store).catalog(for: Harness.standard)) }
         return found
     }
+}
+
+/// The app's word to a harness that waits in a terminal for its model: it won't come, and why.
+struct SplashRefusal: Codable, Equatable {
+    var model: String, words: String, at: Date
+
+    private static func file(_ folder: URL) -> URL { folder.appendingPathComponent("splash-refused.json") }
+    static func read(_ folder: URL) -> SplashRefusal? { (try? Data(contentsOf: file(folder))).flatMap { try? JSONDecoder().decode(SplashRefusal.self, from: $0) } }
+    static func clear(_ folder: URL) { try? fm.removeItem(at: file(folder)) }
+    func write(_ folder: URL) { if let data = try? JSONEncoder().encode(self) { try? data.write(to: Self.file(folder), options: .atomic) } }
 }

@@ -77,6 +77,8 @@ enum SplashStep: Equatable {
     private(set) var going: Set<String> = []
     /// A start for which other engines' models have to go first, until the person has said whether they do.
     var lacking: Lacking?
+    /// The model that starts once those have gone.
+    @ObservationIgnored var clearing: String?
     struct Lacking: Equatable { var model: String, held: [SplashRoom.Held], asker: Asker }
     /// A start whose context window is too long for the memory there is, with the longest that fits.
     var narrow: Narrow?
@@ -108,6 +110,8 @@ enum SplashStep: Equatable {
     /// Where Splash is, for the checks.
     @ObservationIgnored var given: SplashSite?
     @ObservationIgnored var pause = Duration.milliseconds(300)
+    /// How long a harness in a terminal still waits once nothing has its model come any more: an answer to a question takes a moment to show.
+    @ObservationIgnored var grace = Duration.seconds(15)
     @ObservationIgnored private var running: [String: ProcessEntry] = [:]
     var site: SplashSite { given ?? SplashSite.found(folder) }
 
@@ -160,6 +164,12 @@ enum SplashStep: Equatable {
             if let entry = ProcessTree.entry(kept.pid), !entry.zombie, entry.started == kept.started, entry.group == entry.pid,
                ProcessTree.entry(kept.owner).map({ $0.zombie || $0.started != kept.ownerStarted }) ?? true { killpg(entry.pid, SIGINT) }
             loads[kept.id] = Load(phase: .stopped, draftFor: kept.draftFor)
+        }
+        guard loads.values.contains(where: { $0.phase == .stopped }) else { return }
+        // One that came to its end when the app had gone is a model by now.
+        Task {
+            let here = await SplashShelf.shared.models(site).map(\.id)
+            for id in here where loads[id]?.phase == .stopped { loads[id] = nil; keep { $0.removeAll { $0.id == id } } }
         }
     }
     private func read() -> [Kept] { (try? Data(contentsOf: folder.appendingPathComponent(Self.file))).flatMap { try? JSONDecoder().decode([Kept].self, from: $0) } ?? [] }
@@ -242,7 +252,10 @@ enum SplashStep: Equatable {
     func cancel(_ id: String) {
         guard let entry = running[id], loads[id]?.runs == true else { return }
         loads[id]?.phase = .stopped
-        if entry.group == entry.pid, ProcessTree.alive(entry) { killpg(entry.pid, SIGINT) }
+        guard entry.group == entry.pid, ProcessTree.alive(entry) else { return }
+        killpg(entry.pid, SIGINT)
+        // As Splash's own app does: what has come is in Hugging Face's folder, and stays.
+        Task { try? await Task.sleep(for: .seconds(5)); if ProcessTree.alive(entry) { killpg(entry.pid, SIGKILL) } }
     }
     /// The app ends, and what it fetches with it. The next time it can go on.
     func quit() { for id in running.keys { cancel(id) } }

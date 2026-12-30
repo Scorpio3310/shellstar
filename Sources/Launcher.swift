@@ -1171,6 +1171,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.updates.terminating()
         notifier?.clear()
         state.browsers.stop()
+        // Also where ⌘Q ended the app and no window was closed. The next start goes on from where a download was.
+        state.splashDesk.quit()
         // A harness the benchmark started must not work on after the app.
         BenchProcess.endAll()
         hooks?.stop()

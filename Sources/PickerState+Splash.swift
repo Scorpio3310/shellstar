@@ -219,9 +219,12 @@ extension PickerState {
 
     /// The models that the other engines have in memory, as they were listed last.
     func heldBeside(_ target: any Engine) -> [SplashRoom.Held] {
-        EngineKind.allCases.filter { $0 != target.kind }.flatMap { kind in
+        // A custom endpoint may be the address of one of the others, or of the very Splash that starts again: nothing is counted twice.
+        let known = [engine(.omlx).port(), engine(.ollama).port(), (target as? SplashEngine).flatMap { SplashServer.current($0.site)?.port }].compactMap { $0 }
+        return EngineKind.allCases.filter { $0 != target.kind }.flatMap { kind in
             let other = engine(kind)
-            return other.has(.loadUnload) && other.local ? SplashRoom.held(kind, catalog(of: other, for: tool)) : []
+            guard other.has(.loadUnload), other.local, kind != .endpoint || !(other.port().map(known.contains) ?? false) else { return [SplashRoom.Held]() }
+            return SplashRoom.held(kind, catalog(of: other, for: tool))
         }
     }
 }

@@ -742,7 +742,7 @@ extension Tests {
         for each in [folder, docs] { try fm.createDirectory(atPath: each, withIntermediateDirectories: true) }
         try rig.list(qwen, gguf)
         try rig.behave([qwen: ["load": 0.6], gguf: ["load": 0.6]])
-        let big = EngineLog(), holds = Shared(0), held = Catalog(state: .ready, models: [Model(id: "Big-30B", alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 30 << 30)], engine: "oMLX")
+        let big = EngineLog(), holds = Shared(0), twin = Shared<Int?>(nil), held = Catalog(state: .ready, models: [Model(id: "Big-30B", alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 30 << 30)], engine: "oMLX")
         var services = inert
         services.present = { $0.present() }
         services.load = { await $0.change(.load, $1) }
@@ -750,11 +750,12 @@ extension Tests {
         services.activity = { await $0.activity() }
         let state = PickerState(store: Store(root.appendingPathComponent("window-config")), handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services,
                                 engines: { kind, _ in kind == .splash ? rig.engine as any Engine : FakeEngine(kind: kind, answer: { _ in
+                                    if kind == .endpoint, twin.get() != nil { return Catalog(state: .ready, models: [Model(id: gguf, alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 38 << 30)]) }
                                     guard kind == .omlx else { return Catalog(state: .offline) }
                                     var now = held
                                     (now.models[0].loaded, now.models[0].size) = (holds.get() > 0 && !big.all.contains("unload Big-30B"), max(1, holds.get()) << 30)
                                     return now
-                                }, log: big) })
+                                }, log: big, listening: { kind == .endpoint ? twin.get() : nil }) })
         state.projects = [Project(path: folder), Project(path: docs)]
         state.path = folder
         await state.refresh()
@@ -835,6 +836,15 @@ extension Tests {
         holds.set(1)
         let fits = await state.splash(next)?(), room = Int(clamping: OllamaEngine.graphicsMemory >> 30) - 1
         check(fits == nil && rig.calls.last?.contains("--max-memory \(room)G") == true, "Beside a small one it starts, with a limit: \(fits ?? "") \(rig.calls.last ?? "-")")
+        // The custom endpoint may be the address of this very Splash, as somebody has it who started theirs by hand before.
+        let own = rig.server()?.port
+        twin.set(own)
+        await state.list(state.engine(.endpoint), for: "claude")
+        check(own != nil && !state.heldBeside(rig.engine).contains { $0.kind == .endpoint }, "Splash's own model isn't in its own way: \(state.heldBeside(rig.engine))")
+        twin.set(1)
+        check(state.heldBeside(rig.engine).contains { $0.kind == .endpoint && $0.bytes == 38 << 30 }, "while a server at another address is: \(state.heldBeside(rig.engine))")
+        twin.set(nil)
+        await state.list(state.engine(.endpoint), for: "claude")
         holds.set(4_000)
         for chat in state.terminals.chats { state.terminals.close(chat) }
         _ = await rig.engine.change(.unload, gguf)

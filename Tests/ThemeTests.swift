@@ -17,11 +17,22 @@ extension Tests {
         try await themeAsks()
         try themePublished()
         try themeTakers()
+        themeRows()
         try await themeFolder(root)
         try await themeWatched(root)
         try await themePage(root)
         try await themeOpen(root)
         try await themeHostile(root)
+    }
+
+    /// A colour that is hard to read has a button under it. Its row keeps the height for that, however little room the page has left.
+    @MainActor private static func themeRows() {
+        func height(_ ink: UInt32, room: CGFloat) -> CGFloat {
+            NSHostingController(rootView: ReadingInkRow(part: .link, ink: ink, dark: false, page: ChatInks.page) { _ in }).sizeThatFits(in: CGSize(width: 480, height: room)).height
+        }
+        let pale = height(0x9CC9FF, room: 900), dark = height(0x000000, room: 900)
+        check(pale > dark + 10, "The button takes a line of its own: \(pale) and \(dark)")
+        check(height(0x9CC9FF, room: 20) == pale && height(0x000000, room: 20) == dark, "The rows don't lie on one another: \(height(0x9CC9FF, room: 20)) of \(pale)")
     }
 
     private static func mistake(_ text: String) -> String? {

@@ -319,7 +319,8 @@ struct ReadingInkRow: View {
                     .controlSize(.small).help("Takes the nearest colour of the same hue that is easy to read").accessibilityLabel("Make It Readable: " + part.name).padding(.leading, ReadingInkLine.indent).padding(.bottom, 5)
             }
         }
-        .frame(minHeight: 27)
+        // Never pressed together: a row with its button would lie on the next one.
+        .frame(minHeight: 27).fixedSize(horizontal: false, vertical: true)
     }
 
     private var colours: some View {

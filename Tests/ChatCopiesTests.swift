@@ -289,7 +289,8 @@ actor GivenEngine: ChatEngine {
     private let continuation: AsyncStream<ChatEvent>.Continuation
     private let took: @Sendable (ChatUserMessage) async -> Void
     init(_ took: @escaping @Sendable (ChatUserMessage) async -> Void) { self.took = took; (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
-    func start(_ start: ChatStart) async throws { continuation.yield(.session(id: UUID().uuidString.lowercased(), model: start.model, permission: start.permission)) }
+    /// It keeps the id that it is given, as Claude Code does. With one of its own, said a moment late, the copies lay under the first.
+    func start(_ start: ChatStart) async throws { continuation.yield(.session(id: start.named ?? UUID().uuidString.lowercased(), model: start.model, permission: start.permission)) }
     func send(_ message: ChatUserMessage) async throws { await took(message) }
     func interrupt() async {}
     func respond(to approval: String, with option: ChatApproval.Option) async throws {}

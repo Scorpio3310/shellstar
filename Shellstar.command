@@ -243,7 +243,7 @@ init_config() {
   if [ -r "$CONFIG_DIR/engine" ]; then IFS= read -r engine < "$CONFIG_DIR/engine" || :; fi
   case $engine in omlx|ollama|splash|endpoint) DEFAULT_ENGINE=$engine ;; esac
   ENGINE=$DEFAULT_ENGINE; WANT_ENGINE=$DEFAULT_ENGINE
-  case $ENGINE in ollama) ENGINE_NAME="Ollama" ;; endpoint) ENGINE_NAME="Custom Endpoint" ;; esac
+  case $ENGINE in ollama) ENGINE_NAME="Ollama" ;; splash) ENGINE_NAME="Splash" ;; endpoint) ENGINE_NAME="Custom Endpoint" ;; esac
   # The app keeps the harness chosen there for new projects in a file of its own, which goes before TOOL.
   local chosen=""
   if [ -r "$CONFIG_DIR/harness" ]; then IFS= read -r chosen < "$CONFIG_DIR/harness" || :; fi
@@ -541,6 +541,7 @@ set_runner() {
   case $ENGINE in
     omlx) RUNNER=("$OMLX_CLI"); ENGINE_NAME="oMLX" ;;
     ollama) RUNNER=("$HELPER" --run "$ENGINE"); ENGINE_NAME="Ollama" ;;
+    splash) RUNNER=("$HELPER" --run "$ENGINE"); ENGINE_NAME="Splash" ;;
     *) RUNNER=("$HELPER" --run "$ENGINE"); ENGINE_NAME="Custom Endpoint" ;;
   esac
 }

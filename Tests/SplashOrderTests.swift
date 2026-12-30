@@ -239,6 +239,74 @@ extension Tests {
         _ = await SplashStarts.shared.stop(site)
     }
 
+    // MARK: Two models in its way
+
+    /// Ollama never says whether it answers somebody, so each of its models is asked about before it goes, one after the other.
+    @MainActor static func splashTwo(_ root: URL) async throws {
+        let rig = try SplashRig(root, "two"), both: Set<String> = ["Big-30B", "Large-20B"], there = Shared(both)
+        try rig.list(qwen)
+        try rig.behave([:])
+        let folder = root.appendingPathComponent("two-window/coffee-store").path
+        try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        var services = inert
+        services.present = { $0.present() }
+        services.load = { await $0.change(.load, $1) }
+        services.unload = { _, id in there.update { $0.remove(id) }; return .done }
+        services.activity = { $0.kind == .ollama ? nil : await $0.activity() }
+        let state = PickerState(store: Store(root.appendingPathComponent("two-config")), handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services,
+                                engines: { kind, _ in kind == .splash ? rig.engine as any Engine : FakeEngine(kind: kind, answer: { _ in
+                                    guard kind == .ollama else { return Catalog(state: .offline) }
+                                    return Catalog(state: .ready, models: both.sorted().map { Model(id: $0, alias: "", loaded: there.get().contains($0), loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, size: 2_000 << 30) }, engine: "Ollama")
+                                }) })
+        state.projects = [Project(path: folder)]
+        state.path = folder
+        await state.refresh()
+        await state.list(rig.engine, for: "claude")
+        func asked() async -> Bool {
+            state.start(qwen, on: rig.engine, for: "claude", asks: true)
+            return await splashSoon { state.splashDesk.lacking?.held.count == 2 }
+        }
+        check(await asked(), "Two of Ollama's models are in its way: \(String(describing: state.splashDesk.lacking))")
+        if let lacking = state.splashDesk.lacking { state.makeRoom(lacking) }
+        check(await splashSoon { state.unloadRequest != nil }, "The first is asked about, as Ollama doesn't say whether it is busy")
+        let first = state.unloadRequest?.id
+        state.confirmUnload()
+        check(await splashSoon(.seconds(10)) { state.unloadRequest.map { $0.id != first } ?? false }, "and once it has gone the second: \(there.get().sorted())")
+        state.confirmUnload()
+        check(await splashSoon { rig.server()?.model == qwen && rig.server()?.phase == .ready && state.changesElsewhere.isEmpty } && there.get().isEmpty, "After both Splash starts: \(there.get().sorted())")
+        _ = await SplashStarts.shared.stop(rig.site)
+
+        // The second is kept after all.
+        there.set(both)
+        await state.refresh()
+        check(await asked(), "They are back, and it is asked again")
+        let starts = rig.calls.count
+        if let lacking = state.splashDesk.lacking { state.makeRoom(lacking) }
+        _ = await splashSoon { state.unloadRequest != nil }
+        let one = state.unloadRequest?.id
+        state.confirmUnload()
+        _ = await splashSoon(.seconds(10)) { state.unloadRequest.map { $0.id != one } ?? false }
+        let kept = state.unloadRequest?.id
+        state.cancelUnload()
+        check(await splashSoon { state.splashDesk.clearing == nil } && there.get() == Set([kept].compactMap { $0 }) && rig.calls.count == starts && rig.server() == nil, "With a no to one of them it stays, and Splash doesn't start: \(there.get().sorted())")
+    }
+
+    /// The Terminal menu calls every engine what the app calls it.
+    static func splashMenu() throws {
+        let script = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)
+        guard let start = script.range(of: "\nset_runner() {"), let end = script[start.upperBound...].range(of: "\n}\n") else { return check(false, "The script has set_runner") }
+        for kind in EngineKind.allCases {
+            let shell = Process(), said = Pipe()
+            shell.executableURL = URL(fileURLWithPath: "/bin/bash")
+            shell.arguments = ["-c", "OMLX_CLI=omlx; HELPER=helper; ENGINE=\(kind.rawValue); ENGINE_NAME=nothing" + script[start.lowerBound ..< end.upperBound] + "set_runner; printf %s \"$ENGINE_NAME\""]
+            shell.standardOutput = said
+            try shell.run()
+            let name = String(decoding: said.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            shell.waitUntilExit()
+            check(name == kind.name, "The Terminal menu says \(kind.name): \(name)")
+        }
+    }
+
     // MARK: A question's answer
 
     @MainActor static func splashAnswers(_ root: URL) async throws {

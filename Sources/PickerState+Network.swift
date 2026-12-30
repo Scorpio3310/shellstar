@@ -420,7 +420,7 @@ extension PickerState {
                 notice = "\(name)’s gateway was stopped. You can start the chat now."
                 return
             }
-            if let conversation = chat.conversation { conversation.begin() } else if chat.over { resume(in: chat) }
+            if let conversation = chat.conversation { conversation.startAgain() } else if chat.over { resume(in: chat) }
         }
     }
     /// Ends a chat with Block Internet whose harness's gateway is no longer in the sandbox: one that the person or another

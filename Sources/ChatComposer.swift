@@ -519,7 +519,8 @@ struct ChatComposer: View {
     private static func act(_ command: ChatCommand, _ words: String, _ conversation: ChatSessionController,
                             _ work: @escaping @MainActor () async throws -> Void) {
         func go() async {
-            if await !conversation.asked(work), conversation.way?.failed == nil {
+            // One that stands in the conversation, over a card that says why, is there already.
+            if await !conversation.asked(work), conversation.way?.one.text != command.line(words) {
                 conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
             }
         }

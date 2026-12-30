@@ -21,6 +21,8 @@ struct ChatWay: Equatable, Sendable {
     var fresh: Bool
     /// The person pressed Stop after it had left the queue: it comes back before it goes, or its turn is stopped as it begins.
     var halted = false
+    /// The harness is being given it. Until then nothing of it has gone, and Stop has it back at once.
+    var handed = false
     /// VoiceOver was told that it was sent.
     var told = false
     /// Why its harness did not start, in words. It isn't sent by itself then.
@@ -44,8 +46,8 @@ struct ChatWaitingRow: Equatable, Sendable {
     var message: ChatQueuedMessage
 }
 
-/// The person took the message back before it went. It is in the composer again, and there is nothing to say of it.
-struct ChatTakenBack: LocalizedError { var errorDescription: String? { "The message was taken back." } }
+/// The person took the message back before it went. It is in the composer again, and whoever was sending it has nothing more to do.
+struct ChatTakenBack: Error {}
 
 extension ChatSessionController {
     /// A message is on its way, or its harness starts for it: a line under it says what goes on.
@@ -108,15 +110,26 @@ extension ChatSessionController {
         if queued.contains(where: { $0.id == way.one.id }) { self.way?.row = rows.next() }
     }
 
-    /// Stop before there is a turn. What has not left the queue is in the composer again at once, and the program goes on starting for the
-    /// next message. False when there is a turn to stop.
+    /// Stop before there is a turn. What the harness has not been given is in the composer again at once, with what waited behind it, and the
+    /// program goes on starting for the next message, or the model loading. False when there is a turn to stop.
     func takeBack() -> Bool {
         guard let way, way.failed == nil, transcript.openTurn == nil else { return false }
-        if queued.contains(where: { $0.id == way.one.id }) { unqueue() } else { self.way?.halted = true }
+        guard !way.handed || queued.contains(where: { $0.id == way.one.id }) else { self.way?.halted = true; return true }
+        opening = false
+        if !queued.contains(where: { $0.id == way.one.id }) {
+            givenBack.insert(way.row)
+            self.way = nil
+            underway = nil
+            queued.insert(way.one, at: 0)
+            line?.leave()
+            meter.gaveUp()
+        }
+        unqueue()
         return true
     }
-    /// Before the harness gets it: the person may have taken it back meanwhile.
-    func heeded() throws { if way?.halted == true { throw ChatTakenBack() } }
+    /// Before the harness gets it: the person may have taken it back meanwhile, and sent another. `row`: its own.
+    func heeded(_ row: String?) throws { if tookBack(row) { throw ChatTakenBack() } }
+    func tookBack(_ row: String?) -> Bool { row.map(givenBack.contains) == true }
 
     /// The harness did not start for the message that stands in the conversation. It stays there, with a card that says why, and waits for the
     /// person; what was written after it goes back into the composer. False where no message stands there: each goes back then.
@@ -124,9 +137,10 @@ extension ChatSessionController {
     func stumbled(_ words: String) -> Bool {
         guard var way, way.fresh, !way.halted, folderTrust == nil else { return false }
         opening = false
-        // That a program is gone says less than why, which is known a moment later.
-        if way.failed == nil || way.failed == chatWords(ChatEngineError.notRunning) { way.failed = words }
-        way.one.kept = true
+        // That a program is gone says less than why, which is known a moment before or after.
+        if way.failed == nil || words != chatWords(ChatEngineError.notRunning) { way.failed = words }
+        (way.one.kept, way.handed) = (true, false)
+        unanswered = nil
         self.way = nil
         underway = nil
         queued.removeAll { $0.id == way.one.id }
@@ -148,15 +162,21 @@ extension ChatSessionController {
 
     /// The harness starts again from a card that says why it did not, and the message that waits for it in the conversation goes.
     func startAgain() { if way?.failed != nil { tryAgain() } else { begin() } }
-    /// Try Again: the same message goes once more, and once, however often the button is pressed.
-    func tryAgain() {
-        guard way?.failed != nil, let place = queued.firstIndex(where: { $0.id == way?.one.id }) else { return }
+    /// The message under a card is to go: the card makes room for the line, with the time from now on, and for Stop. False where none stands there.
+    @discardableResult
+    func revive() -> Bool {
+        guard way?.failed != nil, let place = queued.firstIndex(where: { $0.id == way?.one.id }) else { return false }
         way?.failed = nil
         way?.began = Date()
         way?.told = false
         way?.one.kept = false
         queued[place].kept = false
         lostNoMore()
+        return true
+    }
+    /// Try Again: the same message goes once more, and once, however often the button is pressed.
+    func tryAgain() {
+        guard revive() else { return }
         sends += 1
         guard line?.enter(self) ?? true else { return }
         goOn()

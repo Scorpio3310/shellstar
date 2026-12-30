@@ -35,12 +35,15 @@ extension PickerState {
         ChatUnfollowed.details(unread, loss: loss, harness: harness, installed: installedVersions[harness.id])
     }
 
-    /// Open in Terminal on the card of a harness that can't be followed: the same conversation, or a new one in the same
-    /// row where the harness was lost before it had said which it is.
+    /// Open in Terminal on the card of a harness that can't be followed, or that did not start: the same conversation, or a new one in the same
+    /// row where the harness had not said yet which it is. A message that stood over the card waits here, and is over the composer once the chat is
+    /// back in the Chat view.
     func goOnInTerminal(_ chat: OpenChat) async {
         if chat.conversationID != nil { return await move(chat, to: .terminal) }
+        let held = KeptComposer(chat.conversation)?.forTerminal
         await chat.conversation?.end()
         guard chat.over, adopt(chat) else { return }
+        chat.heldComposer = held
         launch("new", tool: chat.tool, words: ChatSurface.terminalWords(chat.tool, permission: chat.conversation?.permission ?? .ask, effort: nil), replacing: chat)
     }
 }

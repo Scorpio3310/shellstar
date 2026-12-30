@@ -679,7 +679,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // What waits is written down here and not given to the harness on the way.
         controller.leaving = true
         // Before the program ends: a turn that is cut short gives its queue back to the composer as one message.
-        if next == .terminal { heldComposer = KeptComposer(controller)?.words }
+        if next == .terminal { heldComposer = KeptComposer(controller)?.forTerminal }
         conversation = nil
         controller.leave()
         if let id = controller.session, let pass = piped?.browserPass { viewPass = (id, pass.code) }
@@ -748,6 +748,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if phase == .starting { phase = .running }
         case .session(let id):
             if KeptChat.named(id) { session = id }
+        case .forgotten: session = nil
         case .title(let words):
             // As the harness named the conversation, or the person renamed it: the row says it.
             name(topic: words)

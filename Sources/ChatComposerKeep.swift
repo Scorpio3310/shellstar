@@ -120,7 +120,9 @@ extension ChatSessionController {
         guard let message = jumping else { return false }
         jumping = nil
         line?.pass()
+        booked = true
         Task {
+            booked = false
             do { try await carryOut(message) } catch {
                 queued.insert(message, at: 0)
                 unqueue()
@@ -214,7 +216,8 @@ struct KeptComposer: Codable, Equatable, Sendable {
             // Its notes are in its words by now, or still beside them.
             let own = ChatLineNote.parted(sent.text)
             var sent = ChatQueuedMessage(text: own.text, attachments: sent.attachments + own.notes.map { ChatAttachment($0) })
-            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true)
+            // One that it hasn't been given yet has surely not been read.
+            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: conversation.way?.handed ?? true)
             waiting.insert(sent, at: 0)
         }
         draft.fit(&room, others: waiting.prefix(Self.most).reduce(0) { $0 + $1.text.utf8.count + $1.attachments.compactMap(\.note).reduce(0) { $0 + $1.short.size } })
@@ -238,6 +241,12 @@ struct KeptComposer: Codable, Equatable, Sendable {
     /// Whether all its files are there: `restore` brings back only those.
     var whole: Bool { ([draft] + queued).allSatisfy { $0.files.allSatisfy { $0.path.isEmpty || fm.fileExists(atPath: $0.path) } } }
 
+    /// For the terminal, where the harness starts anew: what stood over a card waits for its Send once the chat is back.
+    var forTerminal: KeptComposer? {
+        guard var words else { return nil }
+        for place in words.queued.indices { words.queued[place].failed = nil }
+        return words
+    }
     /// What the person wrote and added, without what they took back in the Review sheet, which belongs to a conversation
     /// (`ChatLeft`). Nil when there is nothing.
     var words: KeptComposer? {

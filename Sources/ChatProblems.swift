@@ -462,7 +462,7 @@ struct ChatProblemCard: View {
             Button("Edit", action: change)
             Button("Allow…") { state.askEndpoint() }.buttonStyle(.borderedProminent)
         case .unstarted where cause == .server:
-            Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
+            Button("Open in Terminal") { Task { await state.goOnInTerminal(chat) } }
             ChatAgainButtons(change: change, again: again)
         case .failed, .unstarted:
             // One way on beside Try Again: freeing memory where that is what lacks, else what looks into the engine. While
@@ -495,7 +495,7 @@ struct ChatProblemCard: View {
         case .signIn:
             if newest {
                 // The step that comes next stands out: the terminal, to sign in there, then Try Again.
-                let terminal = Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
+                let terminal = Button("Open in Terminal") { Task { if stands { await state.goOnInTerminal(chat) } else { await state.move(chat, to: .terminal) } } }
                 let again = Button("Try Again") { if stands { conversation.tryAgain() } else { act { try await conversation.again(turn, afresh: true) } } }
                 if stands || conversation.canGoAgain(turn) { Button("Edit", action: change) }
                 if ChatProblem.visited(chat.leftChatView, session: conversation.session, turns: conversation.turns.count) {

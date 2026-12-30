@@ -1321,7 +1321,9 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "fence" { try await fence(temp); return }
         // SHELLSTAR_TEST_ONLY=underway runs the checks of a message between Return and the harness's word of it alone.
-        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "underway" { try await chatUnderway(); try await chatWays(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "underway" { try await chatUnderway(); try await chatWays(temp); try await chatSeconds(temp); return }
+        // SHELLSTAR_TEST_ONLY=seconds runs those of a second message or a command beside it alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "seconds" { try await chatSeconds(temp); return }
         // SHELLSTAR_TEST_ONLY=names runs those of them alone that look for a chat again in folders of every kind of name.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "names" { try await keptNames(temp); return }
         // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.

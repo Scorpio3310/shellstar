@@ -891,6 +891,25 @@ extension Tests {
                 && refused.turns.last?.stop == .endTurn && refused.draft.isEmpty && refused.turns.count == refused.turns.filter { !ChatSessionController.prompted($0) }.count + 1 && (run.asked > before || given["SHELLSTAR_LIVE_SERVER"] != nil), how(failed, refused) + " || " + how(went, refused))
         await refused.end()
 
+        // Another message is written while it starts again: it waits for the first one's turn, and each has its answer.
+        let two = run.chat(permission: ChatSessionController.standard(run.harness))
+        two.recorded = false
+        why = "It can't start in this check"
+        two.startRefusal = { why }
+        _ = await goes(two, "Say hello first", by: press(two, "Say hello first"))
+        why = nil
+        two.tryAgain()
+        press(two, "Say hello second")()
+        let waited = two.waitingRows.map(\.message.text)
+        func said(_ words: String) -> ChatTurn? { two.turns.first { $0.items.contains { if case .user(let message) = $0.content { ChatUndo.parted(message.text).text == words } else { false } } } }
+        _ = await run.until(patience) { said("Say hello second")?.stop != nil && !two.busy }
+        let answers = ["Say hello first", "Say hello second"].map { words in
+            said(words).map { turn in turn.stop == .endTurn && turn.items.contains { if case .assistant(let text) = $0.content { !text.text.isEmpty } else { false } } } ?? false
+        }
+        run.say("a second one while it starts again", waited == ["Say hello second"] && answers == [true, true] && said("Say hello first")?.id != said("Say hello second")?.id && two.queued.isEmpty && two.draft.isEmpty,
+                "waited \(waited), answered \(answers), \(two.turns.map { String(describing: $0.stop) }), \(run.last(two))")
+        await two.end()
+
         // Its program goes at once.
         let killed = run.chat(permission: ChatSessionController.standard(run.harness))
         killed.recorded = false

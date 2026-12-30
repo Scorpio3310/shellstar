@@ -1360,6 +1360,8 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     var stopped = false
     /// The chat is on its own and went in circles: once the model has read this, what it repeats counts afresh (`ChatSessionController.tellAlone`).
     var afresh = false
+    /// The command that it is, where it was chosen or written as one of the harness's. After a quit it is found by its name again.
+    var command: ChatCommand? = nil
     /// The app's own: a failure of the project's check that goes back (`CheckMessage`).
     var returned: Bool { CheckMessage.isOne(text) }
     /// What the person wrote, on lines in Review too: by that it is found in the records.
@@ -1780,7 +1782,9 @@ extension ChatSessionController {
             queue()
             return sendResting(all: false)
         }
-        var text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
+        // Behind the one that has the next turn. At its end this one goes, or it comes back to the composer with it.
+        if transcript.openTurn == nil, onItsWay { return queue() }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
         sends += 1
@@ -1788,34 +1792,21 @@ extension ChatSessionController {
         // goes once the program is ready: a message that left the composer and showed nowhere looked lost.
         if runningEngine == nil, editing == nil {
             let waiting = ChatQueuedMessage(text: text, attachments: files)
-            // The first of them stands in the conversation from now on (ChatWay.swift), and only the others over the composer.
-            if way == nil, held == nil, queued.isEmpty { stand(waiting, fresh: true) }
-            queued.append(waiting)
-            do { _ = try await ready() } catch {
-                // It stays there, with a card that says why. A program that could not start gives every other message that waited for
-                // it back to the composer, in the order sent and before what is written there now: the first to hear of it lost the
-                // others (code review 2).
-                if !stumbled(over: error) {
-                    opening = false
-                    unqueue()
-                }
-                throw error
-            }
-            // Taken out, changed or sent with Send Now meanwhile. The messages sent while it started go in the order
-            // sent: the first now, the rest as a turn's queue goes, once the turn the first began has ended. Each one
-            // waited on its own, and the one that woke first was not always the first sent (QA round 4, N1). One that a
-            // quit had left in the queue goes before them: it kept this one from ever going.
-            guard queued.contains(where: { $0.id == waiting.id }), !opening else { return }
+            // One that a quit had left in the queue goes before it: it kept this one from ever going.
+            let again = revive()
             release(all: false)
-            let first = queued[queued.firstIndex { !$0.kept } ?? 0]
-            leaves([first], as: first)
-            (text, files) = (first.text, first.attachments)
-            opening = true
+            queued.append(waiting)
+            // The first of them stands in the conversation from now on (ChatWay.swift), and only the others over the composer. They go in the
+            // order sent, each once the turn of the one before has ended. Did the program not start, the first stays where it stands, with a card
+            // that says why, and the others come back to the composer, before what is written there now (code review 2).
+            if held == nil, !again, let first = queued.first(where: { !$0.kept }) { stand(first, fresh: true) }
+            return try await proceed(person: true)
         }
         do {
             if let editing {
                 between = ChatQueuedMessage(text: text, attachments: files)
-                defer { between = nil }
+                proceeds = true
+                defer { (between, proceeds) = (nil, false) }
                 try await rewind(editing)
             }
             try await send(text, attachments: files)
@@ -1842,7 +1833,7 @@ extension ChatSessionController {
                 giveBack(text, files)
                 throw error
             }
-        } else if held != nil || underway != nil || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
+        } else if held != nil || transcript.openTurn == nil && onItsWay || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
             // Behind what waits for the engine too: it would overtake it.
             queue(adds ? .step : .end)
         } else {

@@ -67,7 +67,7 @@ extension ChatSessionController {
     }
 
     /// No turn runs and nothing is on its way: the conversation can go back.
-    var still: Bool { transcript.openTurn == nil && queued.isEmpty && phase != .starting }
+    var still: Bool { transcript.openTurn == nil && queued.isEmpty && phase != .starting && !onItsWay }
 
     /// Whether the person's message `id` can be written again: the harness can go back (`ChatCapabilities.rewind`), and
     /// no turn runs. A harness that goes back by turns takes only a message that begins its turn, not one sent into a

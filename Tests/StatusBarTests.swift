@@ -106,7 +106,8 @@ extension Tests {
             let says = engine.has(.livePace), words = engine.called + (engine.local ? "" : " elsewhere")
             var catalog = oneModel, services = inert
             catalog.engine = engine.name
-            if !engine.has(.details) { catalog.models[0].size = nil; catalog.models[0].footprint = nil }
+            // Only an engine that says what its models take says it of this one: llama-server and LM Studio list the weights alone, and others nothing.
+            if !engine.has(.memory) { (catalog.models[0].size, catalog.models[0].footprint) = (engine.has(.details) ? 17 << 30 : nil, nil) }
             let pace = Shared<[String: Pace]?>(says ? [medium: Pace(generation: 52, prompt: 900)] : nil)
             services.pace = { _ in pace.get() }
             services.server = { _, _ in 7 << 30 }

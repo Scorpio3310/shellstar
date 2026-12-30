@@ -791,17 +791,20 @@ extension Tests {
             check(await secondSent(start.last) == ["send Which beans?", "send " + words, "send And water?"] && secondCount(talk, "And water?") == 1, "and goes once \(words) is through: \(await secondSent(start.last))")
             await talk.end()
         }
-        // One that the harness does at once is no message, and doesn't come and go in the column.
-        let start = SecondStart("codex"), talk = start.talk
+        // One that the harness does at once is no message, and doesn't come and go in the column. The stand-in says nothing back of it.
+        let start = SecondStart("codex", saysLate: true), talk = start.talk
         start.gate.go()
         start.send("Which beans?")
+        _ = await secondSoon { await start.last?.asked.contains("send Which beans?") == true }
+        await start.last?.says()
         _ = await secondSoon { talk.busy }
         await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
         _ = await secondSoon { !talk.busy }
         start.give(ChatCommand(name: "new", description: "", kind: .engine))
         var seen = false
         _ = await secondSoon { seen = seen || secondCount(talk, "/new") > 0; return await secondSent(start.last).last == "send /new" }
-        check(!seen && !talk.nextTaken, "/new in a chat that runs goes at once and stands nowhere: \(seen), \(await secondSent(start.last))")
+        await secondRest()
+        check(!seen && secondCount(talk, "/new") == 0 && !talk.nextTaken, "/new in a chat that runs goes at once and stands nowhere: \(seen), \(await secondSent(start.last))")
         await talk.end()
     }
 

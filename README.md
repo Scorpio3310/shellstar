@@ -11,7 +11,7 @@
 
 <p align="center"><a href="https://github.com/Scorpio3310/shellstar/releases/latest"><img src="https://img.shields.io/badge/Download-Shellstar%20for%20Mac-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Shellstar for Mac"></a></p>
 
-<p align="center">Free and open source, under the MIT licence. For an Apple silicon Mac with macOS 26 or later.<br>You bring the agent and the model, on <a href="https://github.com/jundot/omlx">oMLX</a>, <a href="https://ollama.com">Ollama</a>, LM Studio or llama-server.</p>
+<p align="center">Free and open source, under the MIT licence. For an Apple silicon Mac with macOS 26 or later.<br>You bring the agent and the model, on <a href="https://github.com/jundot/omlx">oMLX</a>, <a href="https://ollama.com">Ollama</a>, <a href="https://github.com/incoai/splash">Splash</a>, LM Studio or llama-server.</p>
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
@@ -34,7 +34,7 @@ A coding agent is the program that lets a model work in your project: read the f
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.png">
-  <img src="docs/images/how-it-works-light.png" alt="How the parts fit together. On your Mac: Shellstar, with your chats, what each one does and what it reaches, stands around the agent, such as Claude Code, Codex or OpenCode, which reads and changes your files and runs the tests. The agent talks to the engine, such as oMLX, Ollama, LM Studio or llama-server, which runs the model you chose. You bring the agent, the engine and the model. One line leaves the Mac, from the agent through the switch Block Internet to the internet, for pages, packages and statistics: listed for each chat, or blocked" width="840">
+  <img src="docs/images/how-it-works-light.png" alt="How the parts fit together. On your Mac: Shellstar, with your chats, what each one does and what it reaches, stands around the agent, such as Claude Code, Codex or OpenCode, which reads and changes your files and runs the tests. The agent talks to the engine, such as oMLX, Ollama, Splash, LM Studio or llama-server, which runs the model you chose. You bring the agent, the engine and the model. One line leaves the Mac, from the agent through the switch Block Internet to the internet, for pages, packages and statistics: listed for each chat, or blocked" width="840">
 </picture></p>
 
 The engine can go online too, for models or a web search. A chat with **Block Internet** can't use it for that.
@@ -47,7 +47,7 @@ The engine can go online too, for models or a web search. A chat with **Block In
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
   <img src="docs/images/why-local-light.png" alt="The foot of a chat at work: the composer with the harness, the model with a green dot, as it is in memory, the effort High and Ask First, Aster over it, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
-</picture><br><b>Runs on your Mac</b><br>The model runs on oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
+</picture><br><b>Runs on your Mac</b><br>The model runs on oMLX, Ollama, Splash or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
@@ -245,9 +245,9 @@ MIT. See [LICENSE](LICENSE). SwiftTerm is MIT as well, with its notice in [THIRD
 
 - [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) by Miguel de Icaza: the terminal every chat runs in, built through `TerminalKit/` and linked into the app.
 - [oMLX](https://github.com/jundot/omlx): the engine Shellstar starts first, whose `omlx-cli launch` sets up the harnesses for its models. The layout of this README follows oMLX's.
-- [Ollama](https://ollama.com), [llama.cpp](https://github.com/ggml-org/llama.cpp)'s llama-server and [LM Studio](https://lmstudio.ai): the other engines Shellstar can run chats on.
+- [Ollama](https://ollama.com), [Splash](https://github.com/incoai/splash), [llama.cpp](https://github.com/ggml-org/llama.cpp)'s llama-server and [LM Studio](https://lmstudio.ai): the other engines Shellstar can run chats on.
 - The harnesses it starts: Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose.
 
 ## Not affiliated
 
-This is an independent project. It is not made, endorsed or supported by Anthropic, OpenAI, GitHub, Alibaba's Qwen team, Mistral AI or Nous Research, nor by the people behind OpenCode, OpenClaw, Pi, Oh My Pi, Goose, oMLX, Ollama, llama.cpp or LM Studio. Claude and Claude Code are trademarks of Anthropic; the names of the other harnesses, engines and models belong to their owners.
+This is an independent project. It is not made, endorsed or supported by Anthropic, OpenAI, GitHub, Alibaba's Qwen team, Mistral AI or Nous Research, nor by the people behind OpenCode, OpenClaw, Pi, Oh My Pi, Goose, oMLX, Ollama, Splash, llama.cpp or LM Studio. Claude and Claude Code are trademarks of Anthropic; the names of the other harnesses, engines and models belong to their owners.

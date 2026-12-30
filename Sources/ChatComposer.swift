@@ -670,7 +670,9 @@ struct ChatComposerFoot: View, @MainActor Equatable {
                 if running { ChatStopButton(quiet: sending != nil, rests: conversation.stopRests, again: conversation.halted != nil) { chat.interrupt() } }
                 if sending != nil || !running {
                     ChatSendButton(sending: sending, name: chat.harness.name, short: page != nil && sending != .insert || !room.word, later: later ? runLater : nil,
-                                   queue: sending?.answers == true || sending == .add ? { conversation.queue() } : nil, action: send)
+                                   queue: sending?.answers == true || sending == .add ? {
+                                       Task.immediate { await conversation.asked { try conversation.barred(conversation.attachments); conversation.queue() } }
+                                   } : nil, action: send)
                 }
             }
             .layoutPriority(1)

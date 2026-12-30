@@ -141,6 +141,35 @@ extension Tests {
         let free = why
         do { try await claude.send("Look", attachments: [ChatAttachment(path: shop.path + "/shot.png", kind: .image)]) } catch { why = chatWords(error) }
         check(free.isEmpty && why.hasPrefix("shot.png is a link that leads out"), "and for a picture that the app itself would open: \(free) \(why)")
+        // Written by the person while the first one's turn is still to begin, or runs: they hear it at once, and the words stay in the field.
+        let shot = ChatAttachment(path: shop.path + "/shot.png", kind: .image)
+        let starts = talk("claude")
+        starts.startRefusal = { try? await Task.sleep(for: .milliseconds(300)); return nil }
+        starts.draft = "First"
+        Task.immediate { await starts.asked { try await starts.enter() } }
+        for (chat, when) in [(claude, "behind another message"), (starts, "while the harness starts")] {
+            (chat.draft, chat.attachments) = ("Look", [shot])
+            await chat.asked { try await chat.enter() }
+            check(chat.refusal?.hasPrefix("shot.png is a link that leads out") == true && chat.draft == "Look" && chat.attachments.map(\.path) == [shot.path] && !chat.queued.contains { $0.text == "Look" },
+                  "The person hears it at once, \(when), and the words stay in the field: \(chat.refusal ?? "nothing"), \(chat.draft), \(chat.queued.map(\.text))")
+        }
+        // One that a link was put in the place of while it waited: it comes back as it is to go, with why, and isn't sent.
+        await starts.end()
+        let stand = FakeChatEngine(harness: "claude"), waits = ChatSessionController(harness: "claude", folder: shop.path, model: "m") { _ in stand }
+        waits.keptTo = { KeptFiles(readable: [shop.path, aside], into: aside, tells: false, aside: true) }
+        try await waits.send("First")
+        _ = await soon { waits.busy && waits.underway == nil }
+        try "png".write(toFile: shop.path + "/mine.png", atomically: true, encoding: .utf8)
+        waits.queued = [ChatQueuedMessage(text: "Then look", attachments: [ChatAttachment(path: shop.path + "/mine.png", kind: .image)])]
+        unlink(shop.path + "/mine.png")
+        symlink(desk.path + "/label.png", shop.path + "/mine.png")
+        await stand.say(.turnEnded(.endTurn, usage: nil))
+        _ = await soon { waits.draft == "Then look" }
+        let went = await stand.asked.filter { $0.hasPrefix("send") }
+        check(waits.draft == "Then look" && waits.attachments.count == 1 && waits.queued.isEmpty && waits.notice?.hasPrefix("mine.png is a link that leads out") == true && went == ["send First"],
+              "One that waited comes back with why as it is to go, and isn't sent: \(waits.draft), \(waits.notice ?? "no word"), \(went)")
+        unlink(shop.path + "/mine.png")
+        await waits.end()
         unlink(shop.path + "/shot.png")
         why = ""
         do { _ = try LooseFiles.bring(shop.path + "/readme.txt", named: "readme.txt", into: aside, aside: true, inside: shop.path) } catch { why = error.words }

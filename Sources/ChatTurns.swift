@@ -437,8 +437,9 @@ extension ChatSessionController: ChatInLine {
         Task {
             booked = false
             do { try await proceed() } catch {
-                // Why they did not go, where the composer has them back: another program has the conversation open.
-                if case ChatEngineError.refused(let why) = error, way?.failed == nil { note(why) }
+                // Why they did not go, where the composer has them back: another program has the conversation open, or a file is none to send.
+                guard way?.failed == nil else { return }
+                if case ChatEngineError.refused(let why) = error { note(why) } else if error is LooseFiles.Refusal { note(chatWords(error)) }
             }
         }
     }
@@ -448,8 +449,9 @@ extension ChatSessionController: ChatInLine {
     /// The one road on which what waits goes to the harness, for one at a time. The message that stands in the conversation goes alone, and the
     /// others at the end of its turn. Without one, all that waited as this was asked goes as one message, as the terminals send their queues; a
     /// command goes alone. What is kept waits on. Each stays in the queue, where it can still be taken out, until the program has been seen to run.
-    /// What does not go is given back to the composer. `person`: they press Return, and are there to take it out of it.
-    func proceed(person: Bool = false) async throws {
+    /// What does not go is given back to the composer. `person`: they press Return, and are there to take it out of it. `command`: theirs, whose
+    /// words are put back by whoever sent it, once (`ChatComposer.act`, `sendNow`).
+    func proceed(person: Bool = false, command own: UUID? = nil) async throws {
         guard !proceeds, !aside, underway == nil else { return }
         proceeds = true
         let chosen = Set(queued.filter { !$0.kept }.map(\.id))
@@ -480,7 +482,7 @@ extension ChatSessionController: ChatInLine {
             meter.gaveUp()
             // The one that stands in the conversation stays there, with a card that says why.
             if way?.failed != nil || (person || mayStart == nil) && stumbled(over: error) { throw error }
-            queued = waiting + queued
+            queued = (waiting + queued).filter { $0.id != own }
             // Nobody is there to take them out of the composer: they stay where they are.
             if mayStart != nil, !person { keepQueue() } else { unqueue() }
             throw error

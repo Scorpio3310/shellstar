@@ -1824,6 +1824,7 @@ extension ChatSessionController {
     /// Return in the composer: sends the message, and while a turn runs adds it to what the model does: it is read after the step
     /// under way, as in the terminals of most harnesses. While a card waits, what the composer holds answers it (see `reply`).
     func enter() async throws {
+        try barred(attachments)
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         if answering != nil || questioned != nil, !text.isEmpty || !files.isEmpty {
             draft = ""

@@ -17,7 +17,7 @@
 
 shopt -s extglob
 
-VERSION="1.0.9"
+VERSION="1.0.10"
 APP_TITLE="Shellstar"
 
 # ── paths ───────────────────────────────────────────────────────────────────
@@ -1947,6 +1947,8 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
        && [[ ${MODEL_LIMITS[MODEL_INDEX]} =~ ^[0-9]+$ ]]; then
       RUN_OUT=$(( MODEL_LIMITS[MODEL_INDEX] / 4 )); ((RUN_OUT > 32000)) && RUN_OUT=32000; ((RUN_OUT < 1024)) && RUN_OUT=1024
     fi
+    RUN_AT=""
+    if [ "$ENGINE" = omlx ] && [ "$TOOL" = vibe ] && ((MODEL_INDEX >= 0)); then RUN_AT=$(vibe_at "${MODEL_LIMITS[MODEL_INDEX]}"); fi
     RUN_AGENTS=""
     if [ "$ENGINE" = omlx ] && [ "$TOOL" = claude ] && [ -z "${CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS:-}" ]; then RUN_AGENTS=$(agents_at_once); fi
     # What follows "--" goes to the harness as it is: first the launcher's own words for going on
@@ -1996,6 +1998,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
     ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } &&
+      { [ -z "$RUN_AT" ] || export VIBE_AUTO_COMPACT_THRESHOLD=$RUN_AT; } &&
       { [ -z "$RUN_AGENTS" ] || export CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS=$RUN_AGENTS; } && network_proxy &&
       engine_only && clear_of_project "$dir" && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
@@ -2061,6 +2064,14 @@ embedded_chat() {  # DIR ARGS… — does not return
   exit "$rc"
 }
 
+# From how many tokens on Mistral Vibe compacts a conversation by itself, for a window of this size: a quarter of it stays free, or 60,000 tokens
+# where that is less, as the app's recipe has it on the other engines (Recipe.vibeCompacts). oMLX tells Vibe the window alone, and Vibe would compact
+# at 256,000 at most, and at half of a small window. Nothing where the window isn't known, is too small for Vibe, or the person has a figure of their own.
+vibe_at() {  # WINDOW
+  [ -z "${VIBE_AUTO_COMPACT_THRESHOLD:-}" ] && [[ $1 =~ ^[0-9]+$ ]] && (($1 >= 13334)) || return 0
+  local at=$(($1 - ($1 + 3) / 4)); (($1 - 60000 > at)) && at=$(($1 - 60000)); printf '%s' "$at"
+}
+
 # How many agents of a Claude Code workflow work at once on this Mac's engine, by its memory: the helper's steps for the
 # other engines (EngineRun.agents).
 agents_at_once() {
@@ -2071,6 +2082,7 @@ agents_at_once() {
 # Runs beside the script, in a subshell of its own, and becomes the tool.
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
+  [ -z "${RUN_AT:-}" ] || export VIBE_AUTO_COMPACT_THRESHOLD=$RUN_AT
   [ -z "${RUN_AGENTS:-}" ] || export CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS=$RUN_AGENTS
   # The engine runs outside the chat's sandbox, and would send a cloud model's prompts out all the same. The helper refuses
   # such a model when it is told, and tells the harness nothing of it. oMLX has none.

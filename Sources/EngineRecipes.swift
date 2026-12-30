@@ -493,8 +493,10 @@ enum Recipe {
     }
     /// From how many tokens on Vibe compacts a conversation. By itself it keeps 60,000 tokens free, or in a small window half of it: with 80K it
     /// compacts at 41,000, of which its own prompt takes 26,000, so that a chat does little else. A quarter of the window is room enough for the
-    /// summary (`threshold_bounds` in Vibe 3.2.9 asks for that, and for 24,000 at most). Vibe's own figure stays where it is the larger, and so does its 256,000 at most.
-    static func vibeCompacts(_ context: Int) -> Int { min(256_000, max(context - (context + 3) / 4, context - 60_000)) }
+    /// summary (`threshold_bounds` in Vibe 3.2.9 asks for that, and for 24,000 at most). Vibe's own figure stays where it is the larger, but not its 256,000 at
+    /// most: a chat with a window of a million would be cut at a quarter of what the bar says. Who wants less chooses a shorter window. The script has
+    /// the same for oMLX's own start (`vibe_at`).
+    static func vibeCompacts(_ context: Int) -> Int { max(context - (context + 3) / 4, context - 60_000) }
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the
     /// person's own config.toml, which stays as it is. In a chat in the window Vibe runs the app's helper for the key (its
     /// provider's `credential_command`); otherwise the key is in the variable that `api_key_env_var` names.

@@ -131,8 +131,9 @@ extension Tests {
         // Vibe refuses, or moves, a figure outside of its own bounds: half of the window, 50,000 at most, and what a summary needs left free.
         check([16_384, 40_960, 65_536, 81_905, 131_072, 262_144, 1_048_576].allSatisfy { window in
             let at = Recipe.vibeCompacts(window), least = max(min(50_000, window / 2), 10_000), most = window - min(24_000, (window + 3) / 4)
-            return (least ... most).contains(at) && at >= min(256_000, window - 60_000)
-        } && Recipe.vibeCompacts(81_905) == 61_428 && Recipe.vibeCompacts(1_048_576) == 256_000, "Vibe compacts at three quarters of a small window, not at half of it")
+            return (least ... most).contains(at) && at >= window - 60_000
+        } && Recipe.vibeCompacts(81_905) == 61_428 && Recipe.vibeCompacts(262_144) == 202_144 && Recipe.vibeCompacts(1_048_576) == 988_576,
+              "Vibe compacts at three quarters of a small window, not at half of it, and near the end of a large one, not at a quarter: \(Recipe.vibeCompacts(1_048_576))")
         check(unkeyedVibe.environment["SHELLSTAR_ENGINE_KEY"] == "shellstar" && decoded(unkeyedVibe.environment["VIBE_MODELS"]).first?["max_context_length"] == nil,
               "On an engine without a key Vibe sends one that says nothing, and without a known window it gets none")
 

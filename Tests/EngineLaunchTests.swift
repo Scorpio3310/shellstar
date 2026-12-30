@@ -213,6 +213,14 @@ extension Tests {
               && started("ollama", "claude", sets: ["A=1"], temporary: "/nowhere") == "refused\n", "One that cannot get what it is to start with is not started")
         check(try fm.contentsOfDirectory(atPath: kept.path).isEmpty, "and no stand-in stays behind")
 
+        // oMLX tells Mistral Vibe the window and not where to compact: the script does, and at the same point as the app's recipe.
+        for window in [13_000, 16_384, 40_960, 81_905, 131_072, 262_144, 1_048_576] {
+            let at = try scriptPart(["vibe_at() {"], "vibe_at \(window)", environment: ["PATH": path]).output.trimmingCharacters(in: .whitespacesAndNewlines)
+            check(at == (window < 13_334 ? "" : String(Recipe.vibeCompacts(window))), "The script has Vibe compact where the app has it, with a window of \(window): \(at)")
+        }
+        check(try scriptPart(["vibe_at() {"], "vibe_at -", environment: ["PATH": path]).output.isEmpty && scriptPart(["vibe_at() {"], "vibe_at 1048576", environment: ["PATH": path, "VIBE_AUTO_COMPACT_THRESHOLD": "90000"]).output.isEmpty,
+              "not without a known window, and not over a figure of the person's own")
+
         // The app's helper keeps Codex's own instructions by its program, so it asks the program and not a stand-in.
         let stand = dir.appendingPathComponent("shellstar-start.abc"), asked = dir.appendingPathComponent("asked")
         let values = EngineRun.beyondStandIn(["PATH": stand.path + ":" + path, "HOME": dir.path])

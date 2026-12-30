@@ -141,7 +141,7 @@ extension PickerState {
         if let draft = failure.draft { splashDesk.lacks(draft, for: SplashShelf.beside(target.site).first { $0.id == id } ?? SplashModel(id: id)) }
         if failure.kind == "context_budget", let asked = SplashShelf.model(id, target.site)?.context {
             // In whole K, as it is chosen.
-            splashDesk.narrow = .init(model: id, asked: asked, fits: failure.fits.map { $0 >> 10 << 10 }.flatMap { $0 > 0 && $0 < asked ? $0 : nil }, asker: asker)
+            splashDesk.narrow = .init(model: id, asked: asked, fits: failure.fits.map { ($0 >> 10) << 10 }.flatMap { $0 > 0 && $0 < asked ? $0 : nil }, asker: asker)
         }
         guard failure.memory else { return "" }
         let held = heldBeside(target)

@@ -125,7 +125,7 @@ struct SplashFailure: Equatable, Sendable {
         case "memory_budget" where bound == "device_memory" && needs != nil && budget != nil:
             return "\(model) needs \(Catalog.bytes(needs!)) of memory, and this Mac can give it \(Catalog.bytes(budget!)). Choose a smaller model."
         case "memory_budget", "host_memory", "command_memory": return "There isn’t enough free memory for \(model) now."
-        case "context_budget": return fits.map { "There is memory for a context window of \(Catalog.size($0 >> 10 << 10)) at the most for \(model) now." } ?? "There isn’t enough memory for the context window that you chose for \(model)."
+        case "context_budget": return fits.map { "There is memory for a context window of \(Catalog.size(($0 >> 10) << 10)) at the most for \(model) now." } ?? "There isn’t enough memory for the context window that you chose for \(model)."
         case "port": return "Splash could not listen at its port. Try again."
         case "upgrade": return "Splash is being updated. Try again once that is done."
         case "device": return "Splash can’t run on this Mac: \(said)\(end)"

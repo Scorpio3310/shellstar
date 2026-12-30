@@ -514,7 +514,7 @@ extension Tests {
         try rig.list(qwen)
         /// What the server says of itself from now on.
         func says(_ active: [[String: Any]], _ more: [String: Any] = [:]) throws {
-            try JSONSerialization.data(withJSONObject: ["active": active].merging(more) { $1 }).write(to: rig.dir.appendingPathComponent("status.json"), options: .atomic)
+            try JSONSerialization.data(withJSONObject: (["active": active, "released": false] as [String: Any]).merging(more) { $1 }).write(to: rig.dir.appendingPathComponent("status.json"), options: .atomic)
         }
         try says([])
         var services = inert

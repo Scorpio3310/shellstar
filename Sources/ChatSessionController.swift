@@ -1188,11 +1188,12 @@ final class ChatSessionController {
     /// was started again before it had it goes to the next.
     private func standing(_ row: String?, _ work: () async throws -> Void) async throws {
         for left in (0 ..< 4).reversed() {
-            let run = runs
+            // The run it goes to: the one that is there, or the next.
+            let run = engine == nil ? runs + 1 : runs
             do { return try await work() } catch {
                 // The person has it back, and whatever came of it after that is no news to them.
                 if error is ChatTakenBack || tookBack(row) { return }
-                if left > 0, error as? ChatEngineError == .notRunning, way?.failed == nil, restarting != nil || runs != run { continue }
+                if left > 0, error as? ChatEngineError == .notRunning, way?.failed == nil, restarting != nil || engine != nil && runs > run { continue }
                 stumbled(over: error)
                 underway = nil
                 throw error

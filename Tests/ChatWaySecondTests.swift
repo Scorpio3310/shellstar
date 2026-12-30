@@ -553,6 +553,14 @@ extension Tests {
         check(await secondSent(start.last) == ["send Which beans?", "send Continue from where you stopped."], "and the other at its turn's end: \(await secondSent(start.last))")
         await talk.end()
 
+        // Sent by the app into a chat whose harness doesn't start: it is started once, not again and again.
+        let once = SecondStart("pi")
+        once.why = "Pi stopped (exit code 1)."
+        once.gate.go()
+        let refused = (try? await once.talk.send("Go on")) == nil
+        await secondRest()
+        check(refused && once.count == 1 && once.talk.phase == .ended(error: "Pi stopped (exit code 1)."), "A start that fails is tried once: \(once.count), \(once.talk.phase)")
+
         // Send Anyway lets the first go, past the other chat, and the second waits all the same.
         let turns = ChatTurns(), other = UUID(), me = UUID(), engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) })
         turns.facts = { [ChatTurns.Fact(id: other, name: "design-system", folder: "/a", engine: engine, state: .working), ChatTurns.Fact(id: me, name: "coffee", folder: "/b", engine: engine)] }

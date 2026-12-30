@@ -304,7 +304,7 @@ enum SettingsCatalog {
                     keywords: ["config", "files", "SHELLSTAR_CONFIG_DIR", "Finder", "path"]),
         SettingText(id: "reset", pane: .about, section: "Settings", title: "Reset to Defaults",
                     detail: "Every choice here back as it was at first. Projects and sites stay.",
-                    help: "The choices in \(resetPanes) go back to how they were at first, and so does Update Channel. The index of Search Inside Chats is deleted. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
+                    help: "The choices in \(resetPanes) go back to how they were at first, and so does Update Channel. The index of Search Inside Chats is deleted. The theme chosen for Your Own is as Colour again, and its file as it was is kept in the folder \(ThemeFolder.aside). Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
                     keywords: ["defaults", "restore", "factory"]),
     ]
 

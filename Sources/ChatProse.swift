@@ -96,18 +96,23 @@ enum ChatProse {
 
     // MARK: Where a block stands
 
+    /// The most that one list or quote stands in, however large its text is.
+    private static let furthest: CGFloat = 40
+
     /// How far in the words of what stands in these items and quotes begin.
     static func indent(_ place: [ChatMarkdown.Level], size: CGFloat, _ theme: ChatTheme = .plain) -> CGFloat {
         place.isEmpty ? 0 : place.reduce(0) { $0 + indent($1, size: size, theme) }
     }
     private static func indent(_ level: ChatMarkdown.Level, size: CGFloat, _ theme: ChatTheme) -> CGFloat {
-        let measure = theme.measure
+        let measure = theme.measure, usual = ChatMeasure.standard
+        /// A theme may have them stand in further, but not so far that six lists in one another leave no room for words in a narrow column.
+        func far(_ own: CGFloat, _ usual: CGFloat) -> CGFloat { min(ChatMeasure.at(size, own), max(ChatMeasure.at(size, usual), furthest)) }
         switch level {
-        case .quote: return ChatMeasure.at(size, measure.quote)
-        case .item(let list) where list.figures < 2: return ChatMeasure.at(size, list.figures == 0 ? measure.bullet : measure.number)
+        case .quote: return far(measure.quote, usual.quote)
+        case .item(let list) where list.figures < 2: return list.figures == 0 ? far(measure.bullet, usual.bullet) : far(measure.number, usual.number)
         case .item(let list):
             let label = NSAttributedString(string: String(repeating: "0", count: list.figures) + ".", attributes: [.font: theme.look.line.face.figures(size, .medium)])
-            return max(ChatMeasure.at(size, measure.number), ceil(label.size().width) + ChatMeasure.at(size, measure.gap))
+            return max(far(measure.number, usual.number), ceil(label.size().width) + ChatMeasure.at(size, measure.gap))
         }
     }
     /// Where the bars of the quotes among them stand.

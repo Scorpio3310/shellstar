@@ -44,6 +44,31 @@ enum ChatFace: Hashable, Sendable {
         return NSFont(descriptor: font.fontDescriptor.addingAttributes([.featureSettings: [even]]), size: size) ?? font
     }
 
+    /// Whether one can write with it. In a font of signs, such as Webdings, every letter is a picture, and in some there is nothing to see at all.
+    var lettered: Bool {
+        guard case .family(let name) = self else { return true }
+        let font = Self.installed(name, 14, .regular) as CTFont
+        // The class that a font gives itself is in the last four bits: 12 is for signs.
+        guard CTFontGetSymbolicTraits(font).rawValue >> 28 != 12, !Self.symbols(font) else { return false }
+        let letters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: letters.count)
+        CTFontGetGlyphsForCharacters(font, letters, &glyphs, letters.count)
+        let own = glyphs.filter { $0 != 0 }
+        // One for another script has letters of that, as those for Arabic and Hebrew, and these come from the system's.
+        guard !own.isEmpty else { return !(CTFontCopyCharacterSet(font) as NSCharacterSet as CharacterSet).isDisjoint(with: .letters) }
+        // Capitals may stand for the small ones, but not one shape for all, and each is to be seen.
+        return Set(own).count * 2 >= own.count && own.allSatisfy { glyph in
+            var glyph = glyph
+            return !CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, nil, 1).isEmpty
+        }
+    }
+    /// Whether the font says of itself that its places are signs' and not letters': a table for symbols among those of its characters.
+    private static func symbols(_ font: CTFont) -> Bool {
+        guard let table = CTFontCopyTable(font, CTFontTableTag(kCTFontTableCmap), []) as Data?, table.count >= 4 else { return false }
+        func number(_ at: Int) -> Int { at + 1 < table.count ? Int(table[table.startIndex + at]) << 8 | Int(table[table.startIndex + at + 1]) : -1 }
+        return (0 ..< max(0, min(number(2), 64))).contains { number(4 + $0 * 8) == 3 && number(6 + $0 * 8) == 0 }
+    }
+
     /// The upright letters of a family whose weight is the nearest. A reply that comes asks for them at every word.
     private static func installed(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
         let key = "\(name) \(size) \(weight.rawValue)" as NSString

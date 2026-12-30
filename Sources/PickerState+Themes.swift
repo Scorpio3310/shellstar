@@ -10,6 +10,7 @@ extension PickerState {
 
     /// One change of the themes after another, away from the main thread. What it says it chose is chosen and shown.
     private func changeThemes(_ words: String, _ change: @escaping @Sendable (Store) throws -> String?, then: (@MainActor (String?) -> Void)? = nil) {
+        keepWaitingInks()
         themeSaves += 1
         enqueue { [self] in
             let store = store
@@ -32,7 +33,7 @@ extension PickerState {
         guard file != themes.file else { return }
         let first = firstTheme()
         changeThemes("Could not choose the theme.") { store in
-            try first?.write(store)
+            _ = try first?.write(store)
             try store.setTheme(file)
             return file
         }
@@ -49,39 +50,42 @@ extension PickerState {
     /// The four colours as a file, before another theme takes their place: chosen once, they aren't lost.
     private func firstTheme(always: Bool = false) -> FirstTheme? {
         guard themes.file == nil, always || readingInks != .standard else { return nil }
-        let name = ThemeFolder.free(ThemeKeeper.first, among: themes.all)
-        return FirstTheme(name: name, text: ThemeFile.whole(ownTheme, name: name))
+        return FirstTheme(theme: ownTheme, known: themes.all)
     }
     struct FirstTheme: Sendable {
-        var name: String, text: String
-        var file: String { ThemeFolder.file(name) }
-        func write(_ store: Store) throws { try store.locked { try store.themes.put(text, in: file) } }
+        var theme: ChatTheme, known: [ThemeKeeper.Theme]
+        /// The themes there are then, the new one last.
+        func write(_ store: Store) throws -> [ThemeKeeper.Theme] { known + [try Self.add(ThemeKeeper.first, known, store) { ThemeFile.whole(theme, name: $0) }] }
+        static func add(_ name: String, _ known: [ThemeKeeper.Theme], _ store: Store, _ text: (String) throws -> String) throws -> ThemeKeeper.Theme {
+            var made: ThemeKeeper.Theme?
+            try store.locked { made = try store.themes.add(name, among: known, text) }
+            guard let made else { throw LauncherError.locked }
+            return made
+        }
     }
 
     /// A copy of the one that is shown.
     func newTheme() {
-        let first = firstTheme(always: true), shown = themes.file, theme = ownTheme
-        let taken = themes.all + (first.map { [ThemeKeeper.Theme(file: $0.file, name: $0.name)] } ?? [])
-        let name = ThemeFolder.free(first?.name ?? themes.name, among: taken), file = ThemeFolder.file(name)
+        let first = firstTheme(always: true), shown = themes.file, theme = ownTheme, known = themes.all, called = themes.name
         changeThemes("Could not make a theme.") { store in
-            try first?.write(store)
-            // As the person wrote it, with all they noted in it. One that can't be read now is copied as it is drawn.
-            let text = shown.flatMap { try? store.themes.text($0) }.flatMap { try? ThemeFile.naming(name, in: $0) } ?? ThemeFile.whole(theme, name: name)
-            try store.locked { try store.themes.put(text, in: file) }
-            try store.setTheme(file)
-            return file
+            let there = try first?.write(store) ?? known
+            let made = try FirstTheme.add((first == nil ? nil : there.last?.name) ?? called, there, store) { name in
+                // As the person wrote it, with all they noted in it. One that can't be read now is copied as it is drawn.
+                shown.flatMap { try? store.themes.text($0) }.flatMap { try? ThemeFile.naming(name, in: $0) } ?? ThemeFile.whole(theme, name: name)
+            }
+            try store.setTheme(made.file)
+            return made.file
         }
     }
     /// Another name, in the file and for it.
     func renameTheme(_ said: String) {
         let name = ThemeFile.clean(said)
         guard !name.isEmpty, name != themes.name else { return }
-        let first = firstTheme(always: true), shown = themes.file ?? first?.file ?? ""
-        let others = themes.all.filter { $0.file != shown }
+        let first = firstTheme(always: true), chosen = themes.file, others = themes.all.filter { $0.file != chosen }
         guard !others.contains(where: { $0.name.lowercased() == name.lowercased() }) else { noteInSettings("There is a theme named \(name) already."); return }
         let file = ThemeFolder.file(ThemeFolder.free(name, among: others))
         changeThemes("Could not rename the theme.") { store in
-            try first?.write(store)
+            guard let shown = try first?.write(store).last?.file ?? chosen else { return nil }
             let folder = store.themes, text = try folder.text(shown)
             guard let named = try? ThemeFile.naming(name, in: text) else { throw ThemeRefusal(words: "The theme has a mistake in it. Mend that first, then rename it.") }
             try store.locked {
@@ -135,7 +139,7 @@ extension PickerState {
     /// A file from anywhere: read whole and checked before anything of it is written, then copied and shown. It has values alone, and the one address an
     /// editor may follow, `$schema`, is always the app's own.
     func importTheme(_ url: URL) {
-        let first = firstTheme(), taken = themes.all + (first.map { [ThemeKeeper.Theme(file: $0.file, name: $0.name)] } ?? [])
+        let first = firstTheme(), known = themes.all
         changeThemes("Could not import the theme.", { store in
             let shown = ThemeFile.clean(url.lastPathComponent, most: 40), scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -151,13 +155,11 @@ extension PickerState {
             let read: ThemeFile
             do throws(ThemeJSON.Mistake) { read = try ThemeFile(text) } catch { throw ThemeRefusal(words: "“\(shown)” wasn’t imported. \(ThemeFile.Note(line: error.line, words: error.words).text).") }
             guard read.known else { throw ThemeRefusal(words: "“\(shown)” wasn’t imported: nothing in it is a theme’s.") }
-            let name = ThemeFolder.free(read.name ?? ThemeFile.clean(url.deletingPathExtension().lastPathComponent), among: taken), file = ThemeFolder.file(name)
-            if name != read.name { text = try ThemeFile.naming(name, in: text) }
             text = try ThemeFile.pointing(text)
-            try first?.write(store)
-            try store.locked { try store.themes.put(text, in: file) }
-            try store.setTheme(file)
-            return file
+            let said = read.name ?? ThemeFile.clean(url.deletingPathExtension().lastPathComponent), there = try first?.write(store) ?? known
+            let made = try FirstTheme.add(said.isEmpty ? ThemeKeeper.first : said, there, store) { $0 == read.name ? text : try ThemeFile.naming($0, in: text) }
+            try store.setTheme(made.file)
+            return made.file
         }, then: { [self] _ in setReading(.own) })
     }
     /// What was dropped on the page of Settings.
@@ -171,12 +173,12 @@ extension PickerState {
 
     /// Opens the theme's file, which is written first with all there is in it where Your Own is still four colours alone.
     func editTheme() {
-        guard let file = themes.file else {
-            guard let first = firstTheme(always: true) else { return }
+        guard let file = themes.file, !themes.away else {
+            let theme = ownTheme, name = themes.name, known = themes.all
             return changeThemes("Could not write the theme’s file.", { store in
-                try first.write(store)
-                try store.setTheme(first.file)
-                return first.file
+                let made = try FirstTheme.add(name, known, store) { ThemeFile.whole(theme, name: $0) }
+                try store.setTheme(made.file)
+                return made.file
             }, then: { [self] file in if let file { openTheme(store.themes.url.appendingPathComponent(file)) } })
         }
         openTheme(store.themes.url.appendingPathComponent(file))

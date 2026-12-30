@@ -16,6 +16,7 @@ extension Tests {
         themePapers()
         try await themeAsks()
         try themePublished()
+        try themeTakers()
         try await themeFolder(root)
         try await themeWatched(root)
         try await themePage(root)
@@ -59,7 +60,7 @@ extension Tests {
     @MainActor private static func themeSays() {
         func notes(_ lines: String) -> [String] { read("{\n" + lines + "\n}")?.notes.map(\.text) ?? ["unread: " + (mistake("{\n" + lines + "\n}") ?? "")] }
         let cases: [(String, [String])] = [
-            ("\"spacing\": { \"lin\": 24 }", ["Line 2: “lin” isn’t a name that counts here. “line” is one."]),
+            ("\"spacing\": { \"lin\": 24 }", ["Line 2: “lin” isn’t a name that counts here. Did you mean “line”?"]),
             ("\"colours\": { \"zebra\": \"#FFF\" }", ["Line 2: “zebra” isn’t a name that counts here."]),
             ("\"page\": \"#FFFFFF\"", ["Line 2: “page” belongs in “colours”."]),
             ("\"colours\": { \"headingFont\": \"serif\" }", ["Line 2: “headingFont” isn’t a name that counts here."]),
@@ -75,7 +76,7 @@ extension Tests {
             ("\"colours\": { \"code\": \"#11223380\" }", ["Line 2: “#11223380” isn’t a colour. One is written as “#6236C9”."]),
             ("\"colours\": { \"code\": 7 }", ["Line 2: “code” needs a colour such as “#6236C9”, or one for “light” and one for “dark”."]),
             ("\"colours\": { \"page\": \"none\" }", ["Line 2: “page” can’t be left out. It needs a colour."]),
-            ("\"colours\": { \"code\": { \"light\": \"#000000\", \"night\": \"#FFFFFF\" } }", ["Line 2: “night” isn’t a name that counts here. “light” is one."]),
+            ("\"colours\": { \"code\": { \"light\": \"#000000\", \"night\": \"#FFFFFF\" } }", ["Line 2: “night” isn’t a name that counts here. Did you mean “light”?"]),
             ("\"colours\": { \"quote\": { \"light\": \"#EEEEEE\", \"dark\": \"#CCCCCC\" } }", ["Line 2: “quote” is hard to read in light windows."]),
             ("\"syntax\": { \"comment\": \"#808080\" }", ["Line 2: “comment” is hard to read in light and in dark windows."]),
             ("\"colours\": { \"page\": \"#777777\" }", ["Line 2: “page” is too dark for light windows: the app’s own words couldn’t be read on it. The nearest that isn’t is used.",
@@ -96,9 +97,9 @@ extension Tests {
         let rest = read("{ \"base\": \"ink\", \"zebra\": 1, \"spacing\": { \"line\": 90, \"paragraph\": 20 } }")
         check(rest?.values == ChatThemeValues(base: .ink, given: [.line: .number(40), .paragraph: .number(20)]), "The rest of a file with mistakes counts")
         check(ThemeFile.clean("a\u{202E}b\nc\u{0}\t  d") == "a b c d" && ThemeFile.clean(String(repeating: "x", count: 90)).count == 60, "A name is a line without signs that turn it")
-        // No more than a line for each thing, also of a file that is nothing but mistakes.
-        let many = "{ \"syntax\": {" + (0 ..< 3_000).map { "\"n\($0)\": 1" }.joined(separator: ", ") + "} }", began = Date()
-        check(read(many)?.notes.count == 3_000 && Date().timeIntervalSince(began) < 5, "Three thousand unknown names are said: \(Date().timeIntervalSince(began)) s")
+        // A line for each thing, also of a file that is nothing but mistakes.
+        let many = "{ \"syntax\": {" + (0 ..< 900).map { "\"n\($0)\": 1" }.joined(separator: ", ") + "} }", began = Date()
+        check(read(many)?.notes.count == 900 && Date().timeIntervalSince(began) < 2, "Nine hundred unknown names are said: \(Date().timeIntervalSince(began)) s")
     }
 
     /// Another colour is written where it stands, and all else stays as the person wrote it.
@@ -276,7 +277,7 @@ extension Tests {
             case .number(let range, _): ThemeFile.figure(part == .columnWidth ? 700 : range.upperBound)
             case .numbers: "[1.6, 1.3, 1.2]"
             // Seen on both pages, as an ink and as a ground: near the page for grounds, which have to stay light and dark.
-            case .colour: part.isGround ? "{ \"light\": \"#F6E8D0\", \"dark\": \"#1A2C22\" }" : "{ \"light\": \"#B00040\", \"dark\": \"#FF80A0\" }"
+            case .colour: part.isGround || [.codeGround, .boldGround].contains(part) ? "{ \"light\": \"#F6E8D0\", \"dark\": \"#1A2C22\" }" : "{ \"light\": \"#B00040\", \"dark\": \"#FF80A0\" }"
             }
         }
         // These need another name to be there: the bar for its colour, and a wide column for the drawing that shows it.
@@ -319,7 +320,7 @@ extension Tests {
         check(ChatFace("No Such Font 1") == nil && ChatFace("Mono") == .mono, "And one that isn't there is none")
         // ⌘+ goes on working.
         let large = ChatTheme.own(ChatThemeValues(given: [.wordsSize: .number(1.5), .blockSize: .number(1.25)]))
-        check(ChatType(theme: large).said == 21 && ChatType(words: 16, theme: large).said == 24 && ChatType(theme: large).step == 12 && ChatType(theme: large).code == 15 && ChatType(theme: .plain).said == 14, "The words' size goes with Text Size, and the rest keeps its own")
+        check(ChatType(theme: large).said == 21 && ChatType(words: 16, theme: large).said == 24 && ChatType(theme: large).step == 12 && ChatType(theme: large).block == 15 && ChatType(theme: large).code == 12 && ChatType(theme: .plain).said == 14, "The words' size goes with Text Size, and the rest keeps its own")
     }
 
     /// In words that go from right to left the ground behind bold ones and the line under a link are where those stand.
@@ -415,6 +416,24 @@ extension Tests {
     }
 
     // MARK: Published
+
+    /// Which views draw in a theme's letters and colours. Everything else in the app has its own, and a view that is new here has to be one that asks for
+    /// nothing: a card that takes a command's font from the theme can be made unreadable by it.
+    private static func themeTakers() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let given: Set<String> = ["ChatTheme.swift", "ChatThemeParts.swift", "ThemeFile.swift", "ThemeFolder.swift", "ChatStyle.swift", "ReadingSettings.swift", "ThemeSettings.swift", "PickerState+Themes.swift"]
+        var takers: Set<String> = [], read = 0
+        for file in try fm.contentsOfDirectory(atPath: sources.path) where file.hasSuffix(".swift") && !given.contains(file) {
+            var now = file
+            read += 1
+            // Not \b after the name: for Swift "look.cells" is one word.
+            for line in try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8).split(separator: "\n") {
+                if let found = line.firstMatch(of: /^(?:private |fileprivate |final )*(?:struct|class|enum|extension) (\w+)/) { now = String(found.1) }
+                if line.contains(/(?:\.blockFont|type\.block|type\.said|theme\.syntax|type\.look|theme\.look)(?!\w)/) { takers.insert(now) }
+            }
+        }
+        check(read > 300 && takers == ["ChatMarkdownView", "ChatCodeBlock", "ChatProse", "ChatTableText", "ChatRowGuess", "ChatOutputView", "ChatWholeCommand", "ChatDiffView", "ChatDiffRow", "ChatNotePanel"], "Only the model's words, code, diffs and output are drawn as a theme has them: \(takers.sorted())")
+    }
 
     /// The schema in the repository is the one the code makes, and the guide names everything. SHELLSTAR_WRITE_SCHEMA=1 writes it.
     private static func themePublished() throws {

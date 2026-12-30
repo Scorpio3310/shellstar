@@ -1284,7 +1284,7 @@ struct ChatCodeBlock: View {
                 ChatCopyButton(text: code, label: "Copy Code")
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first, size: type.code, table: type.theme.syntax))
+                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first, size: type.block, table: type.theme.syntax))
                     .fixedSize().padding(.horizontal, 12).padding(.vertical, 9)
                     .shadedSideways()
             }

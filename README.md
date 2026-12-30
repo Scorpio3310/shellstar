@@ -101,7 +101,7 @@ Download `Shellstar-<version>.dmg` from the [Releases](https://github.com/Scorpi
 It needs:
 
 - An Apple silicon Mac with macOS 26 or later.
-- An engine: [oMLX](https://github.com/jundot/omlx) in Applications with a model of 48K context or more, [Ollama](https://ollama.com), [Splash](https://github.com/incoai/splash), or a server of your own such as llama-server or LM Studio.
+- An engine: [oMLX](https://github.com/jundot/omlx) in Applications with a model of 48K context or more, [Ollama](https://ollama.com), [Splash](https://github.com/incoai/splash) on an M3 or later, or a server of your own such as llama-server or LM Studio.
 - A harness: Claude Code as `claude` in your login shell, or another harness that the engine can start.
 
 ## Quickstart

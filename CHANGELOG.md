@@ -5,14 +5,14 @@
 ### New
 
 - **Your first message is in the chat at once.** It stands in the conversation from Return on, and the line under it says what goes on: “Starting Mistral Vibe · 0:03”. The window no longer jumps while the harness starts. If it doesn't start, your message stays, with a card that says why, **Try Again** and **Edit**.
-- **Splash is an engine of its own.** It stands beside oMLX and Ollama. Choose one of its models and Shellstar starts it, switches to another when you do, and ends it when you quit. It also takes the models it knows from oMLX's folder. If the memory doesn't hold it beside what oMLX or Ollama have loaded, you are asked first. [Splash](https://github.com/incoai/splash) itself has to be installed.
+- **Splash is an engine of its own.** It stands beside oMLX and Ollama. Choose one of its models and Shellstar starts it, switches to another when you do, and ends it when you quit. It also takes the models it knows from oMLX's folder. If the memory doesn't hold it beside what oMLX or Ollama have loaded, you are asked first. [Splash](https://github.com/incoai/splash) itself has to be installed, and needs an M3 or later.
 - **Models for Splash.** **Get a Model…** has what Splash suggests for your Mac, with its size and how far the download is. A right-click deletes one, or chooses its context window: automatic, 128K, 256K or all of it.
 - **Your Own can be a whole theme.** **Edit as JSON…** opens a file with everything about a chat's look: fonts, sizes and weights for title, headings, words and code, spacing, the width of the column, and every colour, for light and dark. What you save shows at once. Keep several themes, and import one that somebody sends you.
 - **Settings › Status Bar says which engine tells what**, and what there is with yours.
 
 ### Mended
 
-- **A chat on its own no longer says Done when it isn't.** If a local model's last tool call was only written as text, nothing ran, and **Go On Without Me** and **Run Later** took the task for finished. Now the model is told once and goes on. So it is when it goes in circles or its reply is cut off, and in the morning the chat says so.
+- **A chat on its own no longer says Done when it isn't.** If a local model's last tool call was only written as text, nothing ran, and **Go On Without Me** and **Run Later** took the task for finished. Now the model is told once and goes on. The same goes for one that goes in circles or has its reply cut off, and in the morning the chat says so.
 - **A new context window reaches an open chat.** When Splash comes back with another one, the harness is started again with it before your next message. Until then the status bar shows the one the chat has.
 - **Mistral Vibe compacts later in a small window**, at three quarters of it instead of half.
 - **The Settings window has one width.** Only its height changes.

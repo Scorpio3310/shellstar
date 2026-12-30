@@ -79,7 +79,35 @@ enum SplashStep: Equatable {
     var lacking: Lacking?
     /// The model that starts once those have gone.
     @ObservationIgnored var clearing: String?
-    struct Lacking: Equatable { var model: String, held: [SplashRoom.Held], asker: Asker }
+    struct Lacking: Equatable {
+        var model: String, held: [SplashRoom.Held], asker: Asker
+        /// What it can start with all the same, in GB, as it reads part of itself from the disk then. Nil: it can't.
+        var room: Int?
+        /// It runs, and is to start again with another context window.
+        var again = false
+        var title: String { (room == nil ? "Not enough free memory for " : "Little free memory for ") + model }
+        var words: String {
+            let there = held.count == 1 ? "\(held[0].model) is in memory" : "\(held.count) models are in memory"
+            return there + (room == nil ? ", and what is left isn’t enough. " : ". Beside \(held.count == 1 ? "it" : "them") Splash has to read part of this model from the disk, which is slower. ") + SplashRoom.freeing(held)
+        }
+    }
+    /// The other models beside which the person had a model start all the same: they aren't asked again while the app runs.
+    @ObservationIgnored var agreed: [String: Set<String>] = [:]
+    /// The context window that a model had before the one that was just chosen for it, until it runs with that.
+    @ObservationIgnored var chosen: (model: String, before: Int?)?
+    /// How often a question about a model's start was answered with no. Whoever waits for the answer looks at it.
+    @ObservationIgnored private(set) var declines: [String: Int] = [:]
+    /// The most that models may take on this Mac.
+    @ObservationIgnored var most = SplashRoom.most
+    /// Whether the person is asked something about a model's start.
+    func asks(_ id: String) -> Bool { lacking?.model == id || wanting?.model == id || narrow?.model == id }
+    /// Cancel, to any of these.
+    func decline(_ id: String) {
+        if lacking?.model == id { lacking = nil }
+        if wanting?.model == id { wanting = nil }
+        if narrow?.model == id { narrow = nil }
+        declines[id, default: 0] += 1
+    }
     /// A start whose context window is too long for the memory there is, with the longest that fits.
     var narrow: Narrow?
     struct Narrow: Equatable { var model: String, asked: Int, fits: Int?, asker: Asker }
@@ -110,7 +138,7 @@ enum SplashStep: Equatable {
     /// Where Splash is, for the checks.
     @ObservationIgnored var given: SplashSite?
     @ObservationIgnored var pause = Duration.milliseconds(300)
-    /// How long a harness in a terminal still waits once nothing has its model come any more: an answer to a question takes a moment to show.
+    /// How long a message still waits once nothing has its model come any more: a yes to a question takes a moment to show.
     @ObservationIgnored var grace = Duration.seconds(15)
     @ObservationIgnored private var running: [String: ProcessEntry] = [:]
     var site: SplashSite { given ?? SplashSite.found(folder) }

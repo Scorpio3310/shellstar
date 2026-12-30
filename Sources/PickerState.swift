@@ -4191,6 +4191,7 @@ final class PickerState {
         guard request.elsewhere == nil else {
             // Which engine it was about is kept: the question may close a moment before its answer comes.
             if request.next == nil, let target = unloadElsewhere?.engine { changesElsewhere[Self.place(request.id, target)] = nil }
+            if let next = request.next { declineSplash(next) }
             return
         }
         transitions[request.id] = nil
@@ -4283,6 +4284,7 @@ final class PickerState {
         let place = Self.place(id, target)
         if changesElsewhere[place] == nil { (changesElsewhere[place], startsElsewhere[place]) = (.loading, Date()) }
         let outcome = if again, let splash = target as? SplashEngine { await splash.again(id) } else { await wakes ? target.change(.load, id) : target.prepare(id) }
+        if outcome == .done, splashDesk.chosen?.model == id { splashDesk.chosen = nil }
         await overElsewhere(.load, id, outcome, on: target, for: tool)
         return outcome
     }

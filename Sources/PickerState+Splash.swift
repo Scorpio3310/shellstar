@@ -61,42 +61,84 @@ extension PickerState {
         guard target.kind == .splash, let other = others(than: id, but: chat).first else { return nil }
         return "Splash has one model at a time, and \(other.name) is at work on \(Self.model(of: other)). Wait for it, or stop it there."
     }
+    /// Has Splash take up a model for a chat, and says why it could not. Where the person is asked about its start the message waits for the answer, and
+    /// goes by itself once the model is there.
     private func take(up id: String, for chat: OpenChat, on target: SplashEngine) async -> String? {
         // Nobody is there to answer a question about a task of Run Later, or a chat on its own.
         let who = chat.unattended || chat.away != nil ? nil : asker
-        for _ in 0 ..< 3 {
-            let stands = await target.stands(id)
-            var ready = target
+        defer { chat.loads = false }
+        for _ in 0 ..< 8 {
+            let stands = await target.stands(id), declined = splashDesk.declines[id]
+            var ready = target, why: String?
             if stands {
-                let (again, why) = await woken(id, target, but: chat, asker: who)
-                if let why { return why }
-                guard let again else { await follow(chat, to: target); return nil }
-                ready = again
+                let rest = await woken(id, target, but: chat, asker: who)
+                why = rest.why
+                if why == nil {
+                    guard let again = rest.again else { chat.loads = false; await follow(chat, to: target); return nil }
+                    ready = again
+                }
             } else {
                 // The person had it go before its turn, or its program starts beside another chat's reply.
-                if let why = splashHolds(id, on: target, but: chat) { return why }
+                if let words = splashHolds(id, on: target, but: chat) { return words }
                 if let (model, active) = await answering(target, than: id) {
                     if let who { Asker.$now.withValue(who) { askSwitch(from: model, to: id, on: target, for: chat.tool, chats: [], active: active) } }
-                    return "Splash has one model at a time, and it \(active == nil ? "doesn’t say whether it is answering a request" : "is answering a request of another program") with \(model). Switch, or send the message again once that is done."
+                    why = "Splash has one model at a time, and it \(active == nil ? "doesn’t say whether it is answering a request" : "is answering a request of another program") with \(model). Send the message again once that is done."
+                } else {
+                    chat.loads = true
+                    (ready, why) = await settle(id, target, asker: who)
                 }
             }
-            chat.loads = true
-            if !stands {
-                let (settled, why) = await settle(id, target, asker: who)
-                if let why { chat.loads = false; return why }
-                ready = settled
+            if why == nil {
+                chat.loads = true
+                let outcome = await bring(id, on: ready, for: chat.tool, again: stands)
+                terminals.turns.keep(chat.id)
+                switch outcome {
+                case .done: chat.loads = false; await follow(chat, to: target); return nil
+                // Another model was chosen meanwhile. This chat's message is newer.
+                case .pending: continue
+                case .failed(let words): why = words + freeing(id, target)
+                }
             }
-            let outcome = await bring(id, on: ready, for: chat.tool, again: stands)
-            terminals.turns.keep(chat.id)
-            chat.loads = false
-            switch outcome {
-            case .done: await follow(chat, to: target); return nil
-            case .failed(let words): return words + freeing(id, target)
-            // Another model was chosen meanwhile. This chat's message is newer.
-            case .pending: continue
-            }
+            if let why { guard who != nil, await agreed(id, on: target, for: chat, since: declined) else { return why } }
         }
         return "Splash was given another model meanwhile. Send the message again."
+    }
+    /// Waits for the person's answer to a question about a model's start, and for what comes of a yes: the other engine's model goes, a draft is
+    /// downloaded, Splash starts. False at once where nothing was asked, and with a no.
+    private func agreed(_ id: String, on target: SplashEngine, for chat: OpenChat, since declined: Int?) async -> Bool {
+        func asked() -> Bool { splashDesk.asks(id) || unloadRequest?.next == id }
+        guard asked() else { return false }
+        chat.loads = true
+        var quiet = ContinuousClock.now
+        while quiet.duration(to: .now) < splashDesk.grace {
+            try? await Task.sleep(for: .milliseconds(100))
+            if chat.over || Task.isCancelled || splashDesk.declines[id] != declined { return false }
+            if asked() || splashDesk.clearing == id || change(of: id, on: target) != nil || splashDesk.loads.values.contains(where: { $0.draftFor == id && $0.runs }) { quiet = .now; continue }
+            if await target.stands(id) { return true }
+        }
+        return false
+    }
+    /// Cancel, to a question about a start. What waits for the model hears of it, and a context window that was chosen for it, and that it doesn't have,
+    /// goes back to the one before.
+    func declineSplash(_ id: String) {
+        splashDesk.decline(id)
+        guard let chosen = splashDesk.chosen, chosen.model == id, let target = engine(.splash) as? SplashEngine else { return }
+        splashDesk.chosen = nil
+        let tool = tool
+        Task { await SplashShelf.shared.keep(context: chosen.before, for: id, target.site); await list(target, for: tool) }
+    }
+    /// Start Anyway: beside the others, with what they leave, and part of it read from the disk. The person isn't asked again about these.
+    func startAnyway(_ lacking: SplashDesk.Lacking) {
+        splashDesk.lacking = nil
+        splashDesk.agreed[lacking.model, default: []].formUnion(lacking.held.map(\.model))
+        goOn(lacking)
+    }
+    /// What was asked for goes on once its question has an answer.
+    private func goOn(_ lacking: SplashDesk.Lacking) {
+        let target = engine(.splash), tool = tool, asker = asker
+        guard lacking.again, let splash = target as? SplashEngine else { return start(lacking.model, on: target, for: tool, asks: true, wakes: true) }
+        splashDesk.clearing = lacking.model
+        Task { await restart(lacking.model, on: splash, for: tool, asker: asker); splashDesk.clearing = nil }
     }
 
     /// A model that was chosen starts at once, in the background, as its start takes a while. On every other engine the first message loads it.
@@ -132,25 +174,11 @@ extension PickerState {
                 if others(than: id, but: chat).isEmpty {
                     guard let words = await take(up: id, for: chat, on: target) else { chat.told = await SplashSaid.window(target); return }
                     notice = words
-                    return await refused(id, words, chat, target)
+                    return SplashRefusal(model: id, words: words, at: Date()).write(target.folder)
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-    }
-
-    /// The start of a model for a chat in a terminal was refused, and the harness waits there. A question may have come with that: it goes on waiting
-    /// while that stands, and while what the person said to it has the model come. Then it is told why it won't.
-    private func refused(_ id: String, _ words: String, _ chat: OpenChat, _ target: SplashEngine) async {
-        var quiet = ContinuousClock.now
-        while quiet.duration(to: .now) < splashDesk.grace {
-            try? await Task.sleep(for: .milliseconds(250))
-            if chat.over { return }
-            if await target.stands(id) { chat.told = await SplashSaid.window(target); return }
-            let asked = splashDesk.lacking?.model == id || splashDesk.wanting?.model == id || splashDesk.narrow?.model == id || unloadRequest?.next == id
-            if asked || splashDesk.clearing == id || change(of: id, on: target) != nil || splashDesk.loads.values.contains(where: { $0.draftFor == id && $0.runs }) { quiet = .now }
-        }
-        SplashRefusal(model: id, words: words, at: Date()).write(target.folder)
     }
 
     /// What Splash answers now with another model than this one, or with this one where that is to start again, for somebody whom the window doesn't
@@ -174,15 +202,16 @@ extension PickerState {
         let (ready, why) = await settle(id, target, asker: asker, runs: true)
         if let why { return (nil, why) }
         // Another engine's model takes a little more or less from one moment to the next.
+        let working = terminals.turns.atWork(EngineKind.splash.rawValue, but: chat?.id)
         guard let room = ready.room, room + 2 < target.planned ?? .max, SplashServer.current(target.site)?.own == true,
-              terminals.turns.atWork(EngineKind.splash.rawValue, but: chat?.id).isEmpty else { return (nil, nil) }
+              !terminals.chats.contains(where: { working.contains($0.id) && !$0.loads }) else { return (nil, nil) }
         return (ready, nil)
     }
 
     /// What has to be settled before Splash starts with a model: that its draft is here, and that it has room beside what the other engines hold,
     /// which are asked for that now. Why it can't start yet, and else the engine with the memory that it may take. `asker`: who is asked about it.
-    /// `runs`: it has a server, which found its draft.
-    private func settle(_ id: String, _ target: SplashEngine, asker: Asker?, runs: Bool = false) async -> (SplashEngine, String?) {
+    /// `runs`: it has a server, which found its draft. `restarts`: that is to start again with another context window.
+    private func settle(_ id: String, _ target: SplashEngine, asker: Asker?, runs: Bool = false, restarts: Bool = false) async -> (SplashEngine, String?) {
         for kind in EngineKind.allCases where kind != .splash {
             let other = engine(kind)
             if other.identity != engine.identity, other.has(.loadUnload), other.local { await list(other, for: tool) }
@@ -190,14 +219,20 @@ extension PickerState {
         var ready = target
         var model = await target.model(id)
         if runs { model.lacks = nil }
-        switch SplashRoom.of(model, beside: heldBeside(target)) {
+        switch SplashRoom.of(model, beside: heldBeside(target), mac: splashDesk.most) {
         case .free(let room): ready.room = room; return (ready, nil)
         case .draft(let draft):
             splashDesk.lacks(draft, for: model, asker: asker)
             return (ready, "Splash writes \(id) with a small second model, its draft, which isn’t on this Mac. Get a Model… in the model’s panel has it.")
         case .full(let held):
-            if let asker { splashDesk.lacking = .init(model: id, held: held, asker: asker) }
+            if let asker { splashDesk.lacking = .init(model: id, held: held, asker: asker, again: restarts) }
             return (ready, SplashRoom.words(id, held))
+        case .tight(let room, let held):
+            ready.room = room
+            // With nobody there it starts, slower. Nor is anybody asked who has agreed to it beside these, or whose server has it that way by now.
+            guard let asker, splashDesk.agreed[id]?.isSuperset(of: held.map(\.model)) != true, !(runs && !restarts && target.planned.map { $0 <= room + 2 } ?? false) else { return (ready, nil) }
+            splashDesk.lacking = .init(model: id, held: held, asker: asker, room: room, again: restarts)
+            return (ready, "Beside what other engines hold Splash would have to read part of \(id) from the disk. " + SplashRoom.freeing(held))
         }
     }
     private func heardAsker(_ asker: Asker) -> Asker { Asker.$now.withValue(asker) { self.asker } }
@@ -218,17 +253,21 @@ extension PickerState {
     }
     /// The context window for a model of Splash's, nil for what Splash gives it by itself. It is given as the model starts: one that runs starts again
     /// with it, and the person is asked first where a chat is at work on it. One that doesn't has it the next time.
-    func choose(context: Int?, for id: String) {
+    /// `starts`: it was refused as it started, and is to start with this one.
+    func choose(context: Int?, for id: String, starts: Bool = false) {
         splashDesk.narrow = nil
         guard let target = engine(.splash) as? SplashEngine else { return }
         let tool = tool, asker = asker
+        if starts { splashDesk.clearing = id }
         Task {
+            defer { if starts { splashDesk.clearing = nil } }
+            let before = SplashShelf.model(id, target.site)?.context
             await SplashShelf.shared.keep(context: context, for: id, target.site)
             await list(target, for: tool)
             guard let server = SplashServer.current(target.site), server.model == id, server.own else {
-                // It was refused with the one before, and starts now.
-                return SplashServer.current(target.site) == nil && modelID == id ? start(id, on: target, for: tool, asks: true) : ()
+                return starts || SplashServer.current(target.site) == nil && modelID == id ? start(id, on: target, for: tool, asks: true) : ()
             }
+            if splashDesk.chosen?.model != id { splashDesk.chosen = (id, before) }
             let working = terminals.turns.atWork(EngineKind.splash.rawValue, but: nil), names = terminals.chats.filter { working.contains($0.id) }.map(\.name)
             let active: (model: String, active: Int?)? = names.isEmpty ? await answering(target, than: id, again: true) : (model: id, active: nil)
             guard let active else { return await restart(id, on: target, for: tool, asker: asker) }
@@ -238,7 +277,7 @@ extension PickerState {
     /// Starts Splash again with the model that it has. The chats on it learn of the new window as their programs start again, before their next
     /// message (`follow`). One in a terminal goes on with the one it was told, and the bar says that one.
     func restart(_ id: String, on target: SplashEngine, for tool: String, asker: Asker) async {
-        let (ready, why) = await settle(id, target, asker: asker)
+        let (ready, why) = await settle(id, target, asker: asker, runs: true, restarts: true)
         guard why == nil else { return }
         if case .failed(let words) = await bring(id, on: ready, for: tool, again: true) { say(words + freeing(id, target), to: asker) }
     }
@@ -246,7 +285,7 @@ extension PickerState {
     /// The person said that these go for Splash's model. Each engine asks first where a reply would stop, and once they are gone the model starts.
     func makeRoom(_ lacking: SplashDesk.Lacking) {
         splashDesk.lacking = nil
-        let target = engine(.splash), tool = tool
+        let tool = tool
         for held in lacking.held { toggleLoaded(held.model, on: engine(held.kind), for: tool) }
         splashDesk.clearing = lacking.model
         Task {
@@ -256,9 +295,9 @@ extension PickerState {
                 try? await Task.sleep(for: .milliseconds(300))
                 let left = lacking.held.filter { held in catalog(of: engine(held.kind), for: tool).model(held.model)?.loaded == true }
                 // Also one that only rests: the person said that it is to have the memory.
-                if left.isEmpty { return start(lacking.model, on: target, for: tool, asks: true, wakes: true) }
+                if left.isEmpty { return goOn(lacking) }
                 // The person kept one after all.
-                if unloadRequest == nil, left.allSatisfy({ change(of: $0.model, on: engine($0.kind)) == nil }) { return }
+                if unloadRequest == nil, left.allSatisfy({ change(of: $0.model, on: engine($0.kind)) == nil }) { return declineSplash(lacking.model) }
             }
         }
     }

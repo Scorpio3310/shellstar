@@ -959,7 +959,9 @@ extension Tests {
     static func chatMidwayBetweenPlaces() async throws {
         let fake = FakeChatEngine(harness: "claude", steers: true), chat = ChatSessionController(harness: "claude", folder: "/Users/person/midway", model: "m") { _ in fake }
         try await chat.send("Go")
-        _ = await commandSoon { chat.status == .working }
+        // The model is at work: a message that it hasn't said a word to yet is kept with the others.
+        await fake.say(.textDelta(id: "a", "On it"))
+        _ = await commandSoon { chat.status == .working && chat.wordless == nil }
         chat.queued = [ChatQueuedMessage(text: "Also the tax", kept: true)]
         await fake.dawdles()
         let sends = Task { try await chat.sendNow(chat.queued[0].id) }
@@ -1300,6 +1302,9 @@ extension Tests {
             _ = await commandSoon { chat.status == .working }
             for (at, words) in before.enumerated() { await fake.say(.user(id: "before-\(at)", message(words))) }
             _ = await commandSoon { chat.turns.last?.items.count == before.count + 1 }
+            // The model is at work on them.
+            await fake.say(.textDelta(id: "a", "On it"))
+            _ = await commandSoon { chat.wordless == nil }
             if !taken { chat.leaving = true }
             for (words, when) in waiting {
                 chat.draft = words
@@ -1347,7 +1352,8 @@ extension Tests {
         // On the way out the turn may end: what is written down as waiting isn't sent any more.
         let fake = FakeChatEngine(harness: "vibe", adding: .kept), going = ChatSessionController(harness: "vibe", folder: folder, model: "m") { _ in fake }
         try await going.send("Go")
-        _ = await commandSoon { going.status == .working && going.underway == nil }
+        await fake.say(.textDelta(id: "a", "On it"))
+        _ = await commandSoon { going.status == .working && going.underway == nil && going.wordless == nil }
         going.draft = "Then the notes"
         going.queue()
         going.jumping = ChatQueuedMessage(text: "Not that one")

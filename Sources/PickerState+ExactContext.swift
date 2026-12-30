@@ -103,6 +103,8 @@ extension PickerState {
         guard let count = uncapped(chat) ?? hookedTotal(chat) else { return nil }
         var report = parts(of: count, in: chat) ?? count
         if let unsure = report.unsure, let base = contextBase(of: chat, unsure) { report = report.settled(base) }
+        // Mistral Vibe compacts where the app told it to, as it started with this window.
+        if chat.tool == "vibe", let window = report.window { report = report.compacting(at: Recipe.vibeCompacts(window), exact: true) }
         return report.capped(at: engineCap(chat))
     }
     /// What the hooks or the records of a harness other than Claude Code and Codex say in its terminal: the total alone.

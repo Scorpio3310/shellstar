@@ -221,7 +221,7 @@ extension ContextPanel {
             footer.append("The model's context window is not known.")
         }
         var second: [String] = [], why: String?
-        // Where Claude Code compacts: "about" there where its rule gives the point, rather than its own count.
+        // Where Claude Code and Mistral Vibe compact: "about" there where Claude Code's rule gives the point, rather than its own count.
         if let window, let point = report?.compactsAt, point < window {
             let about = parts.first { $0.kind == .autoCompactBuffer }?.exact == false ? "about " : ""
             second.append("Auto-compact at \(about)\(number(point)) (\(percent(Double(point) / Double(window))))")

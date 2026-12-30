@@ -1229,6 +1229,8 @@ extension Tests {
         check(panel.total == 56_000 && panel.rows.map(\.title) == ["System prompt and tools", "Messages"] && panel.rows.reduce(0) { $0 + $1.tokens } == 56_000
               && panel.row("other")?.tokens == base?.fixed && (panel.row("messages.results")?.tokens ?? 0) > 50_000 && panel.rows.allSatisfy { $0.exact == false },
               "While it works, the popover says what fills the context: \(panel.rows.map { "\($0.title) \($0.tokens)" })")
+        check(panel.footer.contains { $0.hasPrefix("Auto-compact at 988,576 (94%)") } && panel.room.map(\.title) == ["Free space", "Auto-compact buffer"] && panel.room.reduce(56_000) { $0 + $1.tokens } == 1_048_576,
+              "and where Vibe compacts by itself, which the app told it: \(panel.footer) \(panel.room.map(\.tokens))")
         await engine.say(.compaction(id: "c1", ChatCompaction(automatic: true, done: true)))
         check(await until { vibe.conversation?.awaitsCount == true } && state.contextPanel(vibe).total == 0 && state.contextPanel(vibe).footer.last == "Compacted, counted again with the next message.",
               "Once it has compacted, the count from before is no more, and the popover says when the next one comes: \(state.contextPanel(vibe).footer)")

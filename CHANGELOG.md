@@ -13,6 +13,8 @@
 ### Mended
 
 - **A chat on its own no longer says Done when it isn't.** If a local model's last tool call was only written as text, nothing ran, and **Go On Without Me** and **Run Later** took the task for finished. Now the model is told once and goes on. The same goes for one that goes in circles or has its reply cut off, and in the morning the chat says so.
+- **A quit while a harness starts keeps your first message**, in every harness. After the next start it waits in its chat.
+- **The first message after the app's start goes out sooner.** It waited about two seconds for the test of **Block Internet**, which now runs while you write.
 - **A new context window reaches an open chat.** When Splash comes back with another one, the harness is started again with it before your next message. Until then the status bar shows the one the chat has.
 - **Mistral Vibe compacts later in a small window**, at three quarters of it instead of half.
 - **The Settings window has one width.** Only its height changes.

@@ -30,7 +30,7 @@
 
 ## How it works
 
-A coding agent is the program that lets a model work in your project: read the files, change them, run the tests. Claude Code is one. An engine, such as oMLX or Ollama, runs the model. You bring all three. Shellstar starts the agent on your model, shows what it does and lists the sites it reaches. The app, and the rest of this page, call an agent a **harness**.
+A coding agent is the program that lets a model work in your project: read the files, change them, run the tests. Claude Code is one. An engine, such as oMLX, Ollama or Splash, runs the model. You bring all three. Shellstar starts the agent on your model, shows what it does and lists the sites it reaches. The app, and the rest of this page, call an agent a **harness**.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.png">
@@ -101,7 +101,7 @@ Download `Shellstar-<version>.dmg` from the [Releases](https://github.com/Scorpi
 It needs:
 
 - An Apple silicon Mac with macOS 26 or later.
-- An engine: [oMLX](https://github.com/jundot/omlx) in Applications with a model of 48K context or more, [Ollama](https://ollama.com), or a server of your own such as llama-server or LM Studio.
+- An engine: [oMLX](https://github.com/jundot/omlx) in Applications with a model of 48K context or more, [Ollama](https://ollama.com), [Splash](https://github.com/incoai/splash), or a server of your own such as llama-server or LM Studio.
 - A harness: Claude Code as `claude` in your login shell, or another harness that the engine can start.
 
 ## Quickstart
@@ -156,7 +156,7 @@ A chat needs no project. **New Chat Without a Project** (⌃⌘N) brings a page 
 
 ### Engines, harnesses and instructions
 
-Every project has its own [engine](docs/guide.md#engines), [harness](docs/guide.md#harnesses), model and [instructions](docs/guide.md#instructions). The engine is oMLX, Ollama, or a server such as llama-server or LM Studio. The harnesses are Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose; where npm has a newer version of one, the project says so, and **Update…** runs the harness's own update.
+Every project has its own [engine](docs/guide.md#engines), [harness](docs/guide.md#harnesses), model and [instructions](docs/guide.md#instructions). The engine is oMLX, Ollama, Splash, or a server such as llama-server or LM Studio. The harnesses are Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose; where npm has a newer version of one, the project says so, and **Update…** runs the harness's own update.
 
 ### Models, memory and the status bar
 

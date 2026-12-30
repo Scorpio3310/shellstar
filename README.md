@@ -9,7 +9,13 @@
 <h1 align="center">Shellstar</h1>
 <p align="center"><b>Coding agents on local models, in one Mac window</b><br>Give Claude Code, Codex, OpenCode or one of eight more a task, on a model that runs on your own Mac.<br>See what each one does and what it connects to, and keep only the changes you want.</p>
 
-<p align="center"><a href="https://github.com/Scorpio3310/shellstar/releases/latest"><img src="https://img.shields.io/badge/Download-Shellstar%20for%20Mac-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Shellstar for Mac"></a></p>
+<p align="center"><a href="https://github.com/Scorpio3310/shellstar/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Download-Shellstar%20for%20Mac-ffffff?style=for-the-badge&logo=apple&logoColor=white"><img src="https://img.shields.io/badge/Download-Shellstar%20for%20Mac-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Shellstar for Mac"></picture></a></p>
+
+<p align="center">
+  <a href="https://github.com/Scorpio3310/shellstar/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/v/release/Scorpio3310/shellstar?label=version&color=ffffff"><img src="https://img.shields.io/github/v/release/Scorpio3310/shellstar?label=version&color=000000" alt="Latest version"></picture></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/macOS-26%2B-ffffff?logo=apple&logoColor=white"><img src="https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white" alt="macOS 26 or later"></picture>
+  <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/licence-MIT-ffffff"><img src="https://img.shields.io/badge/licence-MIT-000000" alt="Licence: MIT"></picture></a>
+</p>
 
 <p align="center">Free and open source, under the MIT licence. For an Apple silicon Mac with macOS 26 or later.<br>You bring the agent and the model, on <a href="https://github.com/jundot/omlx">oMLX</a>, <a href="https://ollama.com">Ollama</a>, <a href="https://github.com/incoai/splash">Splash</a>, LM Studio or llama-server.</p>
 

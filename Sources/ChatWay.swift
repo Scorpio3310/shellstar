@@ -50,8 +50,17 @@ extension ChatWay {
     /// The notes that waited for the message's turn, now that there is none. What the app says of the harness itself is no news of this start.
     mutating func hears(_ early: [ChatEvent]) {
         for case .notice(_, let note) in early where note.text != caveat {
-            if note.level == .error { lines.append(note.text.trimmingCharacters(in: .whitespacesAndNewlines)) } else { notes.append(note) }
+            if note.level == .error { lines.append(Self.headless(note.text)) } else { notes.append(note) }
         }
+        lines.removeAll(where: \.isEmpty)
+    }
+    /// The harness's own lines, without the head that the launcher script writes before them: the project, the model and a rule, which the chat
+    /// shows already.
+    static func headless(_ text: String) -> String {
+        let raw = text.split(separator: "\n", omittingEmptySubsequences: false), all = raw.prefix(8).map { $0.trimmingCharacters(in: .whitespaces) }
+        let rule = all.firstIndex { $0.count > 9 && $0.allSatisfy { $0 == "─" } }, starts = all.first { !$0.isEmpty }?.hasPrefix("❯") == true
+        let own = if starts, let rule { raw[(rule + 1)...].joined(separator: "\n") } else { text }
+        return own.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

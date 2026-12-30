@@ -329,10 +329,10 @@ extension Tests {
         let none = await NetworkBlock.selfTest(in: URL(fileURLWithPath: "/nowhere-at-all"))
         check(!none.ok && none.error?.hasPrefix("Can't make the folder for Block Internet's self-test") == true, "Without its folder the self-test fails too")
         // The page tries it while the person writes, and the message that comes meanwhile waits for that trial, not for one of its own.
-        let before = NetworkBlock.trials.withLock { $0 }, clock = ContinuousClock(), began = clock.now
+        let before = NetworkBlock.trials.withLock { $0 }, asked = clock.now
         async let page = NetworkBlock.ready()
         async let message = NetworkBlock.ready()
-        let ready = await [page, message], took = clock.now - began
+        let ready = await [page, message], took = clock.now - asked
         let next = clock.now
         let again = await NetworkBlock.ready()
         check(ready == [nil, nil] && again == nil, "A chat may start with Block Internet once the sandbox has held: \(ready)")

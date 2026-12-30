@@ -452,8 +452,8 @@ extension Tests {
         let silence = ChatProblem.silence(Harness.named(harness).name)
         check(await until { chat.phase == .ended(error: silence) && program.over }, "\(harness): one that says nothing is ended, and the card says that it didn't answer: \(chat.phase)")
         check(chat.unfollowed == nil, "\(harness): it didn't answer in a way that the app doesn't know")
+        check(await until { losses.get() == [.silent] }, "\(harness): the app hears of the silence: \(losses.get())")
         await chat.end()
-        check(losses.get() == [.silent], "\(harness): the app hears of the silence: \(losses.get())")
     }
 
     @MainActor private static func unfollowedTurns(_ harness: String) async throws {

@@ -45,7 +45,10 @@ extension PickerState {
         guard chat.over, adopt(chat) else { return }
         chat.heldComposer = held
         launch("new", tool: chat.tool, words: ChatSurface.terminalWords(chat.tool, permission: chat.conversation?.permission ?? .ask, effort: nil), replacing: chat)
+        guard held?.queued.isEmpty == false else { return }
+        enqueue { [self] in if chat.surface == .terminal, notice.isEmpty { notice = Self.heldBack } }
     }
+    static let heldBack = "Your message wasn’t sent. It waits in this chat’s Chat view."
 }
 
 /// Copy Details on the row under a reply, where something in its turn was unknown: the turn went well all the same, and

@@ -517,7 +517,7 @@ extension Tests {
         await state.goOnInTerminal(chat)
         _ = await secondSoon(.seconds(4)) { chat.surface == .terminal }
         await secondRest()
-        check(chat.surface == .terminal && chat.heldComposer?.queued.map(\.text) == ["Which beans?"] && chat.heldComposer?.queued.first?.failed == nil,
+        check(chat.surface == .terminal && chat.heldComposer?.queued.map(\.text) == ["Which beans?"] && chat.heldComposer?.queued.first?.failed == nil && state.notice == PickerState.heldBack,
               "The card's Open in Terminal opens the terminal, and the message waits here: \(chat.surface), \(chat.heldComposer?.queued.map(\.text) ?? []), the window says “\(state.notice)”")
 
         let lost = try await PageMac(root, "e10b", projects: ["shop"]), other = lost.state
@@ -630,6 +630,10 @@ extension Tests {
                 await talk.end()
             }
         }
+        // The launcher script writes a head before them, which says what the chat shows already.
+        let head = "❯ coffee-store   ~/shop/coffee-store\nClaude Code  ·  m · 256K  ·  new chat\n" + String(repeating: "─", count: 60) + "\n"
+        check(ChatWay.headless(head + "fatal: no\n  at line 3") == "fatal: no\n  at line 3" && ChatWay.headless(head) == "" && ChatWay.headless("fatal: no\n──────────────\nmore") == "fatal: no\n──────────────\nmore",
+              "The harness's own lines are shown without the launcher's head: \(ChatWay.headless(head + "fatal: no"))")
         let silent = ChatProblem.unstarted("fatal: no\n" + ChatProblem.silence("Pi")), only = ChatProblem.unstarted(ChatProblem.silence("Pi"))
         check(silent.title("Pi") == "Pi didn’t answer" && silent.well("Pi") == "fatal: no" && only.well("Pi") == nil && only.reason(engine: "oMLX") == nil && ChatProblem.unstarted("Pi stopped.").title("Pi") == "Pi didn’t start",
               "One that said nothing is told as that, with no well that says it again: \(silent.title("Pi")), \(silent.well("Pi") ?? "-"), \(only.reason(engine: "oMLX") ?? "-")")

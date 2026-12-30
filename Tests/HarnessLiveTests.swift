@@ -919,12 +919,12 @@ extension Tests {
         press(stopped, "Say hello")()
         _ = await run.until(.seconds(5)) { stopped.phase == .starting }
         await stopped.stop()
-        let back = stopped.draft, empty = stopped.said.isEmpty && stopped.queued.isEmpty && !stopped.onItsWay
+        let words = stopped.draft, empty = stopped.said.isEmpty && stopped.queued.isEmpty && !stopped.onItsWay
         _ = await run.until(patience) { stopped.running }
         let unsent = stopped.turns.allSatisfy { !ChatSessionController.prompted($0) }
-        let sent = await goes(stopped, "Say hello", by: press(stopped, back))
-        run.say("Stop while it starts", back == "Say hello" && empty && unsent && sent.rows.count == 1 && sent.lost == 0 && stopped.turns.count { ChatSessionController.prompted($0) } == 1 && stopped.turns.last?.stop == .endTurn,
-                "back “\(back)”, empty \(empty), nothing sent \(unsent), then \(how(sent, stopped))")
+        let sent = await goes(stopped, "Say hello", by: press(stopped, words))
+        run.say("Stop while it starts", words == "Say hello" && empty && unsent && sent.rows.count == 1 && sent.lost == 0 && stopped.turns.count { ChatSessionController.prompted($0) } == 1 && stopped.turns.last?.stop == .endTurn,
+                "back “\(words)”, empty \(empty), nothing sent \(unsent), then \(how(sent, stopped))")
         await stopped.end()
 
         // Its program goes at once.

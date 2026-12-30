@@ -1213,6 +1213,13 @@ extension Tests {
         let asked = state.openInChat(in: folder.path, model: large, tool: "hermes", engine: state.engine, switches: NetSwitches(blocked: true))
         check(await until { if case .ended(let words?) = asked.conversation?.phase { words == NetworkGateway.problem("hermes", blocked: true, .open) } else { false } } && asked.process == nil,
               "In the Chat view it does not start either, and says the same: \(String(describing: asked.conversation?.phase))")
+        // A message that stands under that card goes once the gateway is stopped, as the person asked for the chat to start.
+        asked.conversation?.draft = "Which beans?"
+        Task.immediate { try? await asked.conversation?.enter() }
+        let stood = await until { asked.conversation?.way?.failed == NetworkGateway.problem("hermes", blocked: true, .open) }
+        state.stopGateway(GatewayRequest(chat: asked.id, tool: "hermes"))
+        let went = await until { asked.conversation?.onItsWay == true }
+        check(stood && went, "Stop Gateway has the message that waited for it go too: \(stood), \(asked.conversation?.way?.failed ?? "no card")")
         state.terminals.endAll()
         _ = await until { !state.terminals.busy }
     }

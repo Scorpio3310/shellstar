@@ -241,6 +241,8 @@ extension ChatSessionController {
         let one = ChatQueuedMessage(text: message.text, attachments: message.attachments), row = rows.row(of: id), sent = seen[id] ?? Date()
         unanswered = nil
         forget(from: id)
+        // Nor has the next conversation what was written into that turn.
+        for place in queued.indices where queued[place].doubted { (queued[place].kept, queued[place].doubted, queued[place].left) = (false, false, nil) }
         stand(one, fresh: true, row: row, sent: sent)
         queued.insert(one, at: 0)
         guard stumbled(words) else { return false }

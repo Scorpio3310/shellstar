@@ -67,6 +67,7 @@ extension Tests {
         try await chatMidwayOwnWays()
         try await chatMidwayFell()
         try await chatMidwayDied()
+        try await chatMidwayFellAtOnce()
         try await chatMidwayHermesStopped()
         try await chatMidwayAgain()
         try await chatMidwayPi()
@@ -682,7 +683,8 @@ extension Tests {
             chat.draft = "Also the tax"
             try await chat.enter()
             _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
-            await fake.say(.ended(error: "It fell"))
+            // It was at work. One that falls before a word leaves the first message where it stands, and gives the other back.
+            await fake.say(.textDelta(id: "a", "One"), .ended(error: "It fell"))
             _ = await commandSoon { !chat.active }
             let waits = chat.queued.map(\.doubted), draft = chat.draft, kept = KeptComposer(chat)
             check(waits == [true] && !draft.contains("Also the tax"), "One that the harness had as it fell waits over the composer, and says that it may have been read: \(waits) \(draft)")
@@ -692,6 +694,25 @@ extension Tests {
             check(next.queued.map(\.text) == (had ? [] : ["Also the tax"]) && !next.queued.contains(where: \.doubted), "and the records tell: \(had) \(next.queued.map(\.text))")
             await chat.end()
         }
+    }
+
+    static func chatMidwayFellAtOnce() async throws {
+        let fake = FakeChatEngine(harness: "codex", adding: .given), chat = ChatSessionController(harness: "codex", folder: "/Users/person/midway", model: "m") { _ in fake }
+        let was = ChatSessionController.graceful
+        defer { ChatSessionController.graceful = was }
+        ChatSessionController.graceful = .milliseconds(30)
+        chat.recorded = false
+        try await chat.send("Go")
+        _ = await commandSoon { chat.status == .working && chat.unanswered != nil }
+        chat.draft = "Also the tax"
+        try await chat.enter()
+        _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
+        await fake.say(.ended(error: "It fell"))
+        _ = await commandSoon { chat.way?.failed != nil }
+        let stands = chat.said.flatMap(\.items).compactMap { if case .user(let message) = $0.content { message.text } else { nil } }
+        check(stands == ["Go"] && chat.draft == "Also the tax" && chat.queued.count == 1 && !chat.queued.contains(where: \.doubted),
+              "One that falls before a word of an answer: the first message stands there, what was written behind it is in the field, and the next conversation begins with both unread: \(stands), \(chat.draft)")
+        await chat.end()
     }
 
     static func chatMidwayAgain() async throws {

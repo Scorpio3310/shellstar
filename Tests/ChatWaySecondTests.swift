@@ -74,6 +74,7 @@ extension Tests {
         try await secondSession(root)
         try await secondQuits(root)
         try await secondInLine()
+        try await secondSenders(root)
         try await secondHolds()
     }
 
@@ -532,6 +533,66 @@ extension Tests {
         let kept = other.keepable().map { $0.composer?.queued.map(\.text) ?? [] }
         check(one.surface == .terminal && (one.heldComposer?.queued.contains { $0.text == "Which beans?" } == true || lost.first == "Which beans?" ), "On the card of a harness that can't be followed Open in Terminal takes the message along or keeps it: \(one.surface), held \(one.heldComposer?.queued.map(\.text) ?? []), kept \(kept), first “\(lost.first ?? "nil")”, says “\(other.notice)”")
         await lost.end()
+    }
+
+    /// Whoever else sends something while the first one waits for its program: the app's own words, the project's check, Send Anyway, Go On Without Me.
+    private static func secondSenders(_ root: URL) async throws {
+        let start = SecondStart("vibe"), talk = start.talk
+        start.send("Which beans?")
+        try await talk.send("Continue from where you stopped.")
+        let checked = await talk.sendCheck("The check failed", asked: true), holds = talk.holdsCheck(stuck: false)
+        do { try await talk.compact() } catch { check((error as? ChatEngineError) != nil, "Compact says that it works when the chat is idle: \(error)") }
+        check(!checked && holds == .queued && talk.waitingRows.map(\.message.text) == ["Continue from where you stopped."] && secondWords(talk.said) == ["Which beans?"], "What the app sends waits behind the first, and the check sends nothing: \(talk.waitingRows.map(\.message.text))")
+        start.gate.go()
+        _ = await secondSoon { talk.busy }
+        await secondRest()
+        let during = await secondSent(start.last)
+        await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+        _ = await secondSoon { talk.turns.count == 2 }
+        check(during == ["send Which beans?"], "Only the first goes at first: \(during)")
+        check(await secondSent(start.last) == ["send Which beans?", "send Continue from where you stopped."], "and the other at its turn's end: \(await secondSent(start.last))")
+        await talk.end()
+
+        // Send Anyway lets the first go, past the other chat, and the second waits all the same.
+        let turns = ChatTurns(), other = UUID(), me = UUID(), engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) })
+        turns.facts = { [ChatTurns.Fact(id: other, name: "design-system", folder: "/a", engine: engine, state: .working), ChatTurns.Fact(id: me, name: "coffee", folder: "/b", engine: engine)] }
+        let held = SecondStart("copilot"), chat = held.talk
+        chat.line = ChatLinePlace(turns: turns, chat: me)
+        held.gate.go()
+        held.send("Which beans?")
+        held.send("And water?")
+        _ = await secondSoon { chat.held != nil }
+        let row = chat.way?.row
+        chat.sendAnyway()
+        held.send("And milk?")
+        _ = await secondSoon { chat.busy }
+        await secondRest()
+        check(await secondSent(held.last) == ["send Which beans?"] && chat.waitingRows.map(\.message.text) == ["And water?", "And milk?"] && row != nil, "Send Anyway: the first goes alone: \(await secondSent(held.last)), \(chat.waitingRows.map(\.message.text))")
+        await chat.end()
+
+        // Go On Without Me under a card: the message goes, its card is gone, and one that fails again says why anew.
+        let failing = SecondStart("codex"), engines = Shared<[FakeChatEngine]>([]), why = Shared<String?>("The model server is out of memory")
+        failing.why = "Codex stopped (exit code 1)."
+        failing.gate.go()
+        failing.send("Which beans?")
+        _ = await secondSoon { failing.talk.way?.failed != nil }
+        let kept = KeptChat(folder: "/tmp", harness: "codex", model: "m", session: nil, surface: .chat, composer: KeptComposer(failing.talk))
+        let state = secondState(root, "seconds-away", [kept], engines, why: why)
+        guard let one = state.terminals.chats.last, let away = one.conversation else { return check(false, "It comes back") }
+        await secondRest()
+        let window = AwayWindowChat(state, one, AwayLimits(unasked: false, blocked: false))
+        _ = await window.say(.begin)
+        check(away.onItsWay && away.way?.failed == nil, "Go On Without Me under a card: the line is there in its place")
+        _ = await secondSoon { away.way?.failed != nil }
+        check(away.way?.failed == "The model server is out of memory", "and a new failure says its own reason: \(away.way?.failed ?? "-")")
+        why.set(nil)
+        // The app's own Go on is no message without the one it is about.
+        _ = await window.say(.goOn)
+        _ = await secondSoon { away.busy }
+        await secondRest()
+        check(await secondSent(engines.get().last) == ["send Which beans?"], "What it goes on with is the message that stands there: \(await secondSent(engines.get().last))")
+        await away.end()
+        await failing.talk.end()
     }
 
     /// What ought to hold, and is expected to.

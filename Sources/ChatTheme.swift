@@ -295,9 +295,8 @@ final class ChatTheme: Sendable, Equatable {
         }
         if let code = ink(.code) { (look.line.code.ink, look.cells.line.code.ink) = (code, code) }
         if let link = ink(.link) {
-            (look.line.link.ink, look.cells.line.link.ink) = (link, link)
-            // Marker's line and Ink's have a colour of their own.
-            if ![.marker, .ink].contains(base.base) { let line = ChatLook.soft(link); (look.line.link.line, look.cells.line.link.line) = (line, line) }
+            let line = ChatLook.soft(link)
+            (look.line.link.ink, look.cells.line.link.ink, look.line.link.line, look.cells.line.link.line) = (link, link, line, line)
         }
         if let line = given[.linkLine] == ChatThemeValues.Value.none ? NSColor.clear : ink(.linkLine) { (look.line.link.line, look.cells.line.link.line) = (line, line) }
         /// The ground of code in the words and in cells, whose is a little smaller, with another colour or another frame.

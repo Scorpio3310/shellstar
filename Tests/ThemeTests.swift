@@ -304,6 +304,10 @@ extension Tests {
         let said = look("{ \"fonts\": { \"title\": \"system\", \"headings\": \"serif\" }, \"sizes\": { \"title\": 1.07, \"headings\": [2] }, \"weights\": { \"title\": \"bold\", \"headings\": \"light\" } }")
         check(said.title.face == .system && said.headings == [15, 28] && said.title.weight == .bold, "Said as the style has it, it stays so when the headings change: \(said.headings)")
         check(alone.titled && said.titled && !both.titled && ThemeFile.bases.allSatisfy { !$0.look.titled }, "The preview in Settings has a title where it is otherwise than the headings")
+        for base in ThemeFile.bases {
+            let link = look("{ \"base\": \"\(base.rawValue)\", \"colours\": { \"link\": \"#0B6E75\" } }").line.link, page = ChatInks.page
+            check(ChatTheme.flat(link.line, over: page) == ChatTheme.flat(ChatLook.soft(ChatInks.shade(0x0B6E75)), over: page), "The line under a link goes with the link in \(base.name) too")
+        }
         var blue = ChatInks.standard
         blue.heading = ChatInks.row[2].pair
         let whole = ThemeFile.whole(.standard, name: "A"), moved = (try? ThemeFile.putting(blue, where: .standard, in: whole)).flatMap(read)

@@ -178,6 +178,6 @@ struct ModelSourceButton: View {
 }
 
 extension PickerState {
-    /// The engine is oMLX, which is not on this Mac, and Ollama is.
+    /// The engine is oMLX, which is not on this Mac, and another one is.
     var lacksOnlyOMLX: Bool { page.lacksOnlyOMLX }
 }

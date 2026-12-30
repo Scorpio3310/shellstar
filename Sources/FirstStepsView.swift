@@ -506,8 +506,8 @@ private struct FirstModelStep: View {
     /// The engine doesn't answer, or isn't there.
     @ViewBuilder private var down: some View {
         if let server, server.remedy == .download {
-            if place.lacksOnlyOMLX {
-                FirstBox { row("oMLX is not installed. Ollama is.", "Either runs the models on this Mac.") { Button("Use Ollama") { state.pickFirst(.ollama) }.buttonStyle(.borderedProminent) } }
+            if let there = place.instead {
+                FirstBox { row("oMLX is not installed. \(there.name) is.", "Either runs the models on this Mac.") { Button("Use \(there.name)") { state.pickFirst(there) }.buttonStyle(.borderedProminent) } }
             } else {
                 FirstLine("An engine runs the models on this Mac, and there is none yet. Either will do. Once it is there, this goes on by itself.").padding(.bottom, 7)
                 FirstBox {

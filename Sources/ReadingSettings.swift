@@ -257,6 +257,8 @@ struct ReadingInkRows: View {
     let inks: ChatInks
     /// The page they are read on.
     var page = ChatInks.page
+    /// None can be chosen now. Which look is shown can.
+    var locked = false
     @Binding var look: ColorScheme
     /// Another colour for a part, on a dark page or a light one.
     let change: (ChatInks.Part, Bool, UInt32) -> Void
@@ -276,6 +278,7 @@ struct ReadingInkRows: View {
             ForEach(ChatInks.Part.allCases) { part in
                 ReadingInkRow(part: part, ink: inks[part][dark: dark], dark: dark, page: page) { change(part, dark, $0) }
             }
+            .disabled(locked)
         }
         // The Mac's picker goes with what it is for.
         .onChange(of: look) { InkPanel.shared.leave() }

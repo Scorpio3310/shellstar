@@ -18,13 +18,12 @@ struct ThemeSettings: View {
                 menu(themes)
             }
             .padding(.bottom, 8)
-            ReadingInkRows(inks: state.readingInks, page: theme.page, look: $look) { part, dark, ink in
+            // What they change is a file, which may be one that can't be read now.
+            ReadingInkRows(inks: state.readingInks, page: theme.page, locked: themes.mistake != nil, look: $look) { part, dark, ink in
                 var next = state.readingInks
                 next[part][dark: dark] = ink
                 state.setReadingInks(next)
             }
-            // What they change is a file that can't be read now.
-            .disabled(themes.mistake != nil)
             Divider().padding(.top, 9)
             HStack(alignment: .center, spacing: 8) {
                 Text("Letters, sizes, spacing and all other colours are in the theme’s file. What you save there shows at once.")

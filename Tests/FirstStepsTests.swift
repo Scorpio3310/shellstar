@@ -1014,7 +1014,7 @@ extension Tests {
         var made = ChatInks.standard
         made.heading = ChatInks.row[3].pair
         let ready = ChatReading.allCases.filter { $0 != .own }
-        check(FirstStyles.offered(.plain, own: .standard) == ready && FirstStyles.offered(.own, own: .standard) == ready + [.own] && FirstStyles.offered(.colour, own: made) == ready + [.own],
+        check(FirstStyles.offered(.plain, own: .standard) == ready && FirstStyles.offered(.own, own: .standard) == ready + [.own] && FirstStyles.offered(.colour, own: .own(made)) == ready + [.own],
               "Every ready style is offered, and Your Own to somebody who has made it: \(FirstStyles.offered(.plain, own: .standard).map(\.name))")
         // The example has the column that a chat has in the app, with the same room at its sides.
         func place(_ words: String) async -> NSRect? {

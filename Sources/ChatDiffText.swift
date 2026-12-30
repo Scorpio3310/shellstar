@@ -13,6 +13,7 @@ struct ChatDiffText: NSViewRepresentable {
         /// Whether the numbers are the file's.
         var numbered: Bool
         var size: CGFloat = ChatType.standard.code
+        var table = ChatSyntax.Table.usual
     }
     let content: Content
     /// In Review the lines can be answered.
@@ -82,9 +83,12 @@ final class ChatDiffBox: NSView {
     /// What a line takes at a size of the code: every line the same, whatever letters are in it.
     struct Measures {
         let font: NSFont, line: CGFloat, baseline: CGFloat, letter: CGFloat
+        /// Whether all letters are as wide. A theme may have others for code.
+        let even: Bool
 
-        init(_ size: CGFloat) {
-            font = .monospacedSystemFont(ofSize: size - 0.5, weight: .regular)
+        init(_ size: CGFloat, _ face: ChatFace = .mono) {
+            font = face.font(size - 0.5)
+            even = face == .mono || font.isFixedPitch
             let natural = ceil(font.ascender - font.descender + font.leading)
             line = natural + 3
             baseline = (1.5 + natural + font.descender).rounded()
@@ -138,7 +142,7 @@ final class ChatDiffBox: NSView {
         if was?.open != nil, answers?.open == nil, keyed { keyed = false; window?.makeFirstResponder(text) }
     }
     private func fill(_ new: ChatDiffText.Content) {
-        if new.size != content.size { measures = Measures(new.size) }
+        if new.size != content.size || new.table.face != content.table.face { measures = Measures(new.size, new.table.face) }
         content = new
         text.show(new, measures, rooms)
         widest = text.widest
@@ -411,7 +415,7 @@ final class ChatDiffTextView: NSTextView, @preconcurrency NSLayoutManagerDelegat
         style.lineBreakMode = .byClipping
         style.tabStops = []
         style.defaultTabInterval = 4 * measures.letter
-        let looks: [NSAttributedString.Key: Any] = [.font: measures.font, .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
+        let looks: [NSAttributedString.Key: Any] = [.font: measures.font, .foregroundColor: content.table.plain, .paragraphStyle: style]
         let all = NSMutableAttributedString(), language = ChatSyntax.language(path: content.path)
         (widest, starts) = (0, [])
         for (index, line) in content.lines.enumerated() {
@@ -419,15 +423,16 @@ final class ChatDiffTextView: NSTextView, @preconcurrency NSLayoutManagerDelegat
             // Every line here is one in the text, or the ones after it would stand beside other numbers.
             let code = ChatMarks.shown(line.line?.text ?? "").replacingOccurrences(of: "\n", with: "‹U+000A›")
             let words = NSMutableAttributedString(string: code + (index + 1 < content.lines.count ? "\n" : ""), attributes: looks)
-            ChatSyntax.ink(words, code, language: language)
-            widest = max(widest, Self.width(code, looks, letter: measures.letter))
+            ChatSyntax.ink(words, code, language: language, content.table)
+            widest = max(widest, Self.width(code, looks, letter: measures.even ? measures.letter : nil))
             all.append(words)
         }
         shown.show(all, in: self)
         if moved { layoutManager?.invalidateLayout(forCharacterRange: NSRange(location: 0, length: all.length), actualCharacterRange: nil) }
     }
     /// All letters of the font are as wide, but not those another font lends it.
-    private static func width(_ code: String, _ looks: [NSAttributedString.Key: Any], letter: CGFloat) -> CGFloat {
+    private static func width(_ code: String, _ looks: [NSAttributedString.Key: Any], letter: CGFloat?) -> CGFloat {
+        guard let letter else { return ceil((code as NSString).size(withAttributes: looks).width) }
         var columns = 0
         for byte in code.utf8 {
             guard byte < 0x80 else { return ceil((code as NSString).size(withAttributes: looks).width) }

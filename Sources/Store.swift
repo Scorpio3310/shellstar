@@ -399,10 +399,10 @@ struct Store {
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
-          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, ReadingSettings.file, ReadingSettings.inks, Store.turns,
+          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, ReadingSettings.file, ReadingSettings.inks, ThemeFolder.chosen, Store.turns,
           Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence, ProjectChecks.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
-        }
+        } + themes.files().map { Date(timeIntervalSince1970: Double($0.mark.changed) + Double($0.mark.nanoseconds) / 1e9) }
     }
     // Read only literal values from the original config. Do not execute it in the GUI.
     var config: [String: String] {

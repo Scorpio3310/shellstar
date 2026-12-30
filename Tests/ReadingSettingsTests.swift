@@ -135,7 +135,7 @@ extension Tests {
         try await settle(window)
         var due = ChatInks.standard
         due.heading[dark: dark] = ChatInks.row[3].pair[dark: dark]
-        check(state.readingInks == due && store.readingInks == due && names().contains("Teal, chosen") && preview()?.content?.style.own == due, "It is for headings, in the look that is chosen alone, kept, and in the preview")
+        check(state.readingInks == due && store.readingInks == due && names().contains("Teal, chosen") && preview()?.content?.style.theme == .own(due), "It is for headings, in the look that is chosen alone, kept, and in the preview")
         check(!names().contains { $0.hasPrefix("Make It Readable") } && elements(window).filter { $0.text.hasSuffix(": easy to read") }.count == 4, "All are easy to read")
         // What the picker sends.
         due.code[dark: dark] = 0x7A7A7A
@@ -227,7 +227,7 @@ extension Tests {
         let before = ChatColumn.strong
         defer { ChatColumn.strong = before }
         ChatColumn.strong = true
-        let strong = ChatInks.Part.allCases.flatMap { part in [false, true].map { dark in ChatInks.ratio(shown(inks.shade(part), dark) ?? 0, dark: dark) } }
+        let look = ChatReading.own.look(inks), strong = [look.heading, look.line.code.ink, look.mark, look.line.link.ink].flatMap { ink in [false, true].map { dark in ChatInks.ratio(shown(ink, dark) ?? 0, dark: dark) } }
         check(strong.allSatisfy { $0 >= 7 }, "Increase Contrast wins over them: \(strong.map { ($0 * 10).rounded() / 10 })")
     }
 

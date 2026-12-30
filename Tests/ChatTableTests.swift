@@ -126,8 +126,8 @@ extension Tests {
         check(style?.alignment == .right && !ChatTableView.figures([["3 of the shops close before the import has run"]], 0), "Figures stand at the right; words that begin with one don't")
         for reading in ChatReading.allCases {
             // Also in a table that is there as the style changes.
-            let (coded, _, _) = table(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], reading: reading == .plain ? .colour : .plain))
-            coded.show(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], reading: reading))
+            let (coded, _, _) = table(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], theme: reading == .plain ? .colour : .plain))
+            coded.show(ChatTableText.Content(header: ["Column"], rows: [["`net_price`"]], theme: .ready(reading)))
             let at = (coded.string as NSString).range(of: "net_price").location
             let ink = coded.textStorage!.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor, ground = (coded.layoutManager as? ChatProseLayout)?.look.code.ground != nil
             let own = reading.look.line.code

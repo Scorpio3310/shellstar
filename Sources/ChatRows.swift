@@ -166,6 +166,18 @@ final class ChatRowHeights: Sendable {
             return changed
         }
     }
+    /// Rows of other measures take so many times the room they had, until they are built and measured again.
+    fileprivate func grow(_ rows: [(id: String, share: CGFloat)]) {
+        known.withLock { known in
+            for (id, share) in rows {
+                guard let height = known.heights[id], let place = known.places[id] else { continue }
+                known.heights[id] = (height * share).rounded()
+                known.measured.remove(id)
+                known.sound = min(known.sound, place)
+            }
+            known.stopped = false
+        }
+    }
     /// Something moved the column: what was stopped may be laid out again.
     fileprivate func go() { known.withLock { $0.stopped = false } }
 
@@ -226,9 +238,21 @@ final class ChatRowHeights: Sendable {
     /// Of `placed`, the rows to build now, each with its place.
     func rows(of placed: [ChatBlock.Placed], type: ChatType) -> [Row] {
         let width = heights.width
-        // Another size makes every row another height. In a long one it isn't its top that is read, but what stands at the view's. The
-        // styles are as tall as each other but for a line that breaks elsewhere, and a reply that is still written grows meanwhile: a part of it would be further down each time.
-        if let old = self.type, old.words != type.words, part == 0, let anchor, let shows, anchor.height > 0 { part = min(max((shows.top - anchor.top) / anchor.height, 0), 1) }
+        // Another size makes every row another height, and so does a theme with a room of its own. In a long one it isn't its top that is read, but what stands at the view's. The
+        // ready styles are as tall as each other but for a line that breaks elsewhere, and a reply that is still written grows meanwhile: a part of it would be further down each time.
+        if let old = self.type, old.words != type.words || !old.theme.stands(as: type.theme), part == 0, let anchor, let shows, anchor.height > 0 { part = min(max((shows.top - anchor.top) / anchor.height, 0), 1) }
+        if let old = self.type, !old.theme.stands(as: type.theme) {
+            // What isn't built has the height it had with the other theme. It would be found out row by row, and the column jump with each.
+            let rows = placed.indices.filter { !built.contains($0) }.compactMap { at -> (id: String, share: CGFloat)? in
+                let was = ChatRowGuess.height(placed[at], width: width, type: old), now = ChatRowGuess.height(placed[at], width: width, type: type)
+                return was > 0 && was != now ? (placed[at].id, now / was) : nil
+            }
+            if !rows.isEmpty {
+                heights.grow(rows)
+                choose()
+                DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.changed() } }
+            }
+        }
         self.type = type
         waiting = placed.indices.filter { placed[$0].block.waits }
         return places(of: placed.map(\.id)) { ChatRowGuess.height(placed[$0], width: width, type: type) }.map { Row(place: $0, entry: placed[$0]) }
@@ -346,20 +370,20 @@ enum ChatRowGuess {
     private static func own(_ block: ChatBlock, width: CGFloat, type: ChatType) -> CGFloat {
         switch block {
         case .user(_, let message): lines(message.text, width: width * 0.8 - 24, size: type.words) + 16 + (message.attachments.isEmpty ? 0 : 60)
-        case .text(_, let text): said(text.text, width: width, size: type.words)
+        case .text(_, let text): said(text.text, width: width, type)
         case .footer: 22
         case .thinking, .work, .notice, .compaction, .check: 24
         case .tools(let items): CGFloat(ChatRuns.rows(items, ChatRuns.Look()).count) * 26
         case .changes(_, let files): 48 + CGFloat(min(files.count, 6)) * 20
         case .plan(_, let steps): 48 + CGFloat(steps.count) * 22
-        case .proposal(_, let plan, _): said(plan, width: width - 24, size: type.words) + 60
-        case .planned(_, let text): said(text.text, width: width - 24, size: type.words) + 40
+        case .proposal(_, let plan, _): said(plan, width: width - 24, type) + 60
+        case .planned(_, let text): said(text.text, width: width - 24, type) + 40
         case .approval, .question, .problem: 120
         }
     }
     /// The model's words, in their own measures.
-    private static func said(_ text: String, width: CGFloat, size: CGFloat) -> CGFloat {
-        lines(text, width: width, size: size, line: ChatMeasure.standard.line / ChatMeasure.size, between: ChatMeasure.standard.paragraph / ChatMeasure.size)
+    private static func said(_ text: String, width: CGFloat, _ type: ChatType) -> CGFloat {
+        lines(text, width: width, size: type.said, line: type.theme.measure.line / ChatMeasure.size, between: type.theme.measure.paragraph / ChatMeasure.size)
     }
     /// A letter of the system's font is about half as wide as it is tall. An empty line parts two paragraphs.
     private static func lines(_ text: String, width: CGFloat, size: CGFloat, line: CGFloat = ChatType.leading, between: CGFloat = 0.7) -> CGFloat {
@@ -451,12 +475,14 @@ private struct ChatColumnFrame: Layout {
     let heights: ChatRowHeights
     /// The room under the last row.
     let under: CGFloat
+    /// How wide it is at most.
+    let most: CGFloat
 
-    private func inner(_ width: CGFloat) -> ProposedViewSize { ProposedViewSize(width: max(1, min(width - 2 * ChatColumn.margin, ChatColumn.width)), height: nil) }
+    private func inner(_ width: CGFloat) -> ProposedViewSize { ProposedViewSize(width: max(1, min(width - 2 * ChatColumn.margin, most)), height: nil) }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let width = proposal.width, width.isFinite, width > 1 else {
-            return CGSize(width: ChatColumn.width + 2 * ChatColumn.margin, height: heights.length + ChatColumn.over + under)
+            return CGSize(width: most + 2 * ChatColumn.margin, height: heights.length + ChatColumn.over + under)
         }
         let height = subviews.reduce(0) { max($0, $1.sizeThatFits(inner(width)).height) } + ChatColumn.over + under
         heights.column = height
@@ -470,7 +496,7 @@ private struct ChatColumnFrame: Layout {
 
 extension View {
     /// As the reading column stands in its scroll view.
-    func chatColumn(_ heights: ChatRowHeights, under: CGFloat) -> some View {
-        ChatColumnFrame(heights: heights, under: under) { frame(maxWidth: .infinity, alignment: .leading) }
+    func chatColumn(_ heights: ChatRowHeights, under: CGFloat, most: CGFloat) -> some View {
+        ChatColumnFrame(heights: heights, under: under, most: most) { frame(maxWidth: .infinity, alignment: .leading) }
     }
 }

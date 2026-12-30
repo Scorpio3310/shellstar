@@ -585,13 +585,13 @@ struct FirstStyles: View {
     let state: PickerState
 
     /// The ready ones. Your Own is made in Settings: it is here only for somebody who has made it, as when the steps are shown again.
-    static func offered(_ reading: ChatReading, own: ChatInks) -> [ChatReading] {
+    static func offered(_ reading: ChatReading, own: ChatTheme) -> [ChatReading] {
         ChatReading.allCases.filter { $0 != .own || reading == .own || own != .standard }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            ReadingTiles(styles: Self.offered(state.reading, own: state.readingInks), chosen: state.reading, own: state.readingInks, choose: state.setReading)
+            ReadingTiles(styles: Self.offered(state.reading, own: state.ownTheme), chosen: state.reading, own: state.ownTheme, choose: state.setReading)
             // As high for each of them, so that a choice moves nothing.
             FirstLine(state.reading.line).lineLimit(2, reservesSpace: true)
         }

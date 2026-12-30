@@ -57,7 +57,7 @@ enum ChatTable {
     static func figure(_ cell: String) -> Bool {
         cell.count <= 24 && cell.trimmingCharacters(in: CharacterSet(charactersIn: "~$€£%<>≈+−- ")).first?.isNumber == true
     }
-    static func headFont(_ size: CGFloat) -> NSFont { .systemFont(ofSize: max(9, size - 1.5), weight: .semibold) }
+    static func headFont(_ size: CGFloat, _ face: ChatFace = .system) -> NSFont { face.font(max(9, size - 1.5), .semibold) }
 
     /// A cell's words without its Markdown.
     /// A cell with its breaks: "<br>" is the one a cell can have, and models write it often. In code it stays as it is written.
@@ -81,7 +81,7 @@ enum ChatTable {
     /// How far the copy button stands from the frame's right edge: at it, or before the last header's words where those stand there.
     static func beside(_ content: ChatTableText.Content) -> CGFloat {
         guard let last = content.header.last, content.header.count == columns(content), side(content, content.header.count - 1, figures: ChatTableView.figures(content.rows, content.header.count - 1)) == .right else { return 3 }
-        return close + ceil(ChatProse.inline(last, font: headFont(content.size), colour: .labelColor, look: content.look.line).size().width) + 5
+        return close + ceil(ChatProse.inline(last, font: headFont(content.size, content.look.line.face), colour: .labelColor, look: content.look.line).size().width) + 5
     }
 
     // MARK: Copied
@@ -92,7 +92,7 @@ enum ChatTable {
         var html: String?
     }
     static func whole(_ content: ChatTableText.Content) -> Copied {
-        let count = columns(content), font = NSFont.systemFont(ofSize: content.size)
+        let count = columns(content), font = content.font
         let cells = ([content.header] + content.rows).map { row in (0 ..< count).map { ChatProse.inline($0 < row.count ? row[$0] : "", font: font, colour: .labelColor, look: content.look.line) as NSAttributedString } }
         return copied(cells, headed: true)
     }
@@ -245,13 +245,10 @@ struct ChatTableText: NSViewRepresentable {
         var first = 0
         /// The project's folder, for code that names its files.
         var folder: String?
-        var reading = ChatReading.plain
-        var own = ChatInks.standard
+        var theme = ChatTheme.plain
         /// The inks of its cells, and what is set apart in them. Words that stand back have one.
-        var look: ChatLook.Cells {
-            let cells = reading.look(own).cells
-            return secondary ? cells.quiet : cells
-        }
+        var look: ChatLook.Cells { secondary ? theme.look.cells.quiet : theme.look.cells }
+        var font: NSFont { theme.look.cells.line.face.font(size, theme.look.cells.line.weight) }
     }
     let content: Content
     let markdown: String
@@ -407,7 +404,7 @@ final class ChatTableTextView: ChatProseTextView {
         table = new
         measured = nil
         let figures = (0 ..< count).map { ChatTableView.figures(new.rows, $0) }, aligned = (0 ..< count).map { ChatTable.side(new, $0, figures: figures[$0]) }
-        let anew = old == nil || count != sides.count || old?.size != new.size || old?.reading != new.reading || old?.own != new.own
+        let anew = old == nil || count != sides.count || old?.size != new.size || old?.theme != new.theme
         if anew || old?.secondary != new.secondary { show(new.look.line, size: new.size) }
         if anew {
             grid = NSTextTable()
@@ -435,7 +432,7 @@ final class ChatTableTextView: ChatProseTextView {
             for (column, words) in row.words.enumerated() {
                 let cell = NSMutableAttributedString(attributedString: words)
                 cell.append(NSAttributedString(string: "\n", attributes: [.font: font(at, new), .foregroundColor: NSColor.labelColor]))
-                cell.addAttribute(.paragraphStyle, value: style(row.blocks[column], side: sides[column], head: at == 0, last: column == count - 1, size: new.size), range: NSRange(location: 0, length: cell.length))
+                cell.addAttribute(.paragraphStyle, value: style(row.blocks[column], side: sides[column], head: at == 0, last: column == count - 1, new), range: NSRange(location: 0, length: cell.length))
                 text.append(cell)
             }
             lines.append(row)
@@ -447,12 +444,12 @@ final class ChatTableTextView: ChatProseTextView {
         spoken = nil
     }
 
-    private func font(_ row: Int, _ content: ChatTableText.Content) -> NSFont { row == 0 ? ChatTable.headFont(content.size) : .systemFont(ofSize: content.size) }
+    private func font(_ row: Int, _ content: ChatTableText.Content) -> NSFont { row == 0 ? ChatTable.headFont(content.size, content.look.line.face) : content.font }
     private var styles: [ObjectIdentifier: NSParagraphStyle] = [:]
     /// One for each cell, always the same one: text that has it stays as it is laid out.
-    private func style(_ block: NSTextTableBlock, side: NSTextAlignment, head: Bool, last: Bool, size: CGFloat) -> NSParagraphStyle {
+    private func style(_ block: NSTextTableBlock, side: NSTextAlignment, head: Bool, last: Bool, _ content: ChatTableText.Content) -> NSParagraphStyle {
         if let known = styles[ObjectIdentifier(block)], known.alignment == side { return known }
-        let style = NSMutableParagraphStyle(), (height, spacing) = ChatProse.line(head ? ChatTable.headFont(size) : .systemFont(ofSize: size))
+        let style = NSMutableParagraphStyle(), (height, spacing) = ChatProse.line(font(head ? 0 : 1, content))
         style.textBlocks = [block]
         style.minimumLineHeight = height
         style.lineSpacing = head ? 0 : spacing
@@ -473,7 +470,7 @@ final class ChatTableTextView: ChatProseTextView {
         var set = look.line
         if row == 0 { (set.title, set.marker) = (nil, nil) }
         let words = (0 ..< count).map { column in
-            let font = row > 0 && figures[column] ? NSFont.monospacedDigitSystemFont(ofSize: content.size, weight: .regular) : font(row, content)
+            let font = row > 0 && figures[column] ? look.line.face.figures(content.size, look.line.weight) : font(row, content)
             return ChatProse.inline(column < cells.count ? cells[column] : "", font: font, colour: colour, folder: content.folder, look: set) as NSAttributedString
         }
         var line = Row(cells: cells, words: words, whole: words.map(Self.width), blocks: blocks)
@@ -538,7 +535,7 @@ final class ChatTableTextView: ChatProseTextView {
             stale = min(stale, at)
             lines[at].air = air
             // A line's own room is under its words: half of it is taken from there, so that they stand in the middle.
-            let lead = at == 0 ? 0 : (ChatProse.line(.systemFont(ofSize: table.size)).spacing / 2).rounded(.down)
+            let lead = at == 0 ? 0 : (ChatProse.line(table.font).spacing / 2).rounded(.down)
             for (column, block) in lines[at].blocks.enumerated() {
                 block.verticalAlignment = .topAlignment
                 block.setContentWidth(columns.widths[column], type: .absoluteValueType)
@@ -574,8 +571,8 @@ final class ChatTableTextView: ChatProseTextView {
     override func draw(_ dirty: NSRect) {
         if tops.count > 1 {
             let whole = NSRect(x: 0, y: 0, width: bounds.width, height: tops[1])
-            let reading = table?.reading ?? .plain, line = ChatColumn.line.on(reading)
-            ChatColumn.inset.on(reading).setFill()
+            let theme = table?.theme ?? .plain, line = ChatColumn.line.on(theme)
+            ChatColumn.inset.on(theme).setFill()
             whole.intersection(dirty).fill(using: .sourceOver)
             for (at, top) in tops.dropFirst().dropLast().enumerated() where top >= dirty.minY - 1 && top <= dirty.maxY + 1 {
                 if at == 0, let under = table?.look.under { under.setFill() } else { line.withAlphaComponent(line.alphaComponent * (at == 0 ? 1 : 0.7)).setFill() }

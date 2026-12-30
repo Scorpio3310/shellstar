@@ -88,6 +88,7 @@ private struct AgentPage: View {
         }
         .background(ChatColumn.page)
         .environment(\.chatType, state.chatType)
+        .task(id: state.reading == .own) { if state.reading == .own { await state.watchingThemes() } }
         .onChange(of: said, initial: true) { _, said in if let said { work.show(said, times: chatted.meter.clock) } }
         .task(id: Reading(said: said != nil, state: agent.state, record: agent.record, session: chatted.session)) {
             guard said == nil else { return }
@@ -148,7 +149,7 @@ private struct AgentPage: View {
                 } }
                 AgentFoot(agent: agent, work: work, clock: chatted.meter.clock, empty: blocks.isEmpty).padding(.top, blocks.isEmpty && AgentWork.prompt(agent, in: chatted) != nil ? 10 : 0)
             }
-            .chatColumn(rows.heights, under: 20)
+            .chatColumn(rows.heights, under: 20, most: state.theme.column)
             .environment(\.chatScroll, scroll)
             .background(ChatScrollWatch(scroll: scroll))
         }

@@ -61,19 +61,22 @@ struct ChatInks: Hashable, Sendable {
 
     static let page = Pair(light: 0xFFFFFF, dark: 0x1E1E1E)
     /// How far a colour stands off the page, as WCAG counts it. Text is easy to read from 4.5 on.
-    static func ratio(_ ink: UInt32, dark: Bool) -> Double { TerminalTheme.contrast(ink, page[dark: dark]) }
-    static func reads(_ ink: UInt32, dark: Bool) -> Bool { ratio(ink, dark: dark) >= 4.5 }
+    static func ratio(_ ink: UInt32, dark: Bool, on page: Pair = page) -> Double { TerminalTheme.contrast(ink, page[dark: dark]) }
+    static func reads(_ ink: UInt32, dark: Bool, on page: Pair = page) -> Bool { ratio(ink, dark: dark, on: page) >= 4.5 }
     /// The nearest colour of the same hue that has this ratio: as much darker on a light page, or lighter on a dark one, as it takes.
-    static func mended(_ ink: UInt32, dark: Bool, to least: Double = 4.6) -> UInt32 {
+    static func mended(_ ink: UInt32, dark: Bool, to least: Double = 4.6, on page: Pair = page) -> UInt32 {
         for step in 0 ... 100 {
-            let share = Double(step) / 100
-            let mixed = [16, 8, 0].reduce(UInt32(0)) { all, shift in
-                let part = Double((ink >> UInt32(shift)) & 0xFF), now = dark ? part + (255 - part) * share : part * (1 - share)
-                return all | UInt32(now.rounded()) << UInt32(shift)
-            }
-            if ratio(mixed, dark: dark) >= least { return mixed }
+            let mixed = mixed(ink, dark ? 0xFFFFFF : 0, Double(step) / 100)
+            if ratio(mixed, dark: dark, on: page) >= least { return mixed }
         }
         return dark ? 0xFFFFFF : 0x000000
+    }
+    /// So much of the way from one colour to another.
+    static func mixed(_ from: UInt32, _ to: UInt32, _ share: Double) -> UInt32 {
+        [16, 8, 0].reduce(UInt32(0)) { all, shift in
+            let one = Double((from >> UInt32(shift)) & 0xFF), other = Double((to >> UInt32(shift)) & 0xFF)
+            return all | UInt32((one + (other - one) * share).rounded()) << UInt32(shift)
+        }
     }
 
     // MARK: Kept
@@ -108,11 +111,5 @@ struct ChatInks: Hashable, Sendable {
     static func hex(_ colour: NSColor) -> UInt32? {
         guard let own = colour.usingColorSpace(.sRGB) else { return nil }
         return [own.redComponent, own.greenComponent, own.blueComponent].reduce(0) { $0 << 8 | UInt32((min(max($1, 0), 1) * 255).rounded()) }
-    }
-    /// The colour of a part. With Increase Contrast it is the nearest of its hue that has 7:1.
-    func shade(_ part: Part) -> NSColor {
-        let pair = self[part]
-        return ChatColumn.shade(Self.shade(pair.light), Self.shade(pair.dark),
-                                contrast: (Self.shade(Self.mended(pair.light, dark: false, to: 7.1)), Self.shade(Self.mended(pair.dark, dark: true, to: 7.1))))
     }
 }

@@ -572,6 +572,14 @@ extension Tests {
         state.recent = [large: Speed(generation: 47, prompt: 1180)]
         // SHELLSTAR_READING=paper draws them in that style.
         if let style = ProcessInfo.processInfo.environment["SHELLSTAR_READING"].flatMap(ChatReading.init(rawValue:)) { state.setReading(style) }
+        // SHELLSTAR_THEME=/a/theme.json draws them in that theme.
+        if let theme = ProcessInfo.processInfo.environment["SHELLSTAR_THEME"] {
+            try state.store.themes.put(String(contentsOfFile: theme, encoding: .utf8), in: "drawn.json")
+            try state.store.setTheme("drawn.json")
+            state.lookAtThemes(sure: true)
+            state.setReading(.own)
+            check(state.themes.mistake == nil && state.themes.read?.notes.isEmpty == true, "The theme to draw is read: \(state.themes.mistake ?? "")")
+        }
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
             .environment(\.appearsActive, true))
         func spin(_ done: () -> Bool) {

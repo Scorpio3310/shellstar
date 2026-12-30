@@ -15,9 +15,9 @@ enum AsterSize: CaseIterable, Sendable {
     static let comes = CGSize(width: 640, height: 500), stays = CGSize(width: 620, height: 480)
     /// The size in so much room for a chat. `scale`: the screen's pixels to a point. Where three pixels don't make a cell, as on one that
     /// isn't Retina, a large one's cells would be uneven.
-    func fitting(_ room: CGSize, scale: CGFloat) -> AsterSize {
+    func fitting(_ room: CGSize, scale: CGFloat, most: CGFloat = ChatColumn.width) -> AsterSize {
         let least = self == .large ? Self.stays : Self.comes, pixels = AsterSize.large.cell * scale
-        let column = min(room.width - 2 * ChatColumn.margin, ChatColumn.width)
+        let column = min(room.width - 2 * ChatColumn.margin, most)
         return pixels == pixels.rounded() && column >= least.width && room.height >= least.height ? .large : .small
     }
 }
@@ -693,7 +693,7 @@ struct AsterRoom: ViewModifier {
     @Environment(\.displayScale) private var scale
 
     func body(content: Content) -> some View {
-        let scale = scale, size = state.asterSize
-        content.onGeometryChange(for: AsterSize.self) { size.fitting($0.size, scale: scale) } action: { state.asterSize = $0 }
+        let scale = scale, size = state.asterSize, most = state.theme.column
+        content.onGeometryChange(for: AsterSize.self) { size.fitting($0.size, scale: scale, most: most) } action: { state.asterSize = $0 }
     }
 }

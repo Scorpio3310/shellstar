@@ -517,7 +517,7 @@ struct ChatDiffView: View {
                 Text("A binary file changed.").font(type.stepFont).foregroundStyle(ChatInk.secondary).padding(8)
             }
             if !lines.isEmpty {
-                let content = ChatDiffText.Content(lines: lines, path: diff.path, numbered: diff.numbered, size: type.code)
+                let content = ChatDiffText.Content(lines: lines, path: diff.path, numbered: diff.numbered, size: type.code, table: type.theme.syntax)
                 if let answered { ChatNotedLines(content: content, answered: answered) } else { ChatDiffText(content: content) }
             }
             if more > 0 {
@@ -552,7 +552,7 @@ struct ChatDiffRow: View {
                     .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
                     .frame(width: 14, alignment: .leading)
                 // An empty line is as tall as the others.
-                Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(line.text), path: path))
+                Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(line.text), path: path, type.theme.syntax))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.trailing, 10)
             }
@@ -586,7 +586,8 @@ struct ChatCardShortcut: ViewModifier {
 /// The one look of every card that puts something to the person, an approval, a plan or a question: a symbol and the
 /// question as its title, what it is about, and its answers in a row at the bottom, the one that says no at the left
 /// and the default at the right. One that asks is in the orange of the sidebar's bell; one that only shows something,
-/// as a plan Codex wrote, is quiet. Insets in it are rounded less than it is, by its padding.
+/// as a plan Codex wrote, is quiet. Insets in it are rounded less than it is, by its padding. A theme of one's own changes none of
+/// them but for the page and the grounds they stand on (`ChatTheme.asked`).
 struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
     let symbol: String
     let title: String
@@ -638,6 +639,8 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
         .overlay(shape.strokeBorder(asking ? AnyShapeStyle(ChatColumn.asking.opacity(0.5)) : AnyShapeStyle(ChatColumn.line)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+        // What is asked is in the app's own letters and inks, whatever a theme has.
+        .transformEnvironment(\.chatType) { $0.theme = $0.theme.asked }
     }
 }
 

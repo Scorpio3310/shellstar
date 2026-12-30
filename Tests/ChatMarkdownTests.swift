@@ -24,6 +24,7 @@ extension Tests {
         try await readingOwnKept(root)
         try await readingSetting(root)
         try await readingPlace(root)
+        try await themes(root)
     }
 
     /// The blocks a line each, as they would be written: what they stand in before them, and the lines of one with " / " between them.

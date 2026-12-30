@@ -1,0 +1,113 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "A theme for the chats of Shellstar",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "description": "The version of this format.", "const": 1 },
+    "name": { "description": "What Settings calls the theme.", "type": "string", "minLength": 1, "maxLength": 60 },
+    "base": { "description": "The ready style it stands on. Only what is otherwise than there has to be in the file.", "enum": ["plain","colour","marker","ink","paper"] },
+    "fonts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "words": { "description": "The letters of the model's words.", "type": "string", "examples": ["system","serif","rounded","mono"] },
+        "title": { "description": "The letters of a title, which is a heading of the first level.", "type": "string", "examples": ["system","serif","rounded","mono"] },
+        "headings": { "description": "The letters of the other headings.", "type": "string", "examples": ["system","serif","rounded","mono"] },
+        "code": { "description": "The letters of code, in the words and in blocks.", "type": "string", "examples": ["system","serif","rounded","mono"] }
+      }
+    },
+    "sizes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "words": { "description": "The model's words, so many times Text Size.", "type": "number", "minimum": 0.7, "maximum": 1.6 },
+        "title": { "description": "A title, so many times the words.", "type": "number", "minimum": 0.8, "maximum": 3 },
+        "headings": {
+          "description": "The other headings, so many times the words: one number for each level from the second on, and the last for all after it.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "type": "number", "minimum": 0.8, "maximum": 2.5 }
+        },
+        "code": { "description": "Code in the words, so many times the words around it.", "type": "number", "minimum": 0.7, "maximum": 1.2 },
+        "codeBlocks": { "description": "Blocks of code, diffs and output, so many times their usual size.", "type": "number", "minimum": 0.7, "maximum": 1.5 }
+      }
+    },
+    "weights": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "words": { "description": "How heavy the words are.", "enum": ["light","regular","medium","semibold","bold","heavy"] },
+        "title": { "description": "How heavy a title is.", "enum": ["light","regular","medium","semibold","bold","heavy"] },
+        "headings": { "description": "How heavy the other headings are.", "enum": ["light","regular","medium","semibold","bold","heavy"] },
+        "bold": { "description": "How heavy bold words are.", "enum": ["light","regular","medium","semibold","bold","heavy"] },
+        "code": { "description": "How heavy code in the words is.", "enum": ["light","regular","medium","semibold","bold","heavy"] }
+      }
+    },
+    "spacing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "line": { "description": "From one line to the next, in points for text of 14 points, as all of these.", "type": "integer", "minimum": 18, "maximum": 40 },
+        "paragraph": { "description": "Between two paragraphs.", "type": "integer", "minimum": 0, "maximum": 60 },
+        "beforeHeading": { "description": "Over a heading.", "type": "integer", "minimum": 0, "maximum": 80 },
+        "afterHeading": { "description": "Under a heading.", "type": "integer", "minimum": 0, "maximum": 40 },
+        "listItem": { "description": "Between two items of a list.", "type": "integer", "minimum": 0, "maximum": 40 },
+        "nestedItem": { "description": "Between two items of a list in another.", "type": "integer", "minimum": 0, "maximum": 40 },
+        "listIndent": { "description": "How far the words of an item stand in.", "type": "integer", "minimum": 12, "maximum": 60 },
+        "quoteIndent": { "description": "How far quoted words stand in.", "type": "integer", "minimum": 8, "maximum": 60 },
+        "columnWidth": { "description": "How wide the chat's column is at most, in points of the screen.", "type": "integer", "minimum": 480, "maximum": 1600 }
+      }
+    },
+    "headingSign": { "description": "What a heading has besides its letters: a bar at its left, or a rule under it.", "enum": ["none","bar","rule"] },
+    "colours": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page": { "description": "The page. Light for light windows and dark for dark ones.", "$ref": "#/definitions/colour" },
+        "card": { "description": "Cards on the page, and the field you write in.", "$ref": "#/definitions/colour" },
+        "bubble": { "description": "Behind your own messages.", "$ref": "#/definitions/colour" },
+        "output": { "description": "Behind blocks of code, diffs and output.", "$ref": "#/definitions/colour" },
+        "line": { "description": "Lines around cards and in tables.", "$ref": "#/definitions/colour" },
+        "words": { "description": "The model's words.", "$ref": "#/definitions/colour" },
+        "bold": { "description": "Bold words.", "$ref": "#/definitions/colour" },
+        "boldGround": { "description": "Behind bold words that begin a line.", "$ref": "#/definitions/colourOrNone" },
+        "title": { "description": "A title.", "$ref": "#/definitions/colour" },
+        "headings": { "description": "The other headings.", "$ref": "#/definitions/colour" },
+        "headingSign": { "description": "That bar or rule.", "$ref": "#/definitions/colour" },
+        "marks": { "description": "The bullets, numbers and boxes of lists.", "$ref": "#/definitions/colour" },
+        "quote": { "description": "Words that stand back: quotes, thinking and the headers of tables.", "$ref": "#/definitions/colour" },
+        "code": { "description": "Code in the words.", "$ref": "#/definitions/colour" },
+        "codeGround": { "description": "Behind code in the words.", "$ref": "#/definitions/colourOrNone" },
+        "codeFrame": { "description": "The line around code.", "$ref": "#/definitions/colourOrNone" },
+        "link": { "description": "Links.", "$ref": "#/definitions/colour" },
+        "linkLine": { "description": "The line under a link.", "$ref": "#/definitions/colourOrNone" }
+      }
+    },
+    "syntax": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plain": { "description": "Blocks of code: all that has no colour of its own.", "$ref": "#/definitions/colour" },
+        "keyword": { "description": "Keywords.", "$ref": "#/definitions/colour" },
+        "type": { "description": "Types.", "$ref": "#/definitions/colour" },
+        "call": { "description": "Calls.", "$ref": "#/definitions/colour" },
+        "string": { "description": "Strings.", "$ref": "#/definitions/colour" },
+        "number": { "description": "Numbers.", "$ref": "#/definitions/colour" },
+        "comment": { "description": "Comments.", "$ref": "#/definitions/colour" },
+        "attribute": { "description": "Attributes.", "$ref": "#/definitions/colour" },
+        "tag": { "description": "Tags of HTML.", "$ref": "#/definitions/colour" },
+        "key": { "description": "Keys of JSON and the like.", "$ref": "#/definitions/colour" },
+        "added": { "description": "Added lines of a block that shows a diff.", "$ref": "#/definitions/colour" },
+        "removed": { "description": "Removed lines there.", "$ref": "#/definitions/colour" },
+        "hunk": { "description": "The line there that says which lines follow.", "$ref": "#/definitions/colour" }
+      }
+    }
+  },
+  "definitions": {
+    "colour": { "anyOf": [{"type":"string","pattern":"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"},{"type":"object","properties":{"light":{"type":"string","pattern":"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"},"dark":{"type":"string","pattern":"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"}},"additionalProperties":false,"minProperties":1},{"enum":["auto"]}] },
+    "colourOrNone": { "anyOf": [{"type":"string","pattern":"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"},{"type":"object","properties":{"light":{"type":"string","pattern":"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"},"dark":{"type":"string","pattern":"^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"}},"additionalProperties":false,"minProperties":1},{"enum":["auto","none"]}] }
+  }
+}

@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 // The section Reading of Settings › Appearance: one short reply as a chat would show it, a tile for each style of the model's words under it,
-// and under those the colours of Your Own while that is the style.
+// and under those what belongs to Your Own while that is the style (ThemeSettings.swift).
 
 enum ReadingSettings {
     static let section = "Reading"
@@ -15,7 +15,7 @@ enum ReadingSettings {
                                  detail: "How the model's words look in the Chat view.",
                                  help: "All have the same room between the parts, so a change moves little. Open chats follow at once. Their size is Settings › Appearance › Text Size, or ⌘+ and ⌘−.",
                                  keywords: ["font", "text", "style", "spacing", "line height", "density", "compact", "colour", "color", "readability", "headings", "Markdown", "code",
-                                            "theme", "highlighter", "bold", "links", "contrast", "chats"] + ChatReading.allCases.map(\.name))
+                                            "theme", "themes", "JSON", "import", "column width", "highlighter", "bold", "links", "contrast", "chats"] + ChatReading.allCases.map(\.name))
 
     /// The reply in the preview. Made up.
     static let sample = """
@@ -48,12 +48,12 @@ extension ChatReading {
         case .marker: "One ink. Colour lies behind the words, as from a highlighter."
         case .ink: "One ink. Weight, lines and frames say it."
         case .paper: "A warm page and brown inks, as in a book."
-        case .own: "Your colours for headings, code, marks and links."
+        case .own: "Your colours, and in a file your letters, sizes and spacing too."
         }
     }
 }
 
-/// The row: the preview, the tiles, a line on the chosen one, and the colours of Your Own.
+/// The row: the preview, the tiles, a line on the chosen one, and what belongs to Your Own.
 struct ReadingSettingLine: View {
     let state: PickerState
     let text: SettingText
@@ -69,21 +69,18 @@ struct ReadingSettingLine: View {
                 Text(text.detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .help(text.help)
-            ReadingPreview(reading: state.reading, own: state.readingInks).environment(\.colorScheme, shown).padding(.top, 11)
-            ReadingTiles(chosen: state.reading, own: state.readingInks, look: shown, choose: state.setReading).padding(.top, 12)
+            ReadingPreview(reading: state.reading, own: state.ownTheme).environment(\.colorScheme, shown).padding(.top, 11)
+            ReadingTiles(chosen: state.reading, own: state.ownTheme, look: shown, choose: state.setReading).padding(.top, 12)
             Text(state.reading.line).font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity).multilineTextAlignment(.center).padding(.top, 11)
                 .accessibilityHidden(true)
             if own {
                 Divider().padding(.top, 10)
-                ReadingInkRows(inks: state.readingInks, look: Binding(get: { look ?? scheme }, set: { look = $0 }), change: { part, dark, ink in
-                    var next = state.readingInks
-                    next[part][dark: dark] = ink
-                    state.setReadingInks(next)
-                }, reset: { state.setReadingInks(.standard) }).padding(.top, 9)
+                ThemeSettings(state: state, look: Binding(get: { look ?? scheme }, set: { look = $0 })).padding(.top, 9)
             }
         }
         .padding(.vertical, 2)
+        .task(id: own) { if own { await state.watchingThemes() } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(text.title)
     }
@@ -92,7 +89,7 @@ struct ReadingSettingLine: View {
 /// The reply as a chat has it, a little smaller, over the row's whole width.
 struct ReadingPreview: View {
     let reading: ChatReading
-    let own: ChatInks
+    let own: ChatTheme
     /// The size of its words, and how tall it is where they have room.
     static let words: CGFloat = 12, tall: CGFloat = 178
 
@@ -111,12 +108,13 @@ struct ReadingPreview: View {
         .background(ChatColumn.page, in: shape)
         .overlay { shape.strokeBorder(ChatColumn.line) }
         // The page is the style's too.
-        .environment(\.chatType, ChatType(words: Self.words, reading: reading, own: own))
+        .environment(\.chatType, ChatType(words: Self.words, theme: .of(reading, own: own)))
         .accessibilityHidden(true)
     }
     private func reply(_ reading: ChatReading) -> some View {
-        ChatMarkdownView(text: ReadingSettings.sample)
-            .environment(\.chatType, ChatType(words: Self.words, reading: reading, own: own))
+        // A theme that has a title of its own shows one.
+        ChatMarkdownView(text: (ChatTheme.of(reading, own: own).look.titled ? "# The order’s total\n\n" : "") + ReadingSettings.sample)
+            .environment(\.chatType, ChatType(words: Self.words, theme: .of(reading, own: own)))
             .environment(\.chatPictured, true)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -127,7 +125,7 @@ struct ReadingPreview: View {
 struct ReadingTiles: View {
     var styles = ChatReading.allCases
     let chosen: ChatReading
-    var own = ChatInks.standard
+    var own = ChatTheme.standard
     /// The look they are shown in, where it isn't the window's.
     var look: ColorScheme?
     let choose: (ChatReading) -> Void
@@ -139,10 +137,10 @@ struct ReadingTiles: View {
             ForEach(styles, id: \.self) { style in
                 Button { choose(style) } label: {
                     VStack(spacing: 6) {
-                        ReadingTile(look: style.look(own), chosen: style == chosen, keyed: keyed && style == chosen)
+                        ReadingTile(look: ChatTheme.of(style, own: own).look, chosen: style == chosen, keyed: keyed && style == chosen)
                             // Only Your Own shows the look whose colours are being chosen.
                             .environment(\.colorScheme, style == .own ? look ?? scheme : scheme)
-                            .environment(\.chatType, ChatType(reading: style))
+                            .environment(\.chatType, ChatType(theme: .of(style, own: own)))
                         Text(style.name).font(.system(size: 11.5, weight: style == chosen ? .semibold : .regular)).foregroundStyle(style == chosen ? .primary : .secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -221,9 +219,9 @@ private struct ReadingTile: View {
                 .overlay(alignment: .topLeading) { if case .bar(let bar) = look.sign { Capsule().fill(Color(nsColor: bar)).frame(width: 2.5, height: 12).offset(x: -5, y: 2) } }
                 .overlay(alignment: .bottom) { if case .rule(let rule) = look.sign { Rectangle().fill(Color(nsColor: rule)).frame(height: 1).offset(y: 1.5) } }
             HStack(spacing: 4) {
-                Text("Bold").font(.system(size: 9.5, weight: line.strong == .bold ? .bold : .semibold)).foregroundStyle(Color(nsColor: line.title ?? look.words))
+                Text("Bold").font(line.face == .system ? .system(size: 9.5, weight: line.strong == .bold ? .bold : .semibold) : Font(line.face.font(9.5, line.strong ?? .bold))).foregroundStyle(Color(nsColor: line.title ?? look.words))
                     .modifier(ReadingTileGround(ground: line.marker, edge: 3)).padding(.leading, line.marker == nil ? 0 : -3)
-                Text("code").font(.system(size: 9, weight: .medium, design: .monospaced)).foregroundStyle(Color(nsColor: line.code.ink ?? look.words))
+                Text("code").font(line.code.face == .mono ? .system(size: 9, weight: .medium, design: .monospaced) : Font(line.code.face.font(9, .medium))).foregroundStyle(Color(nsColor: line.code.ink ?? look.words))
                     .modifier(ReadingTileGround(ground: line.code.ground, edge: 3))
             }
             .frame(height: 13)
@@ -254,13 +252,16 @@ private struct ReadingTileGround: ViewModifier {
 
 // MARK: Your Own
 
-/// Four rows of colours under the tiles: which look they are for, and Reset for both.
+/// Four rows of colours under the tiles, and which look they are for.
 struct ReadingInkRows: View {
     let inks: ChatInks
+    /// The page they are read on.
+    var page = ChatInks.page
+    /// None can be chosen now. Which look is shown can.
+    var locked = false
     @Binding var look: ColorScheme
     /// Another colour for a part, on a dark page or a light one.
     let change: (ChatInks.Part, Bool, UInt32) -> Void
-    let reset: () -> Void
 
     var body: some View {
         let dark = look == .dark
@@ -272,14 +273,12 @@ struct ReadingInkRows: View {
                     Text("Dark").tag(ColorScheme.dark)
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize().controlSize(.small)
-                Spacer(minLength: 8)
-                Button("Reset") { InkPanel.shared.leave(); reset() }
-                    .controlSize(.small).disabled(inks == .standard).help("Goes back to the colours of the style Colour, for light and dark")
             }
             .padding(.bottom, 5)
             ForEach(ChatInks.Part.allCases) { part in
-                ReadingInkRow(part: part, ink: inks[part][dark: dark], dark: dark) { change(part, dark, $0) }
+                ReadingInkRow(part: part, ink: inks[part][dark: dark], dark: dark, page: page) { change(part, dark, $0) }
             }
+            .disabled(locked)
         }
         // The Mac's picker goes with what it is for.
         .onChange(of: look) { InkPanel.shared.leave() }
@@ -293,11 +292,12 @@ struct ReadingInkRow: View {
     let part: ChatInks.Part
     let ink: UInt32
     let dark: Bool
+    var page = ChatInks.page
     let change: (UInt32) -> Void
     @FocusState private var keyed: Bool
 
     var body: some View {
-        let reads = ChatInks.reads(ink, dark: dark)
+        let reads = ChatInks.reads(ink, dark: dark, on: page)
         VStack(alignment: .leading, spacing: 2) {
             ReadingInkLine {
                 HStack(spacing: 7) {
@@ -312,10 +312,10 @@ struct ReadingInkRow: View {
                 // Four rows say it: which one, for somebody who only hears it.
                 .accessibilityElement(children: .ignore).accessibilityLabel(part.name + ": " + (reads ? "easy to read" : "hard to read"))
                 .font(.system(size: 11.5)).lineLimit(1).fixedSize()
-                .help(String(format: "%.1f to 1 on the page. Text needs 4.5 to 1.", ChatInks.ratio(ink, dark: dark)))
+                .help(String(format: "%.1f to 1 on the page. Text needs 4.5 to 1.", ChatInks.ratio(ink, dark: dark, on: page)))
             }
             if !reads {
-                Button("Make It Readable") { InkPanel.shared.leave(); change(ChatInks.mended(ink, dark: dark)) }
+                Button("Make It Readable") { InkPanel.shared.leave(); change(ChatInks.mended(ink, dark: dark, on: page)) }
                     .controlSize(.small).help("Takes the nearest colour of the same hue that is easy to read").accessibilityLabel("Make It Readable: " + part.name).padding(.leading, ReadingInkLine.indent).padding(.bottom, 5)
             }
         }

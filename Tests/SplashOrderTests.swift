@@ -213,6 +213,32 @@ extension Tests {
         _ = await SplashStarts.shared.stop(rig.site)
     }
 
+    /// A harness in the Terminal app started it, and a chat of the window uses it too. It goes with that terminal, and its record still says ready.
+    @MainActor static func splashOwner(_ root: URL) async throws {
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        holder.arguments = ["120"]
+        try holder.run()
+        defer { if holder.isRunning { holder.terminate() } }
+        let theirs = try SplashRig(root, "owner", owner: holder.processIdentifier)
+        try theirs.list(qwen, gguf)
+        try theirs.behave([qwen: ["slow": 4]])
+        var site = theirs.site
+        site.owner = getpid()
+        let ours = SplashEngine(folder: theirs.folder, helper: "/nowhere/helper", given: site)
+        check(await theirs.engine.prepare(qwen) == .done, "A chat in the Terminal app starts it")
+        check(await splashSoon { await ours.stands(qwen) } && SplashServer.running(site).first?.own == false, "and a chat of the window can use it")
+        let base = ours.base
+        holder.terminate()
+        check(await splashSoon { (try? await URLSession.shared.data(from: base.appendingPathComponent("health"))) == nil }, "That terminal closes, and it answers nobody any more")
+        check(SplashServer.running(site).map(\.phase) == [.ending], "It counts as one that stops: \(SplashServer.running(site).map(\.phase))")
+        check(await ours.prepare(qwen) == .done, "The window's next message has it started anew")
+        let answers = try? await URLSession.shared.data(from: ours.base.appendingPathComponent("health"))
+        check(answers != nil && SplashServer.running(site).first?.own == true, "and somebody is there for it")
+        try theirs.behave([:])
+        _ = await SplashStarts.shared.stop(site)
+    }
+
     // MARK: A question's answer
 
     @MainActor static func splashAnswers(_ root: URL) async throws {

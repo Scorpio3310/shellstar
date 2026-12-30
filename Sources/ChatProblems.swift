@@ -295,10 +295,11 @@ struct ChatProblemCard: View {
         HStack(spacing: 8) {
             copies(short: short)
             Spacer(minLength: 8)
-            HStack(spacing: 8) { lighter; actions }.fixedSize()
+            HStack(spacing: 8) { lighter; elsewhere; actions }.fixedSize()
         }
     }
-    /// The same in two rows, for a turn that stopped for want of memory beside an open pane: what makes room over the rest.
+    /// The same in two rows, for a turn that stopped for want of memory beside an open pane: what makes room over the rest. In three where
+    /// the message can be changed too.
     private var stacked: some View {
         VStack(alignment: .trailing, spacing: 8) {
             HStack(spacing: 8) {
@@ -306,7 +307,13 @@ struct ChatProblemCard: View {
                 Spacer(minLength: 8)
                 HStack(spacing: 8) { lighter }.fixedSize()
             }
-            HStack(spacing: 8) { actions }.fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { elsewhere; actions }.fixedSize()
+                VStack(alignment: .trailing, spacing: 8) {
+                    HStack(spacing: 8) { elsewhere }.fixedSize()
+                    HStack(spacing: 8) { actions }.fixedSize()
+                }
+            }
         }
     }
     @ViewBuilder private func copies(short: Bool) -> some View {
@@ -348,7 +355,7 @@ struct ChatProblemCard: View {
             ViewThatFits(in: .horizontal) {
                 ways(short: false)
                 ways(short: true)
-                if lacksMemory, conversation.compacts || !others.isEmpty { stacked }
+                if lacksMemory && (conversation.compacts || !others.isEmpty) || updates { stacked }
             }
             .disabled(busy)
         }
@@ -376,6 +383,8 @@ struct ChatProblemCard: View {
     private var starts: Bool { silent && engine.action == .start }
     /// The engine did not answer and, as far as the app knows, does not yet.
     private var silent: Bool { cause == .connection && engine.engine != .running }
+    /// The harness can't be followed: a newer app may be able to.
+    private var updates: Bool { if case .unread = problem { true } else { false } }
     /// The newest turn stopped for want of memory.
     private var lacksMemory: Bool {
         switch problem {
@@ -422,6 +431,10 @@ struct ChatProblemCard: View {
 
     /// What makes room for the model after a turn that stopped for want of memory: a shorter conversation, other models' memory.
     @ViewBuilder private var lighter: some View {
+        if updates {
+            Button(SoftwareUpdate.menuTitle) { NSApp.sendAction(#selector(AppDelegate.checkForUpdates(_:)), to: nil, from: nil) }
+                .help("Asks GitHub for a newer \(appName)")
+        }
         if lacksMemory, conversation.compacts {
             Button("Compact") { act { try await conversation.compact() } }
                 .help("Has \(chat.harness.name) summarize the conversation so far, so that the prompt gets shorter")
@@ -432,6 +445,13 @@ struct ChatProblemCard: View {
         }
     }
 
+    /// The conversation goes on with a model that needs less.
+    @ViewBuilder private var elsewhere: some View {
+        if lacksMemory, state.resumesElsewhere(chat) {
+            Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
+        }
+    }
     @ViewBuilder private var actions: some View {
         let newest = turn == Self.program || conversation.newest(turn)
         // A turn that nothing came of has its message sent again where it stands, as one does whose harness did not start.
@@ -445,10 +465,6 @@ struct ChatProblemCard: View {
             Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
             ChatAgainButtons(change: change, again: again)
         case .failed, .unstarted:
-            if lacksMemory, state.resumesElsewhere(chat) {
-                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
-                    .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
-            }
             // One way on beside Try Again: freeing memory where that is what lacks, else what looks into the engine. While
             // the engine is stopped, starting it is what helps, and Try Again waits for it.
             if newest, others.isEmpty, !starts, !state.starting(for: chat), ChatStopBar.offersCheck(cause) {
@@ -501,8 +517,6 @@ struct ChatProblemCard: View {
                 Button("Restart") { conversation.startAgain() }.buttonStyle(.borderedProminent)
             }
         case .unread:
-            Button(SoftwareUpdate.menuTitle) { NSApp.sendAction(#selector(AppDelegate.checkForUpdates(_:)), to: nil, from: nil) }
-                .help("Asks GitHub for a newer \(appName)")
             let terminal = Button("Open in Terminal") { Task { await state.goOnInTerminal(chat) } }
             if stands {
                 terminal

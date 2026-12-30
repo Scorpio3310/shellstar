@@ -710,12 +710,12 @@ extension Tests {
         await state.refresh()
         check(state.catalog.model(qwen)?.limit == 98_304 && row()?.context == 98_304, "and is what the harnesses are told: \(state.catalog.model(qwen)?.limit ?? 0)")
         // A chat whose harness was told the window of before: the bar says that one, and before its next message the harness starts again.
-        let made = Shared(0), vibe = OpenChat.still(folder: folder, model: qwen, tool: "vibe", phase: .running, engine: rig.engine)
+        let made = Shared(0), vibe = OpenChat.still(folder: folder, model: qwen, tool: "vibe", phase: .starting, engine: rig.engine)
+        (state.terminals.chatMode.engine, state.terminals.chatMode.trust) = ({ _, _ in made.update { $0 += 1 }; return FakeChatEngine() }, nil)
         state.terminals.add(vibe)
         state.network.set(vibe.id, NetSwitches())
-        let talk = ChatSessionController(harness: "vibe", folder: folder, model: qwen) { _ in made.update { $0 += 1 }; return FakeChatEngine() }
-        vibe.enterChat(talk, resting: false)
-        talk.begin()
+        vibe.beginInChat()
+        guard let talk = vibe.conversation else { return check(false, "It begins in the Chat view") }
         check(await splashSoon { vibe.told != nil && talk.running } && vibe.told == 98_304 && made.get() == 1, "Its harness is told the window as it starts: \(vibe.told ?? 0) \(talk.status) \(made.get())")
         state.choose(context: nil, for: qwen)
         check(await splashSoon { rig.calls.last?.contains("--max-context") == false && rig.server()?.phase == .ready && state.changesElsewhere.isEmpty }, "Splash starts again with another")
@@ -831,7 +831,9 @@ extension Tests {
         check(idle == nil && rig.calls.count == count, "and the next one at once")
         check(state.splash(OpenChat.still(folder: folder, model: "Big-30B", phase: .running, engine: state.engines(.omlx, state.store))) == nil, "A chat on another engine is let be")
 
-        // Too little memory, by Splash's own word.
+        // Too little memory, by Splash's own word. The other chat kept its turn for the message that was to go.
+        check(state.terminals.turns.atWork("splash", but: next.id) == [again.id], "It keeps its turn for its message")
+        state.terminals.close(again)
         try rig.behave([gguf: ["failure": ["kind": "host_memory", "message": "x"]]])
         let short = await state.splash(next)?()
         check(short?.hasSuffix("Quitting apps you do not need frees memory.") == true && state.splashDesk.lacking == nil, "Where no other engine holds a model, other apps do: \(short ?? "-")")

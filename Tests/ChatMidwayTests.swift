@@ -961,7 +961,7 @@ extension Tests {
         try await chat.send("Go")
         // The model is at work: a message that it hasn't said a word to yet is kept with the others.
         await fake.say(.textDelta(id: "a", "On it"))
-        _ = await commandSoon { chat.status == .working && chat.wordless == nil }
+        _ = await commandSoon { chat.status == .working && chat.turns.last?.items.count == 2 }
         chat.queued = [ChatQueuedMessage(text: "Also the tax", kept: true)]
         await fake.dawdles()
         let sends = Task { try await chat.sendNow(chat.queued[0].id) }
@@ -983,6 +983,8 @@ extension Tests {
         await fake.dawdles(false)
         try await goes.value
         _ = await commandSoon { users(chat.transcript).contains("Go slower") }
+        await fake.say(.textDelta(id: "b", "Slower"))
+        _ = await commandSoon { chat.underway == nil && chat.wordless == nil && chat.turns.last?.items.count == 2 }
         check(then == ["Go slower"] && KeptComposer(chat)?.queued.isEmpty != false, "The same for a message that is written again, while the conversation goes back: \(then ?? [])")
         await chat.end()
     }

@@ -819,12 +819,12 @@ extension Tests {
     /// has it answered once.
     @MainActor private static func liveFirst(_ run: LiveRun, _ given: [String: String]) async {
         let name = Harness.named(run.harness).name, patience = Duration.seconds(run.harness == "opencode" ? 240 : 90)
-        /// Its row, its words, and what stands before it and under it: whatever comes there while one looks moves it, or the line.
-        func bubble(_ chat: ChatSessionController) -> (row: String, words: String, around: String)? {
+        /// Its row, its words, what stands before it, which would move it, and what is said under it as the harness starts.
+        func bubble(_ chat: ChatSessionController) -> (row: String, words: String, before: Int, notes: [String])? {
             let all = ChatBlock.placed(chat.said)
             guard let place = all.lastIndex(where: { if case .user = $0.block { true } else { false } }), case .user(let item, let message) = all[place].block else { return nil }
             let notes = all[(place + 1)...].compactMap { entry in if case .notice(_, let note) = entry.block { chat.rows.row(of: entry.id) + " " + note.text.prefix(60) } else { nil } }
-            return (chat.rows.row(of: item.id), ChatUndo.parted(message.text).text, "\(place) before, under it \(notes)")
+            return (chat.rows.row(of: item.id), ChatUndo.parted(message.text).text, place, notes)
         }
         func line(_ chat: ChatSessionController, at now: Date) -> String {
             if chat.transcript.openTurn == nil, let way = chat.way { return way.failed.map { "failed: " + $0 } ?? ChatPhaseLine.before(way, chat, loads: false, at: now).now.text }
@@ -835,14 +835,14 @@ extension Tests {
             let began = ContinuousClock.now, end = began + patience
             var rows: Set<String> = [], lines: [String] = [], times: [String] = [], (lost, idle, over) = (0, 0, 0), seen: Set<String> = [], ended = false
             let asked = run.asked
-            var around: Set<String> = []
+            var places: Set<Int> = [], notes: [String] = []
             func once(_ stage: String, _ now: Bool) {
                 guard now, seen.insert(stage).inserted else { return }
                 times.append("\(stage) \(String(format: "%.2f", (ContinuousClock.now - began) / .seconds(1)))")
             }
             press()
             while !ended, ContinuousClock.now < end {
-                if let shown = bubble(chat), shown.words == words { rows.insert(shown.row); if chat.way?.failed == nil { around.insert(shown.around) } } else { lost += 1 }
+                if let shown = bubble(chat), shown.words == words { rows.insert(shown.row); if chat.way?.failed == nil { places.insert(shown.before); notes = shown.notes } } else { lost += 1 }
                 let now = line(chat, at: Date())
                 if lines.last != now { lines.append(now) }
                 over += chat.waitingRows.count
@@ -857,7 +857,8 @@ extension Tests {
                 once("over", ended)
                 try? await Task.sleep(for: .milliseconds(2))
             }
-            if around.count > 1 { lines.insert("MOVED \(around.sorted())", at: 0) }
+            if places.count > 1 { lines.insert("MOVED \(places.sorted())", at: 0) }
+            if !notes.isEmpty { times.append("said under it \(notes)") }
             return (rows, lost, idle, over, lines, times.joined(separator: ", "))
         }
         func press(_ chat: ChatSessionController, _ words: String) -> () -> Void {
@@ -904,8 +905,9 @@ extension Tests {
                 && killed.turns.last?.stop == .endTurn && run.last(killed).contains("Hello"), how(gone, killed) + " || " + how(back, killed))
         await killed.end()
 
-        // As the app starts it: the shell, the launcher script, the engine's recipe and then the harness.
-        guard let app = given["SHELLSTAR_LIVE_APP"], let values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap({ try? JSONDecoder().decode([String: String].self, from: $0) }) else { return }
+        // As the app starts it: the shell, the launcher script, the engine's recipe and then the harness. Not Hermes Agent, whose own command
+        // looks for its installation in the home it was installed in.
+        guard run.harness != "hermes", let app = given["SHELLSTAR_LIVE_APP"], let values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap({ try? JSONDecoder().decode([String: String].self, from: $0) }) else { return }
         for round in ["first", "again"] {
             let own = run.chat(permission: ChatSessionController.standard(run.harness), trusted: true, launched: LiveLaunch("open", harness: run.harness, project: run.project, app: app, environment: values))
             own.recorded = false

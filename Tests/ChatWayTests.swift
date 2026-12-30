@@ -296,6 +296,17 @@ extension Tests {
         check(await sent(start.last) == ["send Which beans?", "send And water?"], "and goes then: \(await start.last?.asked ?? [])")
         await talk.end()
 
+        // A command is a first message too, and one that begins no turn leaves nothing behind.
+        let command = Starts("claude"), told = command.talk, made = ChatCommand(name: "init", description: "", kind: .prompt)
+        told.commandLull = .milliseconds(50)
+        Task.immediate { await told.asked { try await told.give(made, arguments: "") } }
+        check(words(told.said) == ["/init"] && command.line == "Starting Claude Code", "A command that begins a chat stands in the conversation: \(words(told.said)), \(command.line)")
+        command.gate.go()
+        _ = await soon { await command.last?.asked.contains { $0.contains("init") } == true }
+        _ = await soon { told.way == nil }
+        check(told.way == nil && told.queued.isEmpty, "and goes as before: \(await command.last?.asked ?? [])")
+        await told.end()
+
         // The engine is another chat's as this one's harness is ready.
         let turns = ChatTurns(), other = UUID(), me = UUID(), busy = Shared(true), engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) })
         turns.facts = { [ChatTurns.Fact(id: other, name: "design-system", folder: "/a", engine: engine, state: busy.get() ? .working : .resting), ChatTurns.Fact(id: me, name: "coffee", folder: "/b", engine: engine)] }

@@ -518,11 +518,13 @@ struct ChatComposer: View {
     /// under the chat says why.
     private static func act(_ command: ChatCommand, _ words: String, _ conversation: ChatSessionController,
                             _ work: @escaping @MainActor () async throws -> Void) {
-        Task.immediate {
+        func go() async {
             if await !conversation.asked(work), conversation.way?.failed == nil {
                 conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
             }
         }
+        // One that the harness starts for stands in the conversation at once.
+        if conversation.runningEngine == nil { Task.immediate { await go() } } else { Task { await go() } }
     }
 
     /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.

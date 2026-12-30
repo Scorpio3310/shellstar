@@ -48,7 +48,7 @@ extension ChatReading {
         case .marker: "One ink. Colour lies behind the words, as from a highlighter."
         case .ink: "One ink. Weight, lines and frames say it."
         case .paper: "A warm page and brown inks, as in a book."
-        case .own: "Your colours, and in a file your letters, sizes and spacing too."
+        case .own: "Your colours, and in a file your fonts, sizes and spacing too."
         }
     }
 }

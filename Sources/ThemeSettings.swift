@@ -26,7 +26,7 @@ struct ThemeSettings: View {
             }
             Divider().padding(.top, 9)
             HStack(alignment: .center, spacing: 8) {
-                Text("Letters, sizes, spacing and all other colours are in the theme’s file. What you save there shows at once.")
+                Text("Fonts, sizes, spacing and all other colours are in the theme’s file. What you save there shows at once.")
                     .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Button("Edit as JSON…") { InkPanel.shared.leave(); state.editTheme() }

@@ -40,8 +40,9 @@ if "remove" in words:
     if "error" in behave:
         say(event="error", **behave["error"])
         raise SystemExit(1)
+    left = [line + "\n" for line in lines() if not line.startswith(model + " ")]
     with open(listed, "w") as file:
-        file.writelines(line + "\n" for line in lines() if not line.startswith(model + " "))
+        file.writelines(left)
     os.makedirs(os.path.join(root, "models", str(time.time_ns())))
     say(event="removed", bytes=20320000000)
     raise SystemExit(0)

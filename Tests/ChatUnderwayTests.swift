@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// What was sent is in sight from Return on: in the queue while the program starts, and at the end of the conversation until
+// What was sent is in sight from Return on, at the end of the conversation, also while the program starts, until
 // the harness's side says it. Between the two it used to show nowhere, and a new chat asked its first question again.
 
 extension Tests {
@@ -42,7 +42,7 @@ extension Tests {
             await talk.end()
         }
 
-        // One that could not go is in the composer again, and nowhere else.
+        // One that a harness that runs refuses is in the composer again, and nowhere else.
         let engine = FakeChatEngine(harness: "codex", saysLate: true, waits: true)
         let talk = ChatSessionController(harness: "codex", folder: "/tmp", model: "m") { _ in engine }
         talk.draft = "Which beans?"

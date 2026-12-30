@@ -107,7 +107,7 @@ struct ChatConversationView: View {
         let rows = conversation.rows
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if blocks.isEmpty, !conversation.loaded || conversation.rereads { reading }
+                if blocks.isEmpty || conversation.way != nil && conversation.turns.isEmpty, !conversation.loaded || conversation.rereads { reading }
                 // Each block has its own room over it (see `ChatRhythm`). Not a `LazyVStack`: see ChatRows.swift.
                 ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: state.chatType)) { row in
                     let entry = row.entry
@@ -314,11 +314,12 @@ struct ChatConversationView: View {
             let made = ChatBlock.placed(conversation.said, folder: conversation.folder, reverted: conversation.reverted,
                                          undoable: undoable, checked: checked, emptied: conversation.emptied, kept: conversation.blocks, work: work)
             var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
-                                        unfollowed: conversation.unfollowed)
+                                        unfollowed: conversation.unfollowed, stands: conversation.way?.failed)
             ChatRhythm.settle(&all)
             return all
         }
-        var shown = Shown(placed: [], lined: conversation.running && conversation.turnBegan != nil
+        // From Return on, also before there is a turn.
+        var shown = Shown(placed: [], lined: conversation.onItsWay || conversation.running && conversation.turnBegan != nil
                           && ![.waitingApproval, .waitingQuestion].contains(conversation.status))
         // Find looks through all that was said, folded or not.
         if let looking = conversation.find.looking {
@@ -588,7 +589,7 @@ struct ChatUserBubble: View {
         HStack(alignment: .bottom, spacing: 6) {
             Spacer(minLength: 80)
             HStack(spacing: 2) {
-                if let time = conversation?.seen[id] {
+                if let time = conversation.flatMap({ $0.seen[id] ?? ($0.way?.row == id ? $0.way?.sent : nil) }) {
                     Text(ChatTimes.short(time)).font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.trailing, 4)
                         .help(time.formatted(date: .complete, time: .shortened))
                 }

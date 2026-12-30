@@ -203,7 +203,7 @@ extension PickerState {
     /// Start Without It and Start Once Without It on a card of the fence: the chat starts this once as if it were off.
     func startUnfenced(_ chat: OpenChat) {
         chat.unfencedOnce = true
-        chat.conversation?.begin()
+        chat.conversation?.startAgain()
     }
 
     /// The command and the variables that keep a program the app runs, such as a project's check, to its folder as a chat there

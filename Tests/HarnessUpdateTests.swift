@@ -433,7 +433,7 @@ extension Tests {
         return !details.contains("sk-") && !details.contains("0123") && !details.contains("person") && !details.contains("plan")
     }
 
-    /// The first request refused, answered in another form or not at all: the card, the message back in the composer, and no
+    /// The first request refused, answered in another form or not at all: the card, the message that stays over it, and no
     /// program left.
     @MainActor private static func unfollowedStarts(_ harness: String) async throws {
         for (way, loss) in [(OddHarness.Way.refuses, ChatUnread.Loss.refused), (.reshapes, .shape)] {
@@ -443,8 +443,9 @@ extension Tests {
             check(await until { program.over && !chat.active }, "\(harness): a program that did not take the first request is ended (\(way))")
             check(chat.unfollowed?.loss == loss && losses.get() == [loss] && clean(chat.unfollowed, harness),
                   "\(harness): the chat says it can't follow it (\(way)): \(String(describing: chat.unfollowed)) \(losses.get())")
-            // Only a message that went is given back: the composer keeps one that did not (`ChatSessionController.submit`).
-            check(chat.draft == (went ? "Fix the cart" : ""), "\(harness): the message nobody answered is back in the composer (\(way)): \(chat.draft)")
+            // Only a message that went stands there: whoever sends one keeps one that did not (`ChatSessionController.submit`).
+            check(chat.draft.isEmpty && chat.way?.one.text == (went ? "Fix the cart" : nil) && (chat.way?.failed != nil) == went && chat.turns.allSatisfy { !ChatSessionController.prompted($0) || !went },
+                  "\(harness): the message nobody answered stays in the conversation, once (\(way)): \(chat.way?.failed ?? "-")")
         }
         let (chat, program, losses) = odd(harness, .silent, patience: .milliseconds(5))
         chat.begin()

@@ -412,11 +412,11 @@ extension Tests {
         let bar = buttons(ChatStopBar(state: state, chat: typed, trouble: .stopped(TurnError.memoryExceeded)), 1100).map(\.text)
         check(bar.filter(ways.contains) == ways, "Over a terminal the bar has all three: \(bar)")
         let wide = buttons(card(), 760)
-        check(wide.map(\.text) == ["Copy Error"] + ways + ["Try Again"] && Set(wide.map { $0.frame.midY.rounded() }).count == 1, "In the Chat view the card has them, in a row: \(wide.map(\.text))")
-        // Beside an open pane the card is this narrow: two rows, and nothing past its edges.
+        check(wide.map(\.text) == ["Copy Error"] + ways + ["Edit", "Try Again"] && Set(wide.map { $0.frame.midY.rounded() }).count == 1, "In the Chat view the card has them, in a row: \(wide.map(\.text))")
+        // Beside an open pane the card is this narrow: three rows with Edit, which a message has that nothing came of, and nothing past its edges.
         let narrow = buttons(card(), 366)
-        check(Set(narrow.map(\.text)) == Set(wide.map(\.text)) && Set(narrow.map { $0.frame.midY.rounded() }).count == 2
-              && (narrow.map(\.frame.maxX).max() ?? .infinity) - (narrow.map(\.frame.minX).min() ?? 0) <= 366 - 24, "Beside a pane in two rows, within it: \(narrow)")
+        check(Set(narrow.map(\.text)) == Set(wide.map(\.text)) && Set(narrow.map { $0.frame.midY.rounded() }).count == 3
+              && (narrow.map(\.frame.maxX).max() ?? .infinity) - (narrow.map(\.frame.minX).min() ?? 0) <= 366 - 24, "Beside a pane in three rows, within it: \(narrow)")
         for each in state.terminals.chats { state.terminals.close(each) }
     }
 

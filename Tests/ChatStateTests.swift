@@ -2335,8 +2335,8 @@ extension Tests {
         }
         let expected = ["start", "send Hi OpenCode, what is here?", "queued [cmd] echo made", "send [cmd] echo made"]
         check(orders.allSatisfy { $0 == expected }, "Messages sent while it starts go one by one, in the order sent: \(Set(orders.map { $0.joined(separator: " | ") }))")
-        // A program that could not start gives every message that waited back to the composer, in order, before what is
-        // written there now: one of them was lost when the composer held something (code review 2).
+        // A program that could not start leaves the first message in the conversation (ChatWayTests.swift) and gives every other that waited
+        // back to the composer, in order, before what is written there now: one was lost when the composer held something (code review 2).
         var drafts: Set<String> = []
         for _ in 0..<8 {
             let failing = SlowEngine(fails: true)
@@ -2351,10 +2351,10 @@ extension Tests {
             await failing.go()
             _ = try? await first.value
             _ = try? await second.value
-            drafts.insert(conversation.draft + " | queued \(conversation.queued.count)")
+            drafts.insert((conversation.way?.failed == nil ? "" : conversation.way?.message.text ?? "") + " stays | " + conversation.draft + " | queued \(conversation.queued.count)")
             await conversation.end()
         }
-        check(drafts == ["First\n\nSecond\n\nStill typing | queued 0"], "When the start fails, nothing that was sent is lost: \(drafts)")
+        check(drafts == ["First stays | Second\n\nStill typing | queued 1"], "When the start fails, nothing that was sent is lost: \(drafts)")
         // A chat whose program never started is not kept for the next start when nothing of it would come back: without
         // its conversation's id, not what its composer has either. It came back as an empty "From last time" row (QA
         // round 6, S7). Claude Code's has its id from the start, and is kept while something is typed.
@@ -2367,7 +2367,12 @@ extension Tests {
             _ = await until { conversation.queued.count == 1 }
             await engine.go()
             _ = try? await tried.value
-            if !fails { _ = await until { conversation.everStarted } }
+            if !fails { _ = await until { conversation.everStarted } } else {
+                let chat = OpenChat.still(folder: "/p", model: "m", tool: harness, mode: .new, phase: .running)
+                chat.enterChat(conversation, resting: true)
+                check(!PickerState.unstarted(chat), "\(harness): a message that waits for a harness that didn't start keeps the chat")
+                conversation.changeFailed()
+            }
             conversation.draft = typed
             let chat = OpenChat.still(folder: "/p", model: "m", tool: harness, mode: .new, phase: .running)
             chat.enterChat(conversation, resting: true)

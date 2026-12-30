@@ -55,6 +55,10 @@
 # "midway", for each, writes messages while a turn runs: one that is read after the step under way, one taken back, one while the
 # model writes, and one that a step is stopped for, and has the conversation said again.
 #
+# "first", for each, sends the first message of a new chat: it stands in the conversation in one row from Return to the end, and how long each
+# stage takes is said. Then one whose harness can't start, and one whose program is killed as it does, each sent again by Try Again.
+# With SHELLSTAR_LIVE_APP a last one goes by the app's own launcher, and with SHELLSTAR_LIVE_SERVER to a real model, as in "speed".
+#
 # "hurry", for vibe, copilot, omp and opencode (2), writes one in each of SHELLSTAR_LIVE_TURNS turns (20) of three commands, with a model that
 # answers after SHELLSTAR_LIVE_THINKS milliseconds (120): nothing reads as failed, every command has run, and each message is read once.
 #
@@ -90,7 +94,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" away"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|"claude plan"|*" door"|*" outside"|*" switch"|*" speed"|*" shell"|*" midway"|*" notes"|"vibe one"|"qwen one"|"opencode one"|"hermes one"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, plan, for claude, shared, search, history, words, files, stops, quit, left, speed, shell, midway or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" away"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|"claude plan"|*" door"|*" outside"|*" switch"|*" speed"|*" shell"|*" midway"|*" first"|*" notes"|"vibe one"|"qwen one"|"opencode one"|"hermes one"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, plan, for claude, shared, search, history, words, files, stops, quit, left, speed, shell, midway, first or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 # What is written while a turn runs is read before the next answer, which has to take a moment, as with a real model.
 [ "$steps" != midway ] && [ "$steps" != notes ] || export SHELLSTAR_LIVE_THINKS=1200
@@ -189,7 +193,7 @@ case "$harness" in claude) server=fake-anthropic ;; codex) server=fake-openai ;;
 [ "$steps" = files ] && export FAKE_EYES=1
 [ "$steps" = door ] && export FAKE_WINDOW=131072
 to=$project
-[ "$steps" = speed ] && server=speed-proxy to=$SHELLSTAR_LIVE_SERVER
+{ [ "$steps" = speed ] || [ "$steps ${SHELLSTAR_LIVE_SERVER:+real}" = "first real" ]; } && server=speed-proxy to=$SHELLSTAR_LIVE_SERVER
 node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$to" > "$work/out/server/errors.log" 2>&1 &
 serving=$!
 # For the steps that take the server away and bring it back.
@@ -293,7 +297,7 @@ if [ -n "${SHELLSTAR_LIVE_VARS:-}" ]; then while IFS= read -r one; do export "${
 if [ -n "${SHELLSTAR_LIVE_SETTINGS:-}" ]; then mkdir -p "$HOME/.$harness" && echo "$SHELLSTAR_LIVE_SETTINGS" > "$HOME/.$harness/settings.json"; fi
 
 key=shellstar; [ "$steps" != door ] || key=the-engines-key
-if [ "$steps" = shared ] || [ "$steps" = door ] || [ "$steps" = away ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
+if [ "$steps" = shared ] || [ "$steps" = door ] || [ "$steps" = away ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "first app" ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
   if [ -n "${SHELLSTAR_LIVE_OMLX:-}" ]; then export OMLX_BASE_PATH=$HOME/.omlx; mkdir -p "$OMLX_BASE_PATH"; fi

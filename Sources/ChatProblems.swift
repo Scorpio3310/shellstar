@@ -3,8 +3,8 @@ import AppKit
 
 // A turn that went wrong, or a program that went, as a card with a way on: Try Again, Continue, Compact, Restart or Open
 // in Terminal, as each case has one, and Copy Error always. A harness that is not signed in says so, with its terminal
-// to sign in there and Try Again after it. A message the harness never answered because its program went goes back
-// into the composer.
+// to sign in there and Try Again after it. A message whose harness did not start stays in the conversation, over its card, and one
+// that it never answered because its program went later goes back into the composer.
 
 /// What went wrong.
 enum ChatProblem: Equatable, Sendable {
@@ -18,6 +18,8 @@ enum ChatProblem: Equatable, Sendable {
     case refused
     /// The program went by itself, with what it said.
     case exited(String)
+    /// It did not start for the message that stands over the card (ChatWay.swift).
+    case unstarted(String)
     /// The program went with no error: it was stopped, or ended well. The next message starts it again.
     case stopped
     /// The chat's setup kept the program from starting (`ChatEngineError.setup`): no Restart helps until it is put right.
@@ -86,6 +88,7 @@ enum ChatProblem: Equatable, Sendable {
         case .tooLarge: "The conversation no longer fits the model’s context"
         case .refused: "The model would not answer"
         case .exited: said(name) ?? "\(name) stopped"
+        case .unstarted: "\(name) didn’t start"
         case .stopped: "\(name) stopped. The next message starts it again."
         case .setup(let problem): problem.title
         case .signIn: "\(name) needs you to sign in"
@@ -95,7 +98,8 @@ enum ChatProblem: Equatable, Sendable {
 
     /// What stopped the turn, in the app's own words with the chat's engine by its name. Nil where it has none.
     func reason(engine: String?) -> String? {
-        guard case .failed(let words?) = self, let said = TurnError.describe(words) else { return nil }
+        let own: String? = switch self { case .failed(let words): words; case .unstarted(let words): words; default: nil }
+        guard let words = own, let said = TurnError.describe(words) else { return nil }
         let named = TurnError.named(said, engine: engine ?? "The engine")
         return TurnError.cause(of: said) != .server || named != said ? named : nil
     }
@@ -118,7 +122,7 @@ enum ChatProblem: Equatable, Sendable {
     var words: String? {
         switch self {
         case .failed(let words): words
-        case .tooLarge(let words), .exited(let words), .signIn(let words): words
+        case .tooLarge(let words), .exited(let words), .unstarted(let words), .signIn(let words): words
         case .setup(let problem): problem.words
         case .cut, .refused, .stopped, .unread: nil
         }
@@ -130,7 +134,7 @@ enum ChatProblem: Equatable, Sendable {
         case .cut: "text.append"
         case .refused: "hand.raised"
         case .stopped: "stop.circle"
-        case .failed, .exited, .tooLarge, .unread: "xmark.octagon.fill"
+        case .failed, .exited, .unstarted, .tooLarge, .unread: "xmark.octagon.fill"
         case .setup: "exclamationmark.triangle.fill"
         case .signIn: "person.crop.circle.badge.exclamationmark"
         }
@@ -141,7 +145,7 @@ enum ChatProblem: Equatable, Sendable {
     /// A problem to put right, in red, or a stop to know of.
     var serious: Bool {
         switch self {
-        case .failed, .tooLarge, .exited, .setup, .unread: true
+        case .failed, .tooLarge, .exited, .unstarted, .setup, .unread: true
         case .cut, .refused, .stopped, .signIn: false
         }
     }
@@ -172,9 +176,14 @@ extension ChatBlock {
     /// conversation that has something in it.
     /// A run that its setup kept from starting (`setup`) has the card of that instead, with no Restart.
     /// So has one whose harness the Chat view lost (`unfollowed`), also while its program runs.
+    /// `stands`: why the harness did not start for the message at the column's end, also in a chat from last time, where nothing ran yet.
     static func ending(_ placed: [Placed], phase: ChatSessionController.Phase, setup: ChatSetupProblem? = nil,
-                       unfollowed: ChatUnfollowed? = nil) -> [Placed] {
+                       unfollowed: ChatUnfollowed? = nil, stands: String? = nil) -> [Placed] {
         if let unfollowed { return placed + [Placed(block: .problem(turn: ChatProblem.program, .unread(unfollowed)), turn: ChatProblem.program)] }
+        if let stands {
+            let why: ChatProblem = if let setup, stands == setup.words { .setup(setup) } else if ChatProblem.signsIn(stands) { .signIn(stands) } else { .unstarted(stands) }
+            return placed + [Placed(block: .problem(turn: ChatProblem.program, why), turn: ChatProblem.program)]
+        }
         guard case .ended(let said) = phase else { return placed }
         if let setup, said == setup.words {
             return placed + [Placed(block: .problem(turn: ChatProblem.program, .setup(setup)), turn: ChatProblem.program)]
@@ -267,14 +276,17 @@ struct ChatProblemCard: View {
         }
     }
 
+    /// The card is about the message that stands over it, which has not gone.
+    private var stands: Bool { turn == Self.program && conversation.way?.failed != nil }
     /// Whether the card has a way on.
     private var acts: Bool {
+        if stands { return true }
         let newest = turn == Self.program || conversation.newest(turn)
         switch problem {
         case .failed: return newest && conversation.prompt(of: turn) != nil
         case .cut, .tooLarge, .signIn: return newest
         case .refused, .stopped, .setup: return false
-        case .exited, .unread: return true
+        case .exited, .unstarted, .unread: return true
         }
     }
 
@@ -283,10 +295,11 @@ struct ChatProblemCard: View {
         HStack(spacing: 8) {
             copies(short: short)
             Spacer(minLength: 8)
-            HStack(spacing: 8) { lighter; actions }.fixedSize()
+            HStack(spacing: 8) { lighter; elsewhere; actions }.fixedSize()
         }
     }
-    /// The same in two rows, for a turn that stopped for want of memory beside an open pane: what makes room over the rest.
+    /// The same in two rows, for a turn that stopped for want of memory beside an open pane: what makes room over the rest. In three where
+    /// the message can be changed too.
     private var stacked: some View {
         VStack(alignment: .trailing, spacing: 8) {
             HStack(spacing: 8) {
@@ -294,7 +307,13 @@ struct ChatProblemCard: View {
                 Spacer(minLength: 8)
                 HStack(spacing: 8) { lighter }.fixedSize()
             }
-            HStack(spacing: 8) { actions }.fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { elsewhere; actions }.fixedSize()
+                VStack(alignment: .trailing, spacing: 8) {
+                    HStack(spacing: 8) { elsewhere }.fixedSize()
+                    HStack(spacing: 8) { actions }.fixedSize()
+                }
+            }
         }
     }
     @ViewBuilder private func copies(short: Bool) -> some View {
@@ -336,7 +355,7 @@ struct ChatProblemCard: View {
             ViewThatFits(in: .horizontal) {
                 ways(short: false)
                 ways(short: true)
-                if lacksMemory, conversation.compacts || !others.isEmpty { stacked }
+                if lacksMemory && (conversation.compacts || !others.isEmpty) || updates { stacked }
             }
             .disabled(busy)
         }
@@ -364,9 +383,14 @@ struct ChatProblemCard: View {
     private var starts: Bool { silent && engine.action == .start }
     /// The engine did not answer and, as far as the app knows, does not yet.
     private var silent: Bool { cause == .connection && engine.engine != .running }
+    /// The harness can't be followed: a newer app may be able to.
+    private var updates: Bool { if case .unread = problem { true } else { false } }
     /// The newest turn stopped for want of memory.
     private var lacksMemory: Bool {
-        if case .failed = problem { cause == .memory && (turn == Self.program || conversation.newest(turn)) } else { false }
+        switch problem {
+        case .failed, .unstarted: cause == .memory && (turn == Self.program || conversation.newest(turn))
+        default: false
+        }
     }
     /// Models whose memory can be freed for this chat's, after a turn that stopped for want of it.
     private var others: [String] {
@@ -381,7 +405,8 @@ struct ChatProblemCard: View {
             return "It goes on by itself once \((chat.engine ?? state.engine).name) answers, until \(LaterClock().time(until))."
         }
         switch problem {
-        case .failed:
+        case .unstarted where cause == .server: return "Your message hasn’t been sent. Try again, or change it first."
+        case .failed, .unstarted:
             guard newest else { return nil }
             switch cause {
             case .connection: return engine.engine == .running ? "It runs again now." : "Try again once it runs."
@@ -406,6 +431,10 @@ struct ChatProblemCard: View {
 
     /// What makes room for the model after a turn that stopped for want of memory: a shorter conversation, other models' memory.
     @ViewBuilder private var lighter: some View {
+        if updates {
+            Button(SoftwareUpdate.menuTitle) { NSApp.sendAction(#selector(AppDelegate.checkForUpdates(_:)), to: nil, from: nil) }
+                .help("Asks GitHub for a newer \(appName)")
+        }
         if lacksMemory, conversation.compacts {
             Button("Compact") { act { try await conversation.compact() } }
                 .help("Has \(chat.harness.name) summarize the conversation so far, so that the prompt gets shorter")
@@ -416,22 +445,36 @@ struct ChatProblemCard: View {
         }
     }
 
+    /// The conversation goes on with a model that needs less.
+    @ViewBuilder private var elsewhere: some View {
+        if lacksMemory, state.resumesElsewhere(chat) {
+            Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
+        }
+    }
     @ViewBuilder private var actions: some View {
         let newest = turn == Self.program || conversation.newest(turn)
+        // A turn that nothing came of has its message sent again where it stands, as one does whose harness did not start.
+        let again = { if stands { conversation.tryAgain() } else { act { try await conversation.again(turn) } } }
+        let change = { if stands { conversation.changeFailed() } else { conversation.change(turn) } }
         switch problem {
-        case .failed:
-            if lacksMemory, state.resumesElsewhere(chat) {
-                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
-                    .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
-            }
+        case .unstarted where state.endpointUnsaid(of: chat):
+            Button("Edit", action: change)
+            Button("Allow…") { state.askEndpoint() }.buttonStyle(.borderedProminent)
+        case .unstarted where cause == .server:
+            Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
+            ChatAgainButtons(change: change, again: again)
+        case .failed, .unstarted:
             // One way on beside Try Again: freeing memory where that is what lacks, else what looks into the engine. While
             // the engine is stopped, starting it is what helps, and Try Again waits for it.
             if newest, others.isEmpty, !starts, !state.starting(for: chat), ChatStopBar.offersCheck(cause) {
                 CheckSetupButton(state: state, chat: chat)
             }
-            if newest, let message = conversation.prompt(of: turn) {
-                let again = Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
-                if silent { again } else { again.buttonStyle(.borderedProminent) }
+            if stands || newest && conversation.canGoAgain(turn) {
+                ChatAgainButtons(leads: !silent, change: change, again: again)
+            } else if newest, conversation.prompt(of: turn) != nil {
+                let button = Button("Try Again", action: again)
+                if silent { button } else { button.buttonStyle(.borderedProminent) }
             }
             if newest, starts {
                 Button("Start \(engine.name)") { state.startServer(of: chat) }.buttonStyle(.borderedProminent)
@@ -453,7 +496,8 @@ struct ChatProblemCard: View {
             if newest {
                 // The step that comes next stands out: the terminal, to sign in there, then Try Again.
                 let terminal = Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
-                let again = Button("Try Again") { act { try await conversation.signedIn(retrying: turn) } }
+                let again = Button("Try Again") { if stands { conversation.tryAgain() } else { act { try await conversation.again(turn, afresh: true) } } }
+                if stands || conversation.canGoAgain(turn) { Button("Edit", action: change) }
                 if ChatProblem.visited(chat.leftChatView, session: conversation.session, turns: conversation.turns.count) {
                     terminal
                     again.buttonStyle(.borderedProminent)
@@ -462,6 +506,7 @@ struct ChatProblemCard: View {
                     terminal.buttonStyle(.borderedProminent)
                 }
             }
+        case .setup where stands: ChatAgainButtons(change: change, again: again)
         case .refused, .stopped, .setup:
             EmptyView()
         case .exited:
@@ -469,13 +514,14 @@ struct ChatProblemCard: View {
             if state.endpointUnsaid(of: chat) {
                 Button("Allow…") { state.askEndpoint() }.buttonStyle(.borderedProminent)
             } else {
-                Button("Restart") { conversation.begin() }.buttonStyle(.borderedProminent)
+                Button("Restart") { conversation.startAgain() }.buttonStyle(.borderedProminent)
             }
         case .unread:
-            Button(SoftwareUpdate.menuTitle) { NSApp.sendAction(#selector(AppDelegate.checkForUpdates(_:)), to: nil, from: nil) }
-                .help("Asks GitHub for a newer \(appName)")
-            Button("Open in Terminal") { Task { await state.goOnInTerminal(chat) } }
-                .buttonStyle(.borderedProminent)
+            let terminal = Button("Open in Terminal") { Task { await state.goOnInTerminal(chat) } }
+            if stands {
+                terminal
+                ChatAgainButtons(change: change, again: again)
+            } else { terminal.buttonStyle(.borderedProminent) }
         }
     }
 

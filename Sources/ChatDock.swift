@@ -40,7 +40,8 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
 
 extension ChatDockNotice.Moment {
     @MainActor static func of(_ conversation: ChatSessionController) -> Self {
-        if conversation.endsInFailure { return .failed }
+        if conversation.endsInFailure || conversation.way?.failed != nil { return .failed }
+        if conversation.onItsWay, conversation.transcript.openTurn == nil { return .running }
         return switch conversation.status {
         case .waitingApproval, .waitingQuestion: .asking
         case .working, .retrying: .running
@@ -118,7 +119,7 @@ struct ChatDock: View {
             case .stuck: chat.stuck != nil
             case .check: conversation.checker?.banner != nil
             case .context: ChatContextStrip.shown(state.contextPanel(chat, filled: false), putAway: putAway)
-            case .note: conversation.notice != nil
+            case .note: conversation.notice != nil && conversation.waitWords == nil
             case .undo: conversation.undo.off != nil && !conversation.undo.hidden
             }
         }

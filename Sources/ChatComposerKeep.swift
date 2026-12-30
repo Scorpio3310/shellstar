@@ -170,6 +170,8 @@ struct KeptComposer: Codable, Equatable, Sendable {
         }
         /// The notes on lines in Review. A list of their own, which an app from before there were any reads past.
         var notes: [ChatLineNote]? = nil
+        /// Why its harness did not start for it: it stands in the conversation with that (ChatWay.swift). Nil for every other.
+        var failed: String? = nil
     }
     var draft: Message
     var queued: [Message] = []
@@ -219,6 +221,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
         for message in waiting.prefix(Self.most) {
             var kept = Message(message.text, message.attachments)
             kept.left = message.left ?? .init(message, in: conversation.transcript.turns.suffix(1))
+            if message.id == conversation.way?.one.id { kept.failed = conversation.way?.failed.map { String($0.prefix(ChatWay.longest)) } }
             guard kept.text.utf8.count + (kept.notes ?? []).reduce(0, { $0 + $1.short.size }) <= room else { continue }
             room -= kept.text.utf8.count
             kept.fit(&room)
@@ -284,6 +287,11 @@ struct KeptComposer: Codable, Equatable, Sendable {
         conversation.draft = draft.text
         conversation.attachments = draft.attachments
         conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments, kept: true, left: $0.left, doubted: $0.left?.given == true) }
+        // The one whose harness did not start stands in the conversation again, with why, and is not sent by itself.
+        if let place = queued.filter({ !$0.empty }).firstIndex(where: { $0.failed != nil }), conversation.queued.indices.contains(place) {
+            let one = conversation.queued[place]
+            conversation.stand(one, fresh: true, sent: one.left?.written ?? Date(), failed: queued.filter { !$0.empty }[place].failed)
+        }
         // The records may have been read before.
         if conversation.loaded { conversation.sift(read: !conversation.unread) }
     }
@@ -311,7 +319,8 @@ extension KeptComposer {
 extension KeptComposer.Message {
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: CodingKeys.self), own: [ChatLineNote] = all.parts(.notes)
-        self.init(text: (try? all.decode(String.self, forKey: .text)) ?? "", files: all.parts(.files), left: try? all.decode(Left.self, forKey: .left), notes: own.isEmpty ? nil : own)
+        self.init(text: (try? all.decode(String.self, forKey: .text)) ?? "", files: all.parts(.files), left: try? all.decode(Left.self, forKey: .left), notes: own.isEmpty ? nil : own,
+                  failed: try? all.decode(String.self, forKey: .failed))
     }
 }
 
@@ -344,12 +353,13 @@ extension KeptComposer.Message {
     }
     var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty && (notes ?? []).isEmpty }
     var sound: Bool {
-        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound) && (left?.said ?? 0) >= 0 && (notes ?? []).count <= ChatLineNote.most + 1 && (notes ?? []).allSatisfy(\.sound)
+        (failed?.count ?? 0) <= ChatWay.longest && text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound) && (left?.said ?? 0) >= 0 && (notes ?? []).count <= ChatLineNote.most + 1 && (notes ?? []).allSatisfy(\.sound)
     }
     var mended: Self {
         var whole = self
         whole.text = String(text.prefix(KeptComposer.longest))
         whole.files = Array(files.filter(\.sound).prefix(50))
+        whole.failed = failed.map { String($0.prefix(ChatWay.longest)) }
         let own = (notes ?? []).map(\.mended).filter(\.sound).prefix(ChatLineNote.most + 1)
         whole.notes = own.isEmpty ? nil : Array(own)
         if let left, left.said < 0 { whole.left?.said = 0 }

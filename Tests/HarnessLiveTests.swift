@@ -537,6 +537,10 @@ extension Tests {
             if run.harness == "codex" { await liveOutlived(run); await liveUnallowed(run) }
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "first" {
+            await liveFirst(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "midway" {
             await liveMidway(run)
             try run.finish(shape: nil, compared: false)
@@ -810,6 +814,109 @@ extension Tests {
 
     /// Messages written while a turn runs: read after the step under way, taken back in time, written while the model writes, and with
     /// the step stopped for one. And how the harness says such a turn again.
+    /// The first message of a new chat stands in the conversation from Return on, in one row, whatever the harness does meanwhile; and
+    /// how long each stage takes. Then a start that is refused, and a harness that is killed as it starts: the message stays, and Try Again
+    /// has it answered once.
+    @MainActor private static func liveFirst(_ run: LiveRun, _ given: [String: String]) async {
+        let name = Harness.named(run.harness).name, patience = Duration.seconds(run.harness == "opencode" ? 240 : 90)
+        /// Its row, its words, what stands before it, which would move it, and what is said under it as the harness starts.
+        func bubble(_ chat: ChatSessionController) -> (row: String, words: String, before: Int, notes: [String])? {
+            let all = ChatBlock.placed(chat.said)
+            guard let place = all.lastIndex(where: { if case .user = $0.block { true } else { false } }), case .user(let item, let message) = all[place].block else { return nil }
+            let notes = all[(place + 1)...].compactMap { entry in if case .notice(_, let note) = entry.block { chat.rows.row(of: entry.id) + " " + note.text.prefix(60) } else { nil } }
+            return (chat.rows.row(of: item.id), ChatUndo.parted(message.text).text, place, notes)
+        }
+        func line(_ chat: ChatSessionController, at now: Date) -> String {
+            if chat.transcript.openTurn == nil, let way = chat.way { return way.failed.map { "failed: " + $0 } ?? ChatPhaseLine.before(way, chat, loads: false, at: now).now.text }
+            return chat.busy ? ChatPhaseLine.said(ChatPhaseLine.phase(chat, at: now), turn: chat.transcript.openTurn, left: nil, elapsed: nil).now.text : "-"
+        }
+        /// Sends it as Return does, and looks at the chat until its turn is over.
+        func goes(_ chat: ChatSessionController, _ words: String, by press: () -> Void) async -> (rows: Set<String>, lost: Int, idle: Int, over: Int, lines: [String], times: String) {
+            let began = ContinuousClock.now, end = began + patience
+            var rows: Set<String> = [], lines: [String] = [], times: [String] = [], (lost, idle, over) = (0, 0, 0), seen: Set<String> = [], ended = false
+            let asked = run.asked
+            var places: Set<Int> = [], notes: [String] = []
+            func once(_ stage: String, _ now: Bool) {
+                guard now, seen.insert(stage).inserted else { return }
+                times.append("\(stage) \(String(format: "%.2f", (ContinuousClock.now - began) / .seconds(1)))")
+            }
+            press()
+            while !ended, ContinuousClock.now < end {
+                if let shown = bubble(chat), shown.words == words { rows.insert(shown.row); if chat.way?.failed == nil { places.insert(shown.before); notes = shown.notes } } else { lost += 1 }
+                let now = line(chat, at: Date())
+                if lines.last != now { lines.append(now) }
+                over += chat.waitingRows.count
+                let turn = chat.turns.last { $0.items.contains { if case .user(let message) = $0.content { ChatUndo.parted(message.text).text == words } else { false } } }
+                ended = turn?.stop != nil && !chat.busy || chat.way?.failed != nil
+                if !ended, !chat.onItsWay, !chat.busy { idle += 1 }
+                once("runs", chat.running)
+                once("said hello", chat.offerSaid)
+                once("in its turn", turn != nil)
+                once("asked the model", run.asked > asked)
+                once("first word", turn?.items.contains { if case .assistant = $0.content { true } else { false } } == true)
+                once("over", ended)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            if places.count > 1 { lines.insert("MOVED \(places.sorted())", at: 0) }
+            if !notes.isEmpty { times.append("said under it \(notes)") }
+            return (rows, lost, idle, over, lines, times.joined(separator: ", "))
+        }
+        func press(_ chat: ChatSessionController, _ words: String) -> () -> Void {
+            { chat.draft = words; Task.immediate { await chat.asked { try await chat.enter() } } }
+        }
+        func sound(_ found: (rows: Set<String>, lost: Int, idle: Int, over: Int, lines: [String], times: String)) -> Bool {
+            found.rows.count == 1 && found.lost == 0 && found.idle == 0 && found.over == 0 && found.lines.first == "Starting " + name
+        }
+        func how(_ found: (rows: Set<String>, lost: Int, idle: Int, over: Int, lines: [String], times: String), _ chat: ChatSessionController) -> String {
+            "\(found.times) | rows \(found.rows.sorted()) lost \(found.lost) idle \(found.idle) over \(found.over) | \(found.lines.joined(separator: " > ")) | \(chat.turns.count) turns, \(run.last(chat))"
+        }
+
+        let chat = run.chat(permission: ChatSessionController.standard(run.harness))
+        chat.recorded = false
+        let first = await goes(chat, "Say hello", by: press(chat, "Say hello"))
+        run.say("from Return to the end", sound(first) && chat.turns.last?.stop == .endTurn && run.last(chat).contains("Hello") && chat.queued.isEmpty && chat.draft.isEmpty, how(first, chat))
+        let again = await goes(chat, "Say hello again", by: press(chat, "Say hello again"))
+        run.say("the next one", again.lines.first?.hasPrefix("MOVED") == false && again.rows.count == 1 && again.lost == 0 && again.idle == 0 && again.over == 0 && chat.turns.last?.stop == .endTurn, how(again, chat))
+        await chat.end()
+
+        // It can't start, as with a wrong setting. Then it can.
+        let refused = run.chat(permission: ChatSessionController.standard(run.harness))
+        refused.recorded = false
+        var why: String? = "It can't start in this check"
+        refused.startRefusal = { why }
+        let failed = await goes(refused, "Say hello", by: press(refused, "Say hello")), row = bubble(refused)?.row
+        why = nil
+        let before = run.asked, went = await goes(refused, "Say hello", by: { refused.tryAgain(); refused.tryAgain() })
+        run.say("one that can't start, and Try Again", failed.rows.count == 1 && failed.lost == 0 && failed.lines.last == "failed: It can't start in this check" && sound(went) && went.rows == [row ?? ""]
+                && refused.turns.last?.stop == .endTurn && refused.draft.isEmpty && refused.turns.count == refused.turns.filter { !ChatSessionController.prompted($0) }.count + 1 && (run.asked > before || given["SHELLSTAR_LIVE_SERVER"] != nil), how(failed, refused) + " || " + how(went, refused))
+        await refused.end()
+
+        // Its program goes at once.
+        let killed = run.chat(permission: ChatSessionController.standard(run.harness))
+        killed.recorded = false
+        let hit = Task { @MainActor in
+            while !killed.active { try? await Task.sleep(for: .milliseconds(1)) }
+            for _ in 0 ..< 40 { run.kill(killed); try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        let gone = await goes(killed, "Say hello", by: press(killed, "Say hello")), place = bubble(killed)?.row
+        await hit.value
+        let back = await goes(killed, "Say hello", by: { killed.startAgain() })
+        run.say("one that ends as it starts, and Try Again", gone.rows.count == 1 && gone.lost == 0 && gone.lines.last?.hasPrefix("failed: ") == true && killed.draft.isEmpty && back.rows == [place ?? ""] && back.lost == 0
+                && killed.turns.last?.stop == .endTurn && run.last(killed).contains("Hello"), how(gone, killed) + " || " + how(back, killed))
+        await killed.end()
+
+        // As the app starts it: the shell, the launcher script, the engine's recipe and then the harness. Not Hermes Agent, whose own command
+        // looks for its installation in the home it was installed in.
+        guard run.harness != "hermes", let app = given["SHELLSTAR_LIVE_APP"], let values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap({ try? JSONDecoder().decode([String: String].self, from: $0) }) else { return }
+        for round in ["first", "again"] {
+            let own = run.chat(permission: ChatSessionController.standard(run.harness), trusted: true, launched: LiveLaunch("open", harness: run.harness, project: run.project, app: app, environment: values))
+            own.recorded = false
+            let found = await goes(own, "Say hello", by: press(own, "Say hello"))
+            run.say("by the app's launcher, \(round)", sound(found) && own.turns.last?.stop == .endTurn, how(found, own))
+            await own.end()
+        }
+    }
+
     @MainActor private static func liveMidway(_ run: LiveRun) async {
         // Not sleep: Qwen Code refuses a command that begins with it. A new home of OpenCode's stands still for a minute or two once,
         // with a message and without.

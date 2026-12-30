@@ -97,19 +97,20 @@ struct ChatComposer: View {
 
     /// The messages that wait, for the turn's end or for the engine, over the field.
     @ViewBuilder private var queue: some View {
-        let queued = conversation.queued, held = conversation.held
+        // The message that stands in the conversation is not here too, nor what its line says.
+        let rows = conversation.waitingRows, queued = rows.map(\.message), stands = conversation.onItsWay, held = stands ? nil : conversation.held
         VStack(alignment: .leading, spacing: 0) {
             Group {
                 if let held {
                     ChatHeldLine(held: held)
-                } else if conversation.resting {
+                } else if conversation.resting, queued.contains(where: \.kept) {
                     HStack(spacing: 8) {
                         Text(ChatQueuedRow.resting(queued.count, doubted: queued.count(where: \.doubted)))
                         Button("Send") { conversation.sendResting() }.buttonStyle(.bordered).controlSize(.small).fixedSize()
                             .foregroundStyle(Color.primary)
                             .help(queued.count == 1 ? "Sends the message below" : "Sends the messages below, in their order")
                     }
-                } else if conversation.runningEngine == nil {
+                } else if conversation.runningEngine == nil, !stands {
                     Text(ChatQueuedRow.starting(queued.count, harness: chat.harness.name))
                 }
             }
@@ -127,7 +128,7 @@ struct ChatComposer: View {
                               stopStep: { Task { await conversation.asked { try await conversation.stopStep(message.id) } } },
                               over: { conversation.choosing = $0 ? message.id : conversation.choosing == message.id ? nil : conversation.choosing },
                               sendNow: { sendNow(message.id) },
-                              move: { place in Task { await conversation.place(message.id, at: place) } },
+                              move: { place in Task { await conversation.place(message.id, at: rows[min(max(place, 0), rows.count - 1)].place) } },
                               remove: { Task { await conversation.takeOut(message.id) } })
             }
         }
@@ -144,7 +145,7 @@ struct ChatComposer: View {
         VStack(alignment: .leading, spacing: 10) {
             // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
             // taken out.
-            if !conversation.queued.isEmpty { queue }
+            if !conversation.waitingRows.isEmpty { queue }
             if !noticed, page == nil { ChatContextNote(state: state, chat: chat, conversation: conversation) }
             ChatAttachmentTray(conversation: conversation)
             TextField("Message", text: $conversation.draft, prompt: Text(hint).foregroundStyle(ChatInk.secondary), axis: .vertical)
@@ -236,7 +237,7 @@ struct ChatComposer: View {
                         }
                     case .nothing: break
                     case .stop:
-                        guard ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.held != nil else { return .ignored }
+                        guard ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.held != nil || conversation.onItsWay else { return .ignored }
                         chat.interrupt()
                     }
                     return .handled
@@ -259,7 +260,7 @@ struct ChatComposer: View {
                 if conversation.capabilities.modes, let asks = conversation.permissionMode.asks { ChatAsksLine(why: asks) }
                 ChatComposerFoot(state: state, chat: chat, conversation: conversation,
                                  mode: conversation.capabilities.modes ? conversation.permissionMode : nil,
-                                 running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
+                                 running: ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.onItsWay,
                                  // The app's own do what they do at once, also while a turn runs, and the harness's wait for its end.
                                  sending: conversation.sending.map { does in inserts ? .insert : commanded.map { conversation.waits($0) ? .queue : .send } ?? does },
                                  later: !inserts && state.canRunLater(chat), attach: attach, send: press, runLater: { state.runLater(chat) })
@@ -509,18 +510,21 @@ struct ChatComposer: View {
             perform(command, arguments: typed.arguments, state: state, chat: chat, conversation: conversation) { conversation.requestedPanel = $0 }
             return
         }
-        Task { await conversation.asked { try await conversation.enter() } }
+        // At once: the chat is drawn for the first time with its message in it.
+        Task.immediate { await conversation.asked { try await conversation.enter() } }
     }
 
     /// Runs what a command does. What fails goes back into the field, before what is written there since, and the line
     /// under the chat says why.
     private static func act(_ command: ChatCommand, _ words: String, _ conversation: ChatSessionController,
                             _ work: @escaping @MainActor () async throws -> Void) {
-        Task {
-            if await !conversation.asked(work) {
+        func go() async {
+            if await !conversation.asked(work), conversation.way?.failed == nil {
                 conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
             }
         }
+        // One that the harness starts for stands in the conversation at once.
+        if conversation.runningEngine == nil { Task.immediate { await go() } } else { Task { await go() } }
     }
 
     /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.

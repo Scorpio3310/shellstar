@@ -12,6 +12,7 @@ extension Tests {
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
         try await settingsPanes(root)
+        try await settingsWidth(root)
         try await settingsFind(root)
         try await settingsReset(root)
     }
@@ -132,8 +133,8 @@ extension Tests {
         check(LauncherLayout.settingsNow.height - LauncherLayout.settings.height == TextLines.extra * 5 && TextLines.extra < 6,
               "Settings opens taller only where macOS gives lines of text more height: \(TextLines.extra) points a line")
         check(window.contentMinSize == LauncherLayout.settingsMinimum && window.styleMask.contains(.resizable)
-              && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 640,
-              "The Settings window is about 760 by 640 points, can be made larger, and no smaller than 640 by 420")
+              && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 640 && LauncherLayout.settingsMinimum.width == LauncherLayout.settings.width,
+              "The Settings window is about 760 by 640 points, can be made taller, and no lower than 420")
         let line = NSLayoutManager().defaultLineHeight(for: NSFont.preferredFont(forTextStyle: .subheadline))
         // How wide a sidebar that asks for this width is here: macOS 26 adds a margin to it, macOS 27 does not.
         let plain = LauncherWindow.make(root: NavigationSplitView {
@@ -211,6 +212,23 @@ extension Tests {
               "While the bar is hidden its facts show what was chosen and cannot be changed")
         picker.setStatusBar(true)
         await picker.settled()
+        // A figure that not every engine says has a line of its own, which names the engine in use where that one doesn't.
+        func noted(_ engine: any Engine) -> Bool {
+            StatusItem.Kind.allCases.allSatisfy { kind in kind.note(on: engine).map { note in found.contains { $0.role == "AXStaticText" && $0.text == note } } ?? true }
+        }
+        check(picker.barEngine.kind == .omlx && noted(picker.barEngine) && found.contains { $0.text.hasSuffix("With others an estimate, in the Chat view only.") },
+              "Status Bar says which engines tell the speeds")
+        try store.setEngine(.ollama)
+        picker.reload()
+        await picker.settled()
+        try await settle(window)
+        found = elements(window)
+        check(picker.barEngine.kind == .ollama && noted(picker.barEngine) && found.contains { $0.text.hasSuffix("With Ollama an estimate, in the Chat view only.") }
+              && !found.contains { $0.text.contains("With others") } && facts.allSatisfy { toggle($0)?.enabled == true && toggle($0)?.value == "1" },
+              "On Ollama it says so of Ollama, and every switch can be used: another project may have another engine")
+        try store.setEngine(.standard)
+        picker.reload()
+        await picker.settled()
 
         // A search shows what it found, by pane, with the rows' own controls.
         navigation.search = "dock"
@@ -256,6 +274,56 @@ extension Tests {
         try await settle(other)
         shown = elements(other)
         check(held.settingsNotice.isEmpty && !shown.contains { $0.text == LauncherError.locked.rawValue }, "Dismissed, it goes")
+    }
+
+    /// Settings has one width, and only its height can be changed: also where an earlier version left it wider.
+    private static func settingsWidth(_ root: URL) async throws {
+        let width = LauncherLayout.settings.width
+        func frame(_ content: CGFloat, _ window: NSWindow) -> CGFloat { window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: content, height: 0)).width }
+        // What a saved frame becomes: its top left corner and its height stay, and it moves only to be whole on the screen.
+        let screen = CGRect(x: 0, y: 60, width: 1440, height: 810)
+        func held(_ x: CGFloat, _ y: CGFloat, _ wide: CGFloat, _ tall: CGFloat) -> CGRect { FlooredWindow.held(CGRect(x: x, y: y, width: wide, height: tall), width: 760, within: screen) }
+        check(held(200, 100, 1100, 700) == CGRect(x: 200, y: 100, width: 760, height: 700) && held(200, 100, 760, 700) == CGRect(x: 200, y: 100, width: 760, height: 700),
+              "One that was wider keeps its place and its height, and one that has the width stays as it is")
+        check(held(-300, 100, 1200, 700) == CGRect(x: 0, y: 100, width: 760, height: 700) && held(900, 100, 640, 500) == CGRect(x: 680, y: 100, width: 760, height: 500)
+              && held(100, -200, 900, 600) == CGRect(x: 100, y: 60, width: 760, height: 600) && held(100, 60, 900, 1000) == CGRect(x: 100, y: 60, width: 760, height: 810),
+              "One that would reach over an edge of the screen is moved in, and is no taller than it")
+
+        let key = "NSWindow Frame " + SettingsWindow.autosave, kept = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(kept, forKey: key) }
+        let picker = PickerState(store: Store(root.appendingPathComponent("width")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let place = NSScreen.main?.visibleFrame ?? screen, tall = min(600, place.height - 40)
+        let old = CGRect(x: place.minX + 20, y: place.maxY - 20 - tall, width: min(1_100, place.width - 40), height: tall)
+        let whole = NSScreen.main?.frame ?? screen
+        UserDefaults.standard.set(([old.minX, old.minY, old.width, old.height, whole.minX, whole.minY, whole.width, whole.height].map { "\(Int($0))" }).joined(separator: " ") + " ", forKey: key)
+        let window = SettingsWindow.make(state: picker)
+        defer { window.contentViewController = nil; window.setFrameAutosaveName(""); window.close() }
+        func wide() -> CGFloat { window.contentRect(forFrameRect: window.frame).width }
+        check(old.width > width && wide() == width && window.frame.minX == old.minX && window.frame.maxY == old.maxY && window.frame.height == old.height,
+              "A window that was left \(Int(old.width)) points wide opens \(Int(width)) wide, at its place and as tall as it was: \(window.frame), was \(old)")
+        try await settle(window)
+        // SwiftUI sets them again as it lays the window out, down to nothing and up to no end.
+        func sizes() -> [NSSize] { [window.contentMinSize, window.contentMaxSize, window.minSize, window.maxSize] }
+        func holds() -> Bool {
+            window.contentMinSize.width == width && window.contentMaxSize.width == width && window.minSize.width == frame(width, window) && window.maxSize.width == frame(width, window)
+                && window.contentMinSize.height >= LauncherLayout.settingsMinimum.height && window.maxSize.height > 2_000
+        }
+        check(holds() && window.contentMinSize.height == LauncherLayout.settingsMinimum.height && window.styleMask.contains(.resizable),
+              "Laid out, its least and its most width are one, so that nothing is offered at its sides, and its height is free above \(Int(window.contentMinSize.height)): \(sizes())")
+        (window.contentMinSize, window.contentMaxSize) = (.zero, NSSize(width: 10_000, height: 10_000))
+        check(holds(), "And they stay so, whatever is set later: \(sizes())")
+        (window.minSize, window.maxSize) = (.zero, NSSize(width: 10_000, height: 10_000))
+        check(holds(), "By either name: \(sizes())")
+        window.zoom(nil)
+        check(wide() == width && place.insetBy(dx: -1, dy: -1).contains(window.frame), "Zoomed it is taller at the most: \(window.frame)")
+        let taller = CGRect(x: old.minX, y: place.minY + 10, width: window.frame.width, height: min(700, place.height - 20))
+        window.setFrame(taller, display: false)
+        window.saveFrame(usingName: SettingsWindow.autosave)
+        window.setFrameAutosaveName("")
+        let next = SettingsWindow.make(state: picker)
+        defer { next.contentViewController = nil; next.setFrameAutosaveName(""); next.close() }
+        check(window.frame == taller && next.frame == taller, "The height that is chosen is there the next time: \(next.frame), chosen \(taller)")
+        check(!window.collectionBehavior.contains(.fullScreenPrimary) && window.collectionBehavior.contains(.fullScreenNone) && window.standardWindowButton(.zoomButton)?.isEnabled == false, "It has no full screen, and its green button is dimmed")
     }
 
     /// ⌘F with Settings in front goes to its search field. The app delegate's own Settings window is used, never shown.

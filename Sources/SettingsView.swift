@@ -37,10 +37,10 @@ enum SettingsWindow {
 
     static func make(state: PickerState) -> NSWindow {
         let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settingsNow,
-                                         minimum: LauncherLayout.settingsMinimum)
-        // A window beside the app's own, never a full screen of its own. As Apple's guidelines ask of a settings
-        // window, its minimize and zoom buttons are dimmed: ⌘, brings it back, so it needs no place in the Dock,
-        // and a pane scrolls where it is longer than the window.
+                                         minimum: LauncherLayout.settingsMinimum, oneWidth: true)
+        // A window beside the app's own, never a full screen of its own. It has one width, which every row fits, as System Settings
+        // has it. As Apple's guidelines ask of a settings window, its minimize and zoom buttons are dimmed: ⌘, brings it back, so it
+        // needs no place in the Dock, and a pane scrolls where it is longer than the window.
         window.collectionBehavior.insert(.fullScreenNone)
         window.styleMask.remove(.miniaturizable)
         window.standardWindowButton(.zoomButton)?.isEnabled = false
@@ -506,9 +506,12 @@ struct SettingsRow: View {
 
     @ViewBuilder private var statusBar: some View {
         if let kind = SettingsCatalog.item(text.id) {
-            // The bar's facts can be chosen only while it shows.
-            toggle(Binding(get: { state.statusItems.contains(kind) }, set: { state.setStatusItem(kind, $0) }),
-                   enabled: state.statusBar)
+            // The bar's facts can be chosen only while it shows. One that the engine in use doesn't tell can be chosen too: another
+            // project may have another engine.
+            let note = kind.note(on: state.barEngine)
+            SettingLine(text: text, enabled: state.statusBar, detail: note.map { _ in Text(text.detail) }, finding: note ?? "") {
+                Toggle(text.title, isOn: Binding(get: { state.statusItems.contains(kind) }, set: { state.setStatusItem(kind, $0) })).labelsHidden()
+            }
         } else {
             toggle(Binding(get: { state.statusBar }, set: state.setStatusBar))
         }

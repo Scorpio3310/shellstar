@@ -20,7 +20,8 @@ enum LauncherLayout {
     static let settings = CGSize(width: 760, height: 640)
     /// The size it opens at: where lines are taller, that pane still shows all of its rows.
     @MainActor static var settingsNow: CGSize { CGSize(width: settings.width, height: settings.height + TextLines.extra * 5) }
-    static let settingsMinimum = CGSize(width: 640, height: 420)
+    /// Its width is always the same. Only its height is the person's to change, down to this.
+    static let settingsMinimum = CGSize(width: settings.width, height: 420)
     /// The Settings window's sidebar keeps this width.
     static let settingsSidebar: CGFloat = 210
     /// The main window as it opens for the first time: a little larger than the First Steps, so that a rim of it shows behind them.

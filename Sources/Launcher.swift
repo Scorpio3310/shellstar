@@ -244,24 +244,47 @@ struct Launcher {
 /// sets the window's least size again, down to nothing, and the window could then be dragged down to its buttons.
 /// What is set below the floor is raised to it; a larger least size still goes. A frame saved smaller than the floor,
 /// by a copy that let the window shrink, is brought back as large as the floor, under the same top left corner.
+/// One that has a `width` keeps it as well, and only its height can be changed.
 final class FlooredWindow: NSWindow {
     var floor: CGSize = .zero {
         didSet { contentMinSize = contentMinSize }
     }
+    /// The one width of the window's content. Nil: as wide as the person makes it.
+    var width: CGFloat? {
+        didSet { (contentMinSize, contentMaxSize) = (contentMinSize, contentMaxSize) }
+    }
     override var contentMinSize: NSSize {
         get { super.contentMinSize }
-        set { super.contentMinSize = NSSize(width: max(newValue.width, floor.width), height: max(newValue.height, floor.height)) }
+        set { super.contentMinSize = NSSize(width: width ?? max(newValue.width, floor.width), height: max(newValue.height, floor.height)) }
+    }
+    /// SwiftUI sets this one again too. With the least and the most width the same, AppKit offers no resizing at the sides, and
+    /// neither zoom nor a tile of macOS makes the window wider.
+    override var contentMaxSize: NSSize {
+        get { super.contentMaxSize }
+        set { super.contentMaxSize = NSSize(width: width ?? newValue.width, height: newValue.height) }
+    }
+    override var maxSize: NSSize {
+        get { super.maxSize }
+        set { super.maxSize = NSSize(width: width.map { frameRect(forContentRect: NSRect(x: 0, y: 0, width: $0, height: 0)).width } ?? newValue.width, height: newValue.height) }
     }
     override var minSize: NSSize {
         get { super.minSize }
         set {
             let least = frameRect(forContentRect: NSRect(origin: .zero, size: floor)).size
-            super.minSize = NSSize(width: max(newValue.width, least.width), height: max(newValue.height, least.height))
+            super.minSize = NSSize(width: width == nil ? max(newValue.width, least.width) : least.width, height: max(newValue.height, least.height))
         }
     }
     @discardableResult
     override func setFrameAutosaveName(_ name: NSWindow.FrameAutosaveName) -> Bool {
         let kept = super.setFrameAutosaveName(name)
+        if let width {
+            // From a copy whose window could be made wider or narrower.
+            let screens = NSScreen.screens.map(\.visibleFrame)
+            func shared(_ screen: CGRect) -> CGFloat { let part = screen.intersection(frame); return part.isNull ? 0 : part.width * part.height }
+            let held = Self.held(frame, width: frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: 0)).width,
+                                 within: screens.max { shared($0) < shared($1) } ?? frame)
+            if held != frame { setFrame(held, display: false) }
+        }
         let least = frameRect(forContentRect: NSRect(origin: .zero, size: floor)).size
         if frame.width < least.width || frame.height < least.height {
             var grown = frame
@@ -271,12 +294,18 @@ final class FlooredWindow: NSWindow {
         }
         return kept
     }
+    /// A saved frame in the one width: its height and its top left corner stay, and it moves only as far as it needs to be whole on
+    /// the screen, as one whose left part was beyond the edge.
+    static func held(_ frame: CGRect, width: CGFloat, within screen: CGRect) -> CGRect {
+        let height = min(frame.height, screen.height)
+        return CGRect(x: max(screen.minX, min(frame.minX, screen.maxX - width)), y: max(screen.minY, min(frame.maxY, screen.maxY) - height), width: width, height: height)
+    }
 }
 
 @MainActor
 enum LauncherWindow {
     static func make<Content: View>(root: Content, size: CGSize = LauncherLayout.standard, appearance: NSAppearance? = nil,
-                     delegate: NSWindowDelegate? = nil, minimum: CGSize = LauncherLayout.minimum) -> NSWindow {
+                     delegate: NSWindowDelegate? = nil, minimum: CGSize = LauncherLayout.minimum, oneWidth: Bool = false) -> NSWindow {
         let window = FlooredWindow(contentRect: NSRect(origin: .zero, size: size),
                                    styleMask: [.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],
                                    backing: .buffered, defer: false)
@@ -293,6 +322,7 @@ enum LauncherWindow {
         window.contentViewController = controller
         window.setContentSize(size)
         window.contentMinSize = minimum
+        if oneWidth { window.width = size.width }
         return window
     }
 }

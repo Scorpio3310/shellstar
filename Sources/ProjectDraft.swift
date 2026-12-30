@@ -67,6 +67,16 @@ extension PickerState {
         drafts.chats[folder] = chat
         if let left = before?.conversation { carry(from: left, to: conversation) }
         drafts.before.removeValue(forKey: folder)?.restore(into: conversation)
+        #if !TESTING
+        triesBlockEarly()
+        #endif
+    }
+    /// The sandbox of Block Internet is tried before the first chat of the app's run that begins with it, which takes two or three seconds.
+    /// That is done while the person writes: with nothing to see for it, the first message seemed to have gone nowhere.
+    private func triesBlockEarly() {
+        let switches = newSwitches(in: path)
+        guard switches.blocked || switches.enclosed else { return }
+        Task(priority: .utility) { _ = await NetworkBlock.ready() }
     }
     /// Files were added to what was written there before the last quit, and the project's folder is away: put back now, the ones in it would
     /// be lost.

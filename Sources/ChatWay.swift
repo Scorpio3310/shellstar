@@ -21,10 +21,18 @@ struct ChatWay: Equatable, Sendable {
     var fresh: Bool
     /// The person pressed Stop after it had left the queue: it comes back before it goes, or its turn is stopped as it begins.
     var halted = false
+    /// The harness is being given it. Until then nothing of it has gone, and Stop has it back at once.
+    var handed = false
     /// VoiceOver was told that it was sent.
     var told = false
     /// Why its harness did not start, in words. It isn't sent by itself then.
     var failed: String?
+    /// What the harness itself said as it went, its error lines and its other notes. Its own line says what is wrong, where the app's only
+    /// says that it stopped.
+    var lines: [String] = []
+    var notes: [ChatNote] = []
+    /// Both, for the card and for Copy Error.
+    var why: String? { failed.map { failed in (lines.filter { $0 != failed } + [failed]).joined(separator: "\n") } }
     /// What the app says of the harness under the first message of a conversation (`AcpHarness.caveat`). The engine says it once the program
     /// is there. It has its place from Return on, so that nothing moves for it.
     var caveat: String?
@@ -38,14 +46,32 @@ struct ChatWay: Equatable, Sendable {
     static let longest = 2_000
 }
 
+extension ChatWay {
+    /// The notes that waited for the message's turn, now that there is none. What the app says of the harness itself is no news of this start.
+    mutating func hears(_ early: [ChatEvent]) {
+        for case .notice(_, let note) in early where note.text != caveat {
+            if note.level == .error { lines.append(Self.headless(note.text)) } else { notes.append(note) }
+        }
+        lines.removeAll(where: \.isEmpty)
+    }
+    /// The harness's own lines, without the head that the launcher script writes before them: the project, the model and a rule, which the chat
+    /// shows already.
+    static func headless(_ text: String) -> String {
+        let raw = text.split(separator: "\n", omittingEmptySubsequences: false), all = raw.prefix(8).map { $0.trimmingCharacters(in: .whitespaces) }
+        let rule = all.firstIndex { $0.count > 9 && $0.allSatisfy { $0 == "─" } }, starts = all.first { !$0.isEmpty }?.hasPrefix("❯") == true
+        let own = if starts, let rule { raw[(rule + 1)...].joined(separator: "\n") } else { text }
+        return own.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 /// A message over the composer, and its place among all that wait.
 struct ChatWaitingRow: Equatable, Sendable {
     var place: Int
     var message: ChatQueuedMessage
 }
 
-/// The person took the message back before it went. It is in the composer again, and there is nothing to say of it.
-struct ChatTakenBack: LocalizedError { var errorDescription: String? { "The message was taken back." } }
+/// The person took the message back before it went. It is in the composer again, and whoever was sending it has nothing more to do.
+struct ChatTakenBack: Error {}
 
 extension ChatSessionController {
     /// A message is on its way, or its harness starts for it: a line under it says what goes on.
@@ -63,14 +89,16 @@ extension ChatSessionController {
     /// The message as a turn of its own at the column's end, with what is said under it.
     var ownTurn: ChatTurn? {
         guard let way else { return nil }
-        let note = way.failed == nil ? way.caveat.map { [ChatItem(id: way.caveatRow, content: .notice(ChatNote(level: .info, text: $0)))] } : nil
-        return ChatTurn(id: way.row, items: [ChatItem(id: way.row, content: .user(underway ?? way.message))] + (note ?? []))
+        let notes = way.failed == nil ? way.caveat.map { [(way.caveatRow, ChatNote(level: .info, text: $0))] } ?? []
+            : way.notes.enumerated().map { ("\(way.row)-said-\($0.offset)", $0.element) }
+        return ChatTurn(id: way.row, items: [ChatItem(id: way.row, content: .user(underway ?? way.message))] + notes.map { ChatItem(id: $0.0, content: .notice($0.1)) })
     }
     /// A note that the engine gives as the program starts, before there is a turn: it would push the message down that stands there already.
     /// It waits until the message is in its turn, and goes under it.
     func comesEarly(_ event: ChatEvent) -> Bool {
-        guard case .notice = event, onItsWay, way?.fresh == true, transcript.turns.isEmpty else { return false }
+        guard case .notice = event, way?.fresh == true, transcript.turns.isEmpty else { return false }
         early.append(event)
+        if way?.failed != nil { way?.hears(early); early = [] }
         return true
     }
     /// Puts them there, or where such notes go in a chat without a message.
@@ -108,15 +136,26 @@ extension ChatSessionController {
         if queued.contains(where: { $0.id == way.one.id }) { self.way?.row = rows.next() }
     }
 
-    /// Stop before there is a turn. What has not left the queue is in the composer again at once, and the program goes on starting for the
-    /// next message. False when there is a turn to stop.
+    /// Stop before there is a turn. What the harness has not been given is in the composer again at once, with what waited behind it, and the
+    /// program goes on starting for the next message, or the model loading. False when there is a turn to stop.
     func takeBack() -> Bool {
         guard let way, way.failed == nil, transcript.openTurn == nil else { return false }
-        if queued.contains(where: { $0.id == way.one.id }) { unqueue() } else { self.way?.halted = true }
+        guard !way.handed || queued.contains(where: { $0.id == way.one.id }) else { self.way?.halted = true; return true }
+        opening = false
+        if !queued.contains(where: { $0.id == way.one.id }) {
+            givenBack.insert(way.row)
+            self.way = nil
+            underway = nil
+            queued.insert(way.one, at: 0)
+            line?.leave()
+            meter.gaveUp()
+        }
+        unqueue()
         return true
     }
-    /// Before the harness gets it: the person may have taken it back meanwhile.
-    func heeded() throws { if way?.halted == true { throw ChatTakenBack() } }
+    /// Before the harness gets it: the person may have taken it back meanwhile, and sent another. `row`: its own.
+    func heeded(_ row: String?) throws { if tookBack(row) { throw ChatTakenBack() } }
+    func tookBack(_ row: String?) -> Bool { row.map(givenBack.contains) == true }
 
     /// The harness did not start for the message that stands in the conversation. It stays there, with a card that says why, and waits for the
     /// person; what was written after it goes back into the composer. False where no message stands there: each goes back then.
@@ -124,9 +163,12 @@ extension ChatSessionController {
     func stumbled(_ words: String) -> Bool {
         guard var way, way.fresh, !way.halted, folderTrust == nil else { return false }
         opening = false
-        // That a program is gone says less than why, which is known a moment later.
-        if way.failed == nil || way.failed == chatWords(ChatEngineError.notRunning) { way.failed = words }
-        way.one.kept = true
+        // That a program is gone says less than why, which is known a moment before or after.
+        if way.failed == nil || words != chatWords(ChatEngineError.notRunning) { way.failed = words }
+        way.hears(early)
+        early = []
+        (way.one.kept, way.handed) = (true, false)
+        unanswered = nil
         self.way = nil
         underway = nil
         queued.removeAll { $0.id == way.one.id }
@@ -148,15 +190,23 @@ extension ChatSessionController {
 
     /// The harness starts again from a card that says why it did not, and the message that waits for it in the conversation goes.
     func startAgain() { if way?.failed != nil { tryAgain() } else { begin() } }
-    /// Try Again: the same message goes once more, and once, however often the button is pressed.
-    func tryAgain() {
-        guard way?.failed != nil, let place = queued.firstIndex(where: { $0.id == way?.one.id }) else { return }
+    /// The message under a card is to go: the card makes room for the line, with the time from now on, and for Stop. False where none stands there.
+    @discardableResult
+    func revive() -> Bool {
+        guard way?.failed != nil, let place = queued.firstIndex(where: { $0.id == way?.one.id }) else { return false }
         way?.failed = nil
+        way?.lines = []
+        way?.notes = []
         way?.began = Date()
         way?.told = false
         way?.one.kept = false
         queued[place].kept = false
         lostNoMore()
+        return true
+    }
+    /// Try Again: the same message goes once more, and once, however often the button is pressed.
+    func tryAgain() {
+        guard revive() else { return }
         sends += 1
         guard line?.enter(self) ?? true else { return }
         goOn()
@@ -219,8 +269,12 @@ extension ChatSessionController {
         guard way == nil, startedNew, earlier.isEmpty, transcript.turns.count == 1, let turn = transcript.turns.first, bare(turn), let message = unanswered,
               let id = turn.items.first(where: { if case .user = $0.content { true } else { false } })?.id else { return false }
         let one = ChatQueuedMessage(text: message.text, attachments: message.attachments), row = rows.row(of: id), sent = seen[id] ?? Date()
+        // What the harness said into that turn as it went is why it did.
+        early += turn.items.compactMap { if case .notice(let note) = $0.content { .notice(id: nil, note) } else { nil } }
         unanswered = nil
         forget(from: id)
+        // Nor has the next conversation what was written into that turn.
+        for place in queued.indices where queued[place].doubted { (queued[place].kept, queued[place].doubted, queued[place].left) = (false, false, nil) }
         stand(one, fresh: true, row: row, sent: sent)
         queued.insert(one, at: 0)
         guard stumbled(words) else { return false }

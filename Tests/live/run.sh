@@ -56,7 +56,8 @@
 # model writes, and one that a step is stopped for, and has the conversation said again.
 #
 # "first", for each, sends the first message of a new chat: it stands in the conversation in one row from Return to the end, and how long each
-# stage takes is said. Then one whose harness can't start, and one whose program is killed as it does, each sent again by Try Again.
+# stage takes is said. Then one whose harness can't start, and one whose program is killed as it does, each sent again by Try Again, and a
+# second message that is written while it starts again.
 # With SHELLSTAR_LIVE_APP a last one goes by the app's own launcher, and with SHELLSTAR_LIVE_SERVER to a real model, as in "speed".
 #
 # "hurry", for vibe, copilot, omp and opencode (2), writes one in each of SHELLSTAR_LIVE_TURNS turns (20) of three commands, with a model that

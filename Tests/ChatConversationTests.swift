@@ -648,7 +648,7 @@ extension Tests {
         conversation.draft = "Hello"
         try? await conversation.submit()
         _ = await waitFor { if case .ended = conversation.phase { true } else { false } }
-        let ended = ChatBlock.ending(ChatBlock.placed(conversation.said), phase: conversation.phase, setup: conversation.setup, stands: conversation.way?.failed)
+        let ended = ChatBlock.ending(ChatBlock.placed(conversation.said), phase: conversation.phase, setup: conversation.setup, stands: conversation.way?.why)
         check(conversation.setup == problem && ended.last?.block == .problem(turn: ChatProblem.program, .setup(problem)) && ended.count == 2
               && conversation.draft.isEmpty && conversation.way?.failed == problem.words,
               "A start its setup refused has the card of that, under the message, which stays: \(ended.map(\.block))")
@@ -1159,11 +1159,11 @@ extension Tests {
 
     /// What was on its way when a program goes comes back to the composer: a message sent with Send Now whose turn was
     /// still being stopped, and the one the harness had not answered, with what waited behind it (review of 21 December:
-    /// Medium 3, Low 4).
+    /// Medium 3, Low 4). The first message of a new chat stands in the conversation instead, with a card.
     private static func chatConversationEnds() async throws {
-        func ends(_ error: String?, _ prepare: @MainActor (ChatSessionController) -> Void) async throws -> ChatSessionController {
+        func ends(_ error: String?, new: Bool = false, _ prepare: @MainActor (ChatSessionController) -> Void) async throws -> ChatSessionController {
             let engine = FakeChatEngine()
-            let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+            let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: new ? nil : "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e76") { _ in engine }
             conversation.draft = "First"
             try await conversation.submit()
             _ = await waitFor { conversation.status == .working }
@@ -1180,6 +1180,14 @@ extension Tests {
               "A message sent with Send Now comes back when the program goes, before the queue and after the one it was to follow: \(jumped.draft)")
         let crashed = try await ends("It crashed") { $0.queued = [ChatQueuedMessage(text: "Second")] }
         check(crashed.draft == "First\n\nSecond", "After a crash the unanswered message comes back with the queue behind it: \(crashed.draft)")
+        for error in [nil, "It crashed"] {
+            let begun = try await ends(error, new: true) { conversation in
+                conversation.jumping = ChatQueuedMessage(text: "Now this")
+                conversation.queued = [ChatQueuedMessage(text: "Later that")]
+            }
+            check(begun.jumping == nil && begun.draft == "Now this\n\nLater that" && begun.queued.map(\.text) == ["First"] && begun.way?.one.text == "First" && begun.way?.failed != nil,
+                  "The first message of a new chat stands with its card, and only the others come back: \(begun.draft), \(begun.queued.map(\.text)), \(begun.way?.failed ?? "no card")")
+        }
         let written = try await ends("It crashed") { conversation in
             conversation.queued = [ChatQueuedMessage(text: "Second")]
             conversation.draft = "Being written"

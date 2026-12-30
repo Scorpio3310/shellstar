@@ -50,6 +50,8 @@ final class ChatSessionController {
         case compacted
         /// The model has read what it was told of its circles: what it did before counts no more.
         case afresh
+        /// The conversation that the harness had begun is given up, and the next message begins another.
+        case forgotten
     }
 
     /// The harness, by the app's id for it.
@@ -172,6 +174,13 @@ final class ChatSessionController {
     }
     /// The message that stands in the conversation and that the harness has not said yet, from Return on (ChatWay.swift).
     var way: ChatWay?
+    /// What waits is on its road to the harness: the program starts for it, or it is about to (`proceed`). No second one goes beside it.
+    @ObservationIgnored var proceeds = false
+    @ObservationIgnored var booked = false
+    /// The conversation is at something else that has the next turn: it goes back to an earlier message, or is compacted.
+    @ObservationIgnored var aside = false
+    /// The rows of the messages the person had back while they were on their way.
+    @ObservationIgnored var givenBack: Set<String> = []
     /// What the engine said of the harness before the message was in its turn (`comesEarly`).
     @ObservationIgnored var early: [ChatEvent] = []
     /// What the queue waits for while another chat, or the benchmark, has the engine. Nil while it does not.
@@ -553,6 +562,8 @@ final class ChatSessionController {
     var items: [ChatItem] { turns.flatMap(\.items) }
     /// A new conversation: nothing was said in it, here or in its records.
     var fresh: Bool { !recorded && earlier.isEmpty && transcript.turns.isEmpty }
+    /// Nothing but its first message, so its context has nothing to speak of until the first reply counts it. The bar's figures stay where they are.
+    var unfilled: Bool { fresh || startedNew && earlier.isEmpty && transcript.turns.count == 1 && !compacted }
     var status: ChatSession.Status {
         switch phase {
         case .resting: .idle
@@ -655,6 +666,11 @@ final class ChatSessionController {
     }
     /// The engine, while its program runs: the panels ask it for what they show.
     var runningEngine: (any ChatEngine)? { phase == .running ? engine : nil }
+    /// The person's message of the turn that runs, while nothing came of it yet but the message itself.
+    var wordless: ChatUserMessage? {
+        guard !replaying, let turn = transcript.openTurn, bare(turn), let asked = prompt(of: turn.id), !AwayWords.isOne(asked.text), !CheckMessage.isOne(asked.text) else { return nil }
+        return asked
+    }
     /// The model's newest plan.
     var plan: [ChatTodo]? {
         for turn in turns.reversed() {
@@ -1142,8 +1158,8 @@ final class ChatSessionController {
             do {
                 if let ask = self?.startRefusal, let words = await ask() { throw ChatEngineError.refused(words) }
                 try await made.start(start)
-                // The program runs and takes messages, also where it says so only later, as Claude Code does: its
-                // first turn may be under way before then, and is stopped and told of as any other.
+                // It takes messages once it has said that it is there, and until then each can be had back.
+                try await made.greeted()
                 self?.started(run)
                 self?.reviewHooks(made, run: run)
                 // The turns said again as it went on are heard out, and what they leave out of the ones shown is put back.
@@ -1154,7 +1170,11 @@ final class ChatSessionController {
                 return true
             } catch {
                 // What a harness that was lost said before it was is in the card's details.
-                if case ChatEngineError.unread = error { await self?.settled() }
+                // And why one went as it started, which it says before that it has gone.
+                switch error as? ChatEngineError {
+                case .unread, .notRunning: await self?.settled()
+                default: break
+                }
                 self?.failed(error, run: run)
                 return false
             }
@@ -1164,25 +1184,49 @@ final class ChatSessionController {
     /// Sends the person's message. A chat with nothing running starts its harness first. While another chat has the engine
     /// the message goes into the queue instead, and by itself once it is the chat's turn (see `mayGo`).
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        // One at a time: behind the one that has the next turn it waits for that turn's end, whoever sends it (`proceed`).
+        if transcript.openTurn == nil, nextTaken || way?.failed != nil { return waitsBehind(ChatQueuedMessage(text: text, attachments: attachments)) }
+        try await deliver(text, attachments: attachments)
+    }
+    /// The same for the one that has the next turn.
+    func deliver(_ text: String, attachments: [ChatAttachment]) async throws {
         if way == nil { stand(ChatQueuedMessage(text: text, attachments: attachments), fresh: false) }
         underway = Self.outgoing(text, attachments, folder: folder)
-        try await standing { try await go(text, attachments: attachments) }
+        let row = way?.row
+        try await standing(row) { try await go(text, attachments: attachments, row) }
     }
     /// A note that came too early for its place (`placeEarly`).
     func put(note event: ChatEvent) { transcript.apply(event) }
-    /// What is sent stands in the conversation meanwhile. One that the harness did not start for stays there.
-    private func standing(_ work: () async throws -> Void) async throws {
-        do { try await work() } catch {
-            stumbled(over: error)
-            underway = nil
+    /// What is sent stands in the conversation meanwhile, in its `row`. One that the harness did not start for stays there, and one whose program
+    /// was started again before it had it goes to the next.
+    private func standing(_ row: String?, _ work: () async throws -> Void) async throws {
+        for left in (0 ..< 4).reversed() {
+            // The run it goes to: the one that is there, or the next.
+            let run = engine == nil ? runs + 1 : runs
+            do { return try await work() } catch {
+                // The person has it back, and whatever came of it after that is no news to them.
+                if error is ChatTakenBack || tookBack(row) { return }
+                if left > 0, error as? ChatEngineError == .notRunning, way?.failed == nil, restarting != nil || engine != nil && runs > run { continue }
+                stumbled(over: error)
+                underway = nil
+                throw error
+            }
+        }
+    }
+    /// The harness is given it now. From here on Stop ends its turn as it begins.
+    private func hand(_ row: String?, _ over: () async throws -> Void) async throws {
+        try heeded(row)
+        if way?.row == row { way?.handed = true }
+        do { try await over() } catch {
+            if way?.row == row { way?.handed = false }
             throw error
         }
     }
-    private func go(_ text: String, attachments: [ChatAttachment]) async throws {
+    private func go(_ text: String, attachments: [ChatAttachment], _ row: String?) async throws {
         // Its engine may have to take up another model first, which would end another chat's reply: so its turn comes before that.
         if transcript.openTurn == nil, brings?() != nil, !mayGo(text, attachments) { underway = nil; return }
         let engine = try await ready()
-        try heeded()
+        try heeded(row)
         // It waits in the queue, which shows it.
         guard mayGo(text, attachments) else { underway = nil; return }
         wrote(text)
@@ -1192,6 +1236,7 @@ final class ChatSessionController {
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
             let one = await outgoing(text, attachments), given = Self.seen(await filled(try await brought(one.files)), by: sight)
+            try heeded(row)
             if underway != nil { underway = ChatUserMessage(text: one.text, attachments: one.files) }
             try await pictured(ChatUndo.parted(one.text).asked) {
                 // What was undone until now: an undo made while the picture is taken is told with the next message.
@@ -1200,8 +1245,7 @@ final class ChatSessionController {
                 if let servers { words = EndedServers.told(words, servers.ports, for: servers.what) }
                 // Once, with the first message that goes while nobody is there.
                 if tellsAlone, !CheckMessage.isOne(text), !AwayWords.isOne(text), words.contains(LaterTask.alone) == false { words = AwayWords.told(words) }
-                try heeded()
-                try await engine.send(ChatUserMessage(text: words, attachments: given))
+                try await hand(row) { try await engine.send(ChatUserMessage(text: words, attachments: given)) }
                 undo.told(undone.ids)
             }
         } catch {
@@ -1234,7 +1278,7 @@ final class ChatSessionController {
     }
     /// What of the person's stands in the way of a message that the check would send by itself.
     func holdsCheck(stuck: Bool) -> CheckLoop.Hold? {
-        if !queued.isEmpty || jumping != nil { return .queued }
+        if !queued.isEmpty || jumping != nil || nextTaken { return .queued }
         if busy { return .background }
         if stuck { return .stuck }
         if editing != nil || !attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .typing }
@@ -1243,7 +1287,7 @@ final class ChatSessionController {
     /// Sends a failure back, as any message goes: while another chat has the engine it stands in the queue. Only to the
     /// program that runs, as a check starts no harness, unless the person `asked`.
     func sendCheck(_ text: String, asked: Bool) async -> Bool {
-        guard asked || phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
+        guard asked || phase == .running, !busy, !nextTaken, queued.isEmpty, jumping == nil else { return false }
         do { try await send(text) } catch { return false }
         return true
     }
@@ -1286,20 +1330,25 @@ final class ChatSessionController {
 
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
     /// (see `ChatEngine.run`). A chat with nothing running starts its harness first. It waits for the engine as a message does.
-    func run(_ command: ChatCommand, arguments: String = "") async throws {
-        let line = command.line(arguments)
-        // One that the harness starts for stands in the conversation meanwhile, as a message does.
-        if runningEngine == nil, way == nil {
-            stand(ChatQueuedMessage(text: line), fresh: true)
-            underway = way?.message
+    /// `mine`: it has the next turn, and comes from the queue (`proceed`).
+    func run(_ command: ChatCommand, arguments: String = "", mine: Bool = false) async throws {
+        let line = command.line(arguments), one = ChatQueuedMessage(text: line, command: command)
+        if !mine, transcript.openTurn == nil {
+            if nextTaken || way?.failed != nil { return waitsBehind(one) }
+            // One that the harness starts for stands in the conversation meanwhile, as a message does, and can be had back until it goes.
+            if runningEngine == nil {
+                if held == nil { stand(one, fresh: true) }
+                queued.insert(one, at: 0)
+                return try await proceed(person: true)
+            }
         }
         let row = way?.row
-        try await standing {
+        try await standing(row) {
             let engine = try await ready()
-            try heeded()
+            try heeded(row)
             guard mayGo(line, command: true) else { underway = nil; return }
             wrote(line)
-            try await pictured(line) { try await engine.run(command, arguments: arguments) }
+            try await pictured(line) { try await hand(row) { try await engine.run(command, arguments: arguments) } }
         }
         guard underway != nil else { return }
         // One that begins no turn is not said by the harness either.
@@ -1321,7 +1370,11 @@ final class ChatSessionController {
         if engine == nil { begin() }
         if engine == nil, let folderTrust { throw ChatEngineError.refused(folderTrust.waiting) }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
-        guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
+        guard await starting.value, self.engine === engine else {
+            // It was started again meanwhile, as for a switch of the chat's: that one is waited for.
+            if restarting != nil || self.engine != nil && self.engine !== engine { return try await ready() }
+            throw ChatEngineError.notRunning
+        }
         try unshared()
         // While nobody is there: not before macOS has said that what was switched on holds for this very program.
         if transcript.openTurn == nil, let mayStart, let why = await mayStart() { throw ChatEngineError.refused(why) }
@@ -1348,9 +1401,17 @@ final class ChatSessionController {
     }
     /// Compact, from the context's popover or the strip over the composer: the harness compacts the conversation.
     /// A chat with nothing running starts its harness first, as a message does. Not while a turn is at work.
-    func compact() async throws {
+    /// `mine`: it has the next turn. Else it takes it, and what is written meanwhile waits for its end.
+    func compact(mine: Bool = false) async throws {
         guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
-        guard !busy else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
+        guard !busy, mine || !nextTaken else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
+        if !mine { aside = true }
+        defer {
+            if !mine {
+                aside = false
+                if !queued.allSatisfy(\.kept) { afterCommand() }
+            }
+        }
         let engine = try await ready()
         guard mayGo("/compact", command: true) else { return }
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
@@ -1421,6 +1482,8 @@ final class ChatSessionController {
     func keepQueue() {
         cutting = false
         for index in queued.indices { queued[index].kept = true }
+        // It waits over the composer for its Send, as nothing goes on by itself.
+        if onItsWay, underway == nil { way = nil }
         holdsBack = false
         guard held != nil else { return }
         held = nil
@@ -1759,6 +1822,8 @@ final class ChatSessionController {
         if said { offerSaid = true }
         efforts = engine.efforts
         var standing = engine.effortStanding
+        // Claude Code says its level a moment after the levels. Until then it is the one that it said last, as before the start.
+        if harness == "claude", standing == .init(), let own = owns.own(harness, model) { standing = .init(now: effort ?? own, own: own, returns: true) }
         if let own = standing.own { owns.keep(own, harness, model) } else if (standing.now ?? effort) != nil { standing.own = owns.own(harness, model) }
         effortStanding = standing
         if said, !efforts.isEmpty { owns.keep(levels: efforts, harness, model, thinks: thinks(model)) }
@@ -2102,7 +2167,11 @@ final class ChatSessionController {
         guard run == runs, phase == .starting else { return }
         fetched()
         everStarted = true
+        // Asked before the harness is said to run: the field said for a moment that macOS doesn't say that the chat is kept, and grew by a line.
+        if keeping.on() { keeping.proves() }
         phase = .running
+        // Begun by another way than its card: that it didn't start is no longer so. The message waits over the composer, with Send beside it.
+        if way?.failed != nil { way = nil }
         heard(.started)
     }
     private func fetched() {
@@ -2117,7 +2186,7 @@ final class ChatSessionController {
         cutAgain()
         repeating = false
         var error: String?
-        if case .ended(let said) = transcript.session.status { error = said }
+        if case .ended(let said) = transcript.session.status { error = said.map(named) }
         if stopping { error = nil }
         if !stopping, setup == nil, let problem = keeping.stopped() { setup = problem; error = problem.words }
         engine = nil
@@ -2129,10 +2198,7 @@ final class ChatSessionController {
         undo.over(turns)
         checker?.lost()
         heldBack = nil
-        // The one that stands in the conversation stays there, with why.
         let lost = error != nil || unfollowed != nil || !stopping
-        if lost, restarting == nil { stumbled(error ?? Self.wentAway(harness)) }
-        underway = nil
         halted = nil
         // A message sent with Send Now, whose turn was still being stopped, comes back with the queue. It went with a
         // later turn otherwise, by itself.
@@ -2147,6 +2213,10 @@ final class ChatSessionController {
                 (queued[place].given, queued[place].when, queued[place].kept, queued[place].doubted) = (nil, .end, true, true)
             }
         }
+        // The one that stands in the conversation stays there, with why, also where the harness had it and went before a word: it is nowhere else.
+        // What was to go goes to the next program, where this one only starts again.
+        let words = error ?? Self.wentAway(harness), stands = lost && restarting == nil && (stumbled(words) || standsAlone(words)), goes = restarting != nil && onItsWay
+        if !goes || unanswered != nil { underway = nil }
         // What waits for the engine waits on while the program only starts again.
         if restarting == nil || held == nil && !keepsQueue {
             // The message that had no answer comes back before the queue, where the composer holds nothing.
@@ -2154,13 +2224,17 @@ final class ChatSessionController {
                 queued.insert(ChatQueuedMessage(text: message.text, attachments: message.attachments), at: 0)
                 unanswered = nil
             }
-            if way?.failed == nil { unqueue() }
+            if !stands, !goes { unqueue() }
         }
-        if lost { if restarting != nil || !standsAlone(error ?? Self.wentAway(harness)) { giveBack() } } else { unanswered = nil }
+        if !lost { unanswered = nil } else if !stands { giveBack() }
         settleLoss()
         heard(.ended(error: error))
     }
 
+    /// "It didn’t answer", with the harness by its name: the engine says it only of itself.
+    private func named(_ said: String) -> String {
+        said == ChatEngineError.unread(.silent).errorDescription ? ChatProblem.silence(Harness.named(harness).name) : said
+    }
     /// What is said of a program that went without a word of its own.
     static func wentAway(_ harness: String) -> String { Harness.named(harness).name + " stopped." }
     /// The card of a start that failed is done with: the person goes on, or has the message back.
@@ -2174,7 +2248,7 @@ final class ChatSessionController {
         recorded = false
         session = ChatSurface.named.contains(harness) ? UUID().uuidString.lowercased() : nil
         undo.session = session
-        if let session { heard(.session(session)) }
+        heard(session.map { .session($0) } ?? .forgotten)
     }
 
     /// The program could not be made or started. Whatever it still says is of a run that is over.
@@ -2185,15 +2259,18 @@ final class ChatSessionController {
         cutAgain()
         if case ChatEngineError.setup(let problem) = error { setup = problem }
         if case ChatEngineError.unread(let loss) = error {
-            lose(loss)
-            settleLoss()
+            // One that said nothing answered in no way at all. The app counts it all the same: after two such chats new ones begin in the terminal.
+            if loss == .silent { lost(loss) } else {
+                lose(loss)
+                settleLoss()
+            }
         }
         // The engine has said why already, as it went.
         if case .ended = phase { return }
         // What the app itself ended as it started did not fail.
         if stopping { return over(run) }
         if setup == nil, let problem = keeping.stopped() { setup = problem }
-        let words = setup?.fence != nil ? setup!.words : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let words = setup?.fence != nil ? setup!.words : named((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         let dropped = engine
         runs += 1
         engine = nil
@@ -2217,7 +2294,6 @@ final class ChatSessionController {
             case .turnStarted: if shown == .wordless || shown == .endless { settleLoss(); unfollowed = nil }
             // The turn went on after all, or ended as any other.
             case .turnEnded(let stop, _): if shown.passing, stop != .cancelled { unfollowed = nil } else { settleLoss() }
-            case .session: if shown == .silent { unfollowed = nil }
             default: if shown == .endless, !following.mayBeOver { unfollowed = nil }
             }
         }

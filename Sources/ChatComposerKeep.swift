@@ -120,7 +120,9 @@ extension ChatSessionController {
         guard let message = jumping else { return false }
         jumping = nil
         line?.pass()
+        booked = true
         Task {
+            booked = false
             do { try await carryOut(message) } catch {
                 queued.insert(message, at: 0)
                 unqueue()
@@ -188,8 +190,8 @@ struct KeptComposer: Codable, Equatable, Sendable {
     /// The most parts and files kept of what was taken back.
     static let mostReverted = 2_000
 
-    /// What the conversation's composer holds, or nil when it holds nothing.
-    @MainActor init?(_ conversation: ChatSessionController?) {
+    /// What the conversation's composer holds, or nil when it holds nothing. `sent`: with the message that the harness has and hasn't said a word to.
+    @MainActor init?(_ conversation: ChatSessionController?, sent whole: Bool = true) {
         guard let conversation else { return nil }
         // A question that waits ends with the app: what the person wrote on its card goes on in the composer.
         let held = conversation.unsent, text = ([held.text] + conversation.answerWords).filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -214,6 +216,12 @@ struct KeptComposer: Codable, Equatable, Sendable {
             // Its notes are in its words by now, or still beside them.
             let own = ChatLineNote.parted(sent.text)
             var sent = ChatQueuedMessage(text: own.text, attachments: sent.attachments + own.notes.map { ChatAttachment($0) })
+            // One that it hasn't been given yet has surely not been read.
+            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: conversation.way?.handed ?? true)
+            waiting.insert(sent, at: 0)
+        } else if whole, let asked = conversation.wordless {
+            // The harness has it, and nothing came of it yet: whether it wrote it down its records tell as the chat comes back (`sift`).
+            var sent = ChatQueuedMessage(text: asked.text, attachments: asked.attachments)
             sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true)
             waiting.insert(sent, at: 0)
         }
@@ -221,7 +229,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
         for message in waiting.prefix(Self.most) {
             var kept = Message(message.text, message.attachments)
             kept.left = message.left ?? .init(message, in: conversation.transcript.turns.suffix(1))
-            if message.id == conversation.way?.one.id { kept.failed = conversation.way?.failed.map { String($0.prefix(ChatWay.longest)) } }
+            if message.id == conversation.way?.one.id { kept.failed = conversation.way?.why.map { String($0.prefix(ChatWay.longest)) } }
             guard kept.text.utf8.count + (kept.notes ?? []).reduce(0, { $0 + $1.short.size }) <= room else { continue }
             room -= kept.text.utf8.count
             kept.fit(&room)
@@ -238,6 +246,12 @@ struct KeptComposer: Codable, Equatable, Sendable {
     /// Whether all its files are there: `restore` brings back only those.
     var whole: Bool { ([draft] + queued).allSatisfy { $0.files.allSatisfy { $0.path.isEmpty || fm.fileExists(atPath: $0.path) } } }
 
+    /// For the terminal, where the harness starts anew: what stood over a card waits for its Send once the chat is back.
+    var forTerminal: KeptComposer? {
+        guard var words else { return nil }
+        for place in words.queued.indices { words.queued[place].failed = nil }
+        return words
+    }
     /// What the person wrote and added, without what they took back in the Review sheet, which belongs to a conversation
     /// (`ChatLeft`). Nil when there is nothing.
     var words: KeptComposer? {

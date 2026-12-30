@@ -1789,7 +1789,7 @@ final class PickerState {
         if let conversation = chat.conversation {
             let shown = shownContext(chat)
             window = shown?.window
-            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.fresh) } }
+            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.unfilled) } }
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
@@ -2928,9 +2928,9 @@ final class PickerState {
         }
         return Self.mostKept(rows, worth: { $0.worth }).map { $0.chat }.filter(\.sound)
     }
-    /// Whether a chat comes back in the Chat view: its conversation has a name, or a message waits for the harness to begin it.
+    /// Whether a chat comes back in the Chat view: its conversation has a name, or there are words for the harness to begin it with.
     private static func staysInChat(_ chat: OpenChat) -> Bool {
-        chat.surface == .chat && (chat.session != nil || chat.conversation?.queued.contains { !$0.own } == true)
+        chat.surface == .chat && (chat.session != nil || KeptComposer(chat.conversation)?.words != nil)
     }
     private func row(of chat: OpenChat) -> KeptChat {
         // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
@@ -2994,18 +2994,14 @@ final class PickerState {
     /// whether its program had a message is not known.
     static func untouched(_ chat: OpenChat) -> Bool {
         guard chat.mode == .new, chat.surface == .chat, let conversation = chat.conversation else { return false }
-        return conversation.turns.isEmpty && conversation.queued.isEmpty && conversation.attachments.isEmpty
+        return conversation.turns.isEmpty && conversation.way == nil && conversation.queued.isEmpty && conversation.attachments.isEmpty
             && conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     /// A chat in the Chat view whose program never started, and whose conversation its harness never wrote down, with
-    /// nothing to bring back: without the conversation's id nothing of it is kept, what its field has neither, and with one
-    /// only what is typed would be. It came back as an empty row (QA round 6, S7).
+    /// nothing to bring back: no message that waits or is on its way, and nothing in its field. It came back as an empty row (QA round 6, S7).
     static func unstarted(_ chat: OpenChat) -> Bool {
         guard chat.surface == .chat, let conversation = chat.conversation, !conversation.everStarted, !conversation.recorded else { return false }
-        // Without the conversation's id a message that waited for the harness is, which stands in the conversation or over the field.
-        guard chat.session != nil else { return conversation.queued.allSatisfy(\.own) }
-        return conversation.queued.isEmpty && conversation.attachments.isEmpty
-            && conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return KeptComposer(conversation)?.words == nil
     }
     /// Which conversation each running chat is. A harness can begin another one in the same process,
     /// so this is asked again now and then.

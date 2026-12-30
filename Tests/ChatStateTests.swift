@@ -2355,9 +2355,9 @@ extension Tests {
             await conversation.end()
         }
         check(drafts == ["First stays | Second\n\nStill typing | queued 1"], "When the start fails, nothing that was sent is lost: \(drafts)")
-        // A chat whose program never started is not kept for the next start when nothing of it would come back: without
-        // its conversation's id, not what its composer has either. It came back as an empty "From last time" row (QA
-        // round 6, S7). Claude Code's has its id from the start, and is kept while something is typed.
+        // A chat whose program never started is not kept for the next start when nothing of it would come back. It came back as an
+        // empty "From last time" row (QA round 6, S7). What is typed brings it back, also where its harness never gave its conversation
+        // an id: Stop puts the words of a first message there.
         func row(_ harness: String, session: String?, fails: Bool, typed: String) async -> (OpenChat, ChatSessionController) {
             let engine = SlowEngine(fails: fails)
             let conversation = ChatSessionController(harness: harness, folder: "/p", model: "m", session: session) { _ in engine }
@@ -2380,13 +2380,14 @@ extension Tests {
         }
         let claudeID = "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e75"
         let (failed, gaveBack) = await row("opencode", session: nil, fails: true, typed: "Hi")
+        let (empty, _) = await row("opencode", session: nil, fails: true, typed: " ")
         let (emptyClaude, _) = await row("claude", session: claudeID, fails: true, typed: " ")
         let (typedClaude, _) = await row("claude", session: claudeID, fails: true, typed: "Hi")
         let (started, ran) = await row("opencode", session: nil, fails: false, typed: "")
-        check(!gaveBack.everStarted && PickerState.unstarted(failed) && PickerState.unstarted(emptyClaude) && !PickerState.unstarted(typedClaude)
+        check(!gaveBack.everStarted && !PickerState.unstarted(failed) && PickerState.unstarted(empty) && PickerState.unstarted(emptyClaude) && !PickerState.unstarted(typedClaude)
               && ran.everStarted && !PickerState.unstarted(started),
               "A chat that never started is kept only with something that comes back with it; one that started is kept as before")
-        for chat in [failed, emptyClaude, typedClaude, started] { await chat.conversation?.end() }
+        for chat in [failed, empty, emptyClaude, typedClaude, started] { await chat.conversation?.end() }
         let engine = SlowEngine()
         let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: "m") { _ in engine }
         conversation.draft = "Fix the cart"

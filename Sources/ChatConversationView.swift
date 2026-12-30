@@ -314,7 +314,7 @@ struct ChatConversationView: View {
             let made = ChatBlock.placed(conversation.said, folder: conversation.folder, reverted: conversation.reverted,
                                          undoable: undoable, checked: checked, emptied: conversation.emptied, kept: conversation.blocks, work: work)
             var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
-                                        unfollowed: conversation.unfollowed, stands: conversation.way?.failed)
+                                        unfollowed: conversation.unfollowed, stands: conversation.way?.why)
             ChatRhythm.settle(&all)
             return all
         }

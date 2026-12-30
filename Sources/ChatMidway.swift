@@ -146,7 +146,7 @@ extension ChatSessionController {
     /// What a message that waits says of itself while a turn runs. Nil when none does: the line over it says what it waits for.
     func time(of message: ChatQueuedMessage, short: Bool = false) -> ChatQueuedTime? {
         // While the first message is on its way, the others wait for its turn's end already.
-        guard held == nil, !message.kept, onItsWay && transcript.openTurn == nil || runningEngine != nil && (message.stays || ChatComposerAction.of(status, draft: "") == .stop) else { return nil }
+        guard held == nil || onItsWay, !message.kept, onItsWay && transcript.openTurn == nil || runningEngine != nil && (message.stays || ChatComposerAction.of(status, draft: "") == .stop) else { return nil }
         let name = Harness.named(harness).name, isCommand = command(in: message) != nil
         var time = ChatQueuedTime(name: name, words: "", when: isCommand ? .end : message.when)
         time.words = time.when == .step ? short ? "After this step" : "Read after this step"

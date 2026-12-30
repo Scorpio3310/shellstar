@@ -160,7 +160,7 @@ extension Tests {
     /// Each way a start can fail: the message stays, once, under it stands why, and Try Again sends it once.
     private static func wayFails() async throws {
         func ends(_ talk: ChatSessionController) -> ChatProblem? {
-            if case .problem(_, let problem)? = ChatBlock.ending(ChatBlock.placed(talk.said), phase: talk.phase, setup: talk.setup, unfollowed: talk.unfollowed, stands: talk.way?.failed).last?.block { problem } else { nil }
+            if case .problem(_, let problem)? = ChatBlock.ending(ChatBlock.placed(talk.said), phase: talk.phase, setup: talk.setup, unfollowed: talk.unfollowed, stands: talk.way?.why).last?.block { problem } else { nil }
         }
         let refused = "API Error: Connection error."
         for (harness, why) in [("claude", refused), ("codex", "The model server is out of memory"), ("pi", "The program ended at once"), ("vibe", "Authentication required"), ("opencode", refused)] {

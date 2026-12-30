@@ -442,11 +442,16 @@ extension PickerState {
                 conversation.draft = ""
                 conversation.attachments = []
             }
+            conversation.revive()
             for index in conversation.queued.indices { conversation.queued[index].kept = false }
             // It waits for another chat: that one's end sends it.
             guard conversation.held == nil else { return true }
             conversation.sends += 1
             if conversation.line?.enter(conversation) ?? true { conversation.goOn() }
+            return true
+        // Its harness did not start for the message that stands there: that one is what it is to go on with.
+        case .goOn where conversation.way?.failed != nil, .again where conversation.way?.failed != nil:
+            conversation.tryAgain()
             return true
         case .goOn: return await send(AwayWords.goOn, [], conversation)
         case .seen: return await send(AwayWords.again, [], conversation)

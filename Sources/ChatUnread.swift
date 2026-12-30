@@ -99,7 +99,7 @@ struct ChatUnread: Equatable, Sendable {
         /// chats (see `HarnessUnread`).
         var certain: Bool { self == .refused || self == .shape }
         /// Whether the harness may still go on, and the chat with it: the card then goes again.
-        var passing: Bool { self == .silent || self == .endless }
+        var passing: Bool { self == .endless }
     }
 }
 

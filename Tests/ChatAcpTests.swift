@@ -1415,7 +1415,7 @@ extension Tests {
         check(words?.contains("npm") == true && AcpHarness.fetching("opencode", folder: inner.path, base: base, version: "2.6.6") == nil
               && AcpHarness.fetching("qwen", folder: inner.path, base: base, version: "1.19.6") == nil, "acp: OpenCode 1 fetches its library as long as it's missing, OpenCode 2 nothing")
         let late = Mutex<[MadeProgram]>([])
-        func slowly(_ first: Duration?) async -> (error: ChatEngineError?, loss: ChatUnread.Loss?, notices: [String?]) {
+        func slowly(_ first: Duration?) async -> (error: ChatEngineError?, loss: ChatUnread.Loss?, ended: String?, notices: [String?]) {
             let program = MadeProgram { program, line in
                 guard let said = AcpJSON.parse(line) else { return }
                 let answer = switch said["method"]?.string {
@@ -1433,16 +1433,17 @@ extension Tests {
             let sent = Task { () -> ChatEngineError? in
                 do { _ = try await controller.ready(); return nil } catch { return error as? ChatEngineError ?? .refused("\(error)") }
             }
-            for _ in 0 ..< 500 where controller.notice != words && controller.unfollowed == nil { try? await Task.sleep(for: .milliseconds(10)) }
+            var ended: String? { if case .ended(let words) = controller.phase { words } else { nil } }
+            for _ in 0 ..< 500 where controller.notice != words && ended == nil { try? await Task.sleep(for: .milliseconds(10)) }
             let during = controller.notice
             let error = await sent.value
-            let after = controller.notice
+            let after = controller.notice, said = ended
             await engine.stop()
-            return (error, controller.unfollowed?.loss, [during, after])
+            return (error, controller.unfollowed?.loss, said, [during, after])
         }
         let known = await slowly(.seconds(20)), unknown = await slowly(nil)
         check(known.error == nil && known.loss == nil && known.notices == [words, nil], "acp: a start that waits for OpenCode's library says so, goes on by itself, and the line goes: \(known)")
-        check(unknown.error != nil && unknown.loss == .silent && unknown.notices.last == .some(nil), "acp: an agent that answers nothing for no known reason is still one the Chat view can't follow: \(unknown)")
+        check(unknown.error != nil && unknown.loss == nil && unknown.ended == "OpenCode didn’t answer." && unknown.notices.last == .some(nil), "acp: an agent that answers nothing for no known reason is ended, and told as one that didn't answer: \(unknown)")
     }
 
     /// OpenCode's agents ask before they edit or run a command in the Chat view, whichever version runs and whatever its tools

@@ -622,7 +622,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// the chat comes back. A quit keeps them with the chat (`KeptChat.composer`).
     @ObservationIgnored var heldComposer: KeptComposer?
     /// Whether its composer holds words, files or messages that weren't sent.
-    var holdsUnsent: Bool { (surface == .chat ? KeptComposer(conversation)?.words : heldComposer?.words) != nil }
+    var holdsUnsent: Bool { (surface == .chat ? KeptComposer(conversation, sent: false)?.words : heldComposer?.words) != nil }
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.
@@ -679,7 +679,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // What waits is written down here and not given to the harness on the way.
         controller.leaving = true
         // Before the program ends: a turn that is cut short gives its queue back to the composer as one message.
-        if next == .terminal { heldComposer = KeptComposer(controller)?.words }
+        if next == .terminal { heldComposer = KeptComposer(controller)?.forTerminal }
         conversation = nil
         controller.leave()
         if let id = controller.session, let pass = piped?.browserPass { viewPass = (id, pass.code) }
@@ -748,6 +748,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if phase == .starting { phase = .running }
         case .session(let id):
             if KeptChat.named(id) { session = id }
+        case .forgotten: session = nil
         case .title(let words):
             // As the harness named the conversation, or the person renamed it: the row says it.
             name(topic: words)

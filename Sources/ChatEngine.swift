@@ -44,6 +44,7 @@ enum ChatEngineError: LocalizedError, Equatable {
         case .refused(let words): words
         case .unknown(let id): "Nothing waits for an answer to \(id)."
         case .setup(let problem): problem.words
+        case .unread(.silent): "It didn’t answer."
         case .unread: "It answered in a way this \(appName) does not know."
         }
     }
@@ -72,6 +73,8 @@ protocol ChatEngine: AnyObject, Sendable {
     var eventCount: Int? { get }
 
     func start(_ start: ChatStart) async throws
+    /// Returns once the program that `start` began has answered: it is up, and what it is given now it reads. Throws as `start` does.
+    func greeted() async throws
     /// Sends the person's message. The engine says it back as `ChatEvent.user`, so that it is in the transcript once.
     func send(_ message: ChatUserMessage) async throws
     /// Stops the turn that runs. The engine says how it ended, with `ChatTurn.Stop.cancelled`.
@@ -168,6 +171,8 @@ protocol ChatEngine: AnyObject, Sendable {
 
 extension ChatEngine {
     var eventCount: Int? { nil }
+    /// Most have the program's answer before `start` returns.
+    func greeted() async throws {}
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     nonisolated var effortStanding: ChatEffort.Standing { .init() }

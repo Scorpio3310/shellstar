@@ -216,8 +216,8 @@ extension Tests {
         return (try? Catalog.parse(Data(models.utf8), tool: "claude", settings: LocalSettings(), defaultID: medium)) ?? Catalog(state: .offline)
     }
 
-    /// The context's count: empty for a new chat alone, the last known one once the program has stopped, and no meter
-    /// while nothing has counted it. And the speed of the newest reply.
+    /// The context's count: empty for a new chat until its first reply counts it, the last known one once the program has stopped, and
+    /// no meter for a longer one while nothing has counted it. And the speed of the newest reply.
     @MainActor private static func countChecks(_ root: URL) async throws {
         let catalog = oneModel
         let (state, chat, talk, engine) = try windowed(root, "codex", catalog: catalog), first = chat
@@ -230,8 +230,8 @@ extension Tests {
         check(speeds() == ["Writes 61 tok/s", "Reads 1180 tok/s"], "Before the first reply the speeds are the usual ones: \(speeds())")
 
         try await talk.send("Hi")
-        check(await until { !talk.turns.isEmpty } && context(chat)?.fraction == nil && context(chat)?.said == "Context 256K",
-              "Once something is said, nothing calls it empty before it is counted: \(reads(chat))")
+        check(await until { !talk.turns.isEmpty } && context(chat)?.fraction == 0 && context(chat)?.said == "Context 256K",
+              "The first message leaves the meter where it is until it is counted, and with it the figures beside it: \(reads(chat))")
         await engine.say(.usage(ChatUsage(context: 52 * 1024, window: 256 * 1024)))
         check(await until { context(chat)?.said == "Context 52K of 256K" } && context(chat)?.fraction == 52.0 / 256, "Counted, it says how much: \(reads(chat))")
 

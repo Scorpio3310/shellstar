@@ -419,6 +419,8 @@ extension ChatSessionController: ChatInLine {
     /// yet; one that the model may have waits on for a Send of its own.
     func sendResting(all: Bool = true) {
         guard resting else { return }
+        // The one under a card goes first, and its card has gone with that.
+        revive()
         release(all: all)
         sends += 1
         guard line?.enter(self) ?? true else { return }
@@ -429,56 +431,75 @@ extension ChatSessionController: ChatInLine {
         for index in queued.indices where all || !queued[index].unsure { queued[index].kept = false }
     }
 
-    /// Sends what waits, as one message, as the terminals send their queues; a command goes alone. What is kept waits on. Each stays in the queue,
-    /// where it can still be taken out, until the program has been seen to run. What does not go is given back to the
-    /// composer.
+    /// Lets what waits go, wherever that is decided: at a turn's end, at the chat's turn on its engine, with Send, Send Anyway and Try Again.
     func goOn() {
+        booked = true
         Task {
-            var waiting: [ChatQueuedMessage] = []
-            do {
-                _ = try await ready()
-                // Another turn began meanwhile: its end sends the rest.
-                guard transcript.openTurn == nil else { return }
-                let due = queued.filter { !$0.kept }
-                guard !due.isEmpty else { line?.leave(); return }
-                let command = command(in: due[0])
-                waiting = command != nil || due[0].slash ? [due[0]] : Array(due.prefix { self.command(in: $0) == nil && !$0.slash })
-                let one = waiting.count == 1 ? waiting[0] : ChatQueuedMessage(text: waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), attachments: waiting.flatMap(\.attachments))
-                leaves(waiting, as: one)
-                if let command {
-                    meter.gaveUp()
-                    try await carryOut(command.command, arguments: command.arguments)
-                    if !queued.allSatisfy(\.kept) { afterCommand() }
-                } else {
-                    try await send(one.text, attachments: one.attachments)
-                }
-            } catch {
-                line?.leave()
-                meter.gaveUp()
-                // The one that stands in the conversation stays there, with a card that says why.
-                if mayStart == nil, stumbled(over: error) { return }
-                queued = waiting + queued
-                // Nobody is there to take them out of the composer: they stay where they are.
-                if mayStart != nil { keepQueue() } else { unqueue() }
+            booked = false
+            do { try await proceed() } catch {
                 // Why they did not go, where the composer has them back: another program has the conversation open.
-                if case ChatEngineError.refused(let why) = error { note(why) }
+                if case ChatEngineError.refused(let why) = error, way?.failed == nil { note(why) }
             }
+        }
+    }
+    /// The next turn is somebody's already: of a message or a command on its way to the harness, or that waits for its program to start. Another
+    /// one waits behind it for the turn's end, whoever sends it. Two at once are two prompts to the harness, and most lose one of them.
+    var nextTaken: Bool { transcript.openTurn == nil && (onItsWay || proceeds || booked || aside) }
+    /// The one road on which what waits goes to the harness, for one at a time. The message that stands in the conversation goes alone, and the
+    /// others at the end of its turn. Without one, all that waited as this was asked goes as one message, as the terminals send their queues; a
+    /// command goes alone. What is kept waits on. Each stays in the queue, where it can still be taken out, until the program has been seen to run.
+    /// What does not go is given back to the composer. `person`: they press Return, and are there to take it out of it.
+    func proceed(person: Bool = false) async throws {
+        guard !proceeds, !aside, underway == nil else { return }
+        proceeds = true
+        let chosen = Set(queued.filter { !$0.kept }.map(\.id))
+        var waiting: [ChatQueuedMessage] = []
+        do {
+            _ = try await ready()
+            proceeds = false
+            // Another turn began meanwhile: its end sends the rest.
+            guard transcript.openTurn == nil, underway == nil else { return }
+            let all = queued.filter { !$0.kept }, first = all.filter { onItsWay && $0.id == way?.one.id }, those = all.filter { chosen.contains($0.id) }
+            let due = !first.isEmpty ? first : those.isEmpty ? all : those
+            guard !due.isEmpty else { line?.leave(); return }
+            let command = command(in: due[0])
+            waiting = command != nil || due[0].slash ? [due[0]] : Array(due.prefix { self.command(in: $0) == nil && !$0.slash })
+            let one = waiting.count == 1 ? waiting[0] : ChatQueuedMessage(text: waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), attachments: waiting.flatMap(\.attachments))
+            leaves(waiting, as: one)
+            if way?.fresh == true { opening = true }
+            if let command {
+                meter.gaveUp()
+                try await carryOut(command.command, arguments: command.arguments, mine: true)
+                if !queued.allSatisfy(\.kept) { afterCommand() }
+            } else {
+                try await deliver(one.text, attachments: one.attachments)
+            }
+        } catch {
+            (proceeds, opening) = (false, false)
+            line?.leave()
+            meter.gaveUp()
+            // The one that stands in the conversation stays there, with a card that says why.
+            if way?.failed != nil || (person || mayStart == nil) && stumbled(over: error) { throw error }
+            queued = waiting + queued
+            // Nobody is there to take them out of the composer: they stay where they are.
+            if mayStart != nil, !person { keepQueue() } else { unqueue() }
+            throw error
         }
     }
     /// The harness's command a queued message is, as the composer would take it.
     func command(in message: ChatQueuedMessage) -> (command: ChatCommand, arguments: String)? {
         guard message.attachments.isEmpty, let typed = ChatSlashMenu.split(message.text),
-              let command = commands.first(where: { $0.named(typed.name) }) else { return nil }
+              let command = message.command ?? commands.first(where: { $0.named(typed.name) }) else { return nil }
         switch command.kind {
         case .engine, .prompt, .skill: return (command, typed.arguments)
         case .app, .terminal, .kept: return nil
         }
     }
     /// The rest goes at the end of the command's turn. One that begins none, as Pi's compaction, has no end to wait for.
-    private func afterCommand() {
+    func afterCommand() {
         Task {
             try? await Task.sleep(for: commandLull)
-            guard !queued.allSatisfy(\.kept), held == nil, !busy else { return }
+            guard !queued.allSatisfy(\.kept), held == nil, !busy, !nextTaken else { return }
             line?.leave()
             if line?.enter(self) ?? true { goOn() }
         }

@@ -267,10 +267,27 @@ actor ClaudeStreamEngine: ChatEngine {
         }
     }
 
+    /// Who waits for the answer to the first request.
+    private var greeting: CheckedContinuation<Void, any Error>?
+    /// Claude Code reads a message that it was given before it is up as well, but nobody can have that one back: not with Stop, and a quit in
+    /// that moment lost it. So the chat waits for its first answer.
+    func greeted() async throws {
+        guard !over, !stopping else { throw ChatEngineError.notRunning }
+        guard session == nil, controls.values.contains(where: { if case .initialize = $0 { true } else { false } }) else { return }
+        try await withCheckedThrowingContinuation { greeting = $0 }
+    }
+    private func greets(_ outcome: Result<Void, any Error> = .success(())) {
+        greeting?.resume(with: outcome)
+        greeting = nil
+    }
+    /// The first request's answer was none that the app can go on with.
+    private func lost(_ loss: ChatUnread.Loss) {
+        if greeting != nil { greets(.failure(ChatEngineError.unread(loss))) } else { say(.unfollowed(loss)) }
+    }
     /// The first request has had no answer, while the program runs. One that has begun its session all the same is there.
     private func silent(_ id: String) {
         guard case .initialize? = controls[id], running, !stopping, session == nil else { return }
-        say(.unfollowed(.silent))
+        lost(.silent)
     }
 
     func send(_ message: ChatUserMessage) async throws {
@@ -696,6 +713,7 @@ actor ClaudeStreamEngine: ChatEngine {
 
     private func say(_ event: ChatEvent, parent: String? = nil) {
         continuation.yield(parent.map { .child(of: $0, event) } ?? event)
+        if case .session = event { greets() }
     }
 
     /// Something of the turn's: it begins one when none is open. A failure that was kept is a note of its own once the
@@ -1180,7 +1198,7 @@ actor ClaudeStreamEngine: ChatEngine {
         guard let control = controls.removeValue(forKey: response.requestID) else { return }
         switch (control, response.outcome) {
         case (.initialize, .success(let answer)) where answer?["commands"]?.array == nil && answer?["models"]?.array == nil:
-            say(.unfollowed(.shape))
+            lost(.shape)
         case (.initialize, .success(let answer)):
             // The first thing the program says: it is there, and waits for a message.
             models = answer?["models"]?.array?.compactMap(ClaudeStreamModel.init) ?? []
@@ -1194,7 +1212,7 @@ actor ClaudeStreamEngine: ChatEngine {
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
         case (.initialize, .error):
-            say(.unfollowed(.refused))
+            lost(.refused)
         case (.interrupt, .success(let answer)):
             takenBack(answer)
         case (.interrupt, .error):
@@ -1425,6 +1443,7 @@ actor ClaudeStreamEngine: ChatEngine {
     private func finish(error: String?) {
         over = true
         say(.ended(error: error))
+        greets(.failure(ChatEngineError.notRunning))
         for case .reply(let waiter) in controls.values { waiter.resume(throwing: ChatEngineError.notRunning) }
         controls = [:]
         asked = [:]

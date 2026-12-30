@@ -8,7 +8,8 @@ extension ChatSessionController {
     /// The harness takes a command only once the turn has ended. While nothing of a turn but its agents in the background is at
     /// work, it takes one at once.
     var commandsWait: Bool {
-        held != nil || ChatComposerAction.of(status, draft: "") == .stop && transcript.crew?.awaited != false
+        // Also behind the one that has the next turn, or that a card asks about.
+        held != nil || nextTaken || way?.failed != nil || ChatComposerAction.of(status, draft: "") == .stop && transcript.crew?.awaited != false
     }
     /// Whether Return on the command queues it.
     func waits(_ command: ChatCommand) -> Bool {
@@ -22,11 +23,19 @@ extension ChatSessionController {
 
     /// Runs a command of the harness's now, or keeps it for the end of the turn, where the queue shows it.
     func give(_ command: ChatCommand, arguments: String) async throws {
-        if waits(command) { queued.append(ChatQueuedMessage(text: command.line(arguments))) } else { try await carryOut(command, arguments: arguments) }
+        if waits(command) { waitsBehind(ChatQueuedMessage(text: command.line(arguments), command: command)) } else { try await carryOut(command, arguments: arguments) }
     }
     /// Compact with nothing after it goes the way the context's popover compacts.
-    func carryOut(_ command: ChatCommand, arguments: String) async throws {
-        if command.name == "compact", arguments.isEmpty, compacts { try await compact() } else { try await run(command, arguments: arguments) }
+    /// `mine`: it has the next turn (`proceed`).
+    func carryOut(_ command: ChatCommand, arguments: String, mine: Bool = false) async throws {
+        if command.name == "compact", arguments.isEmpty, compacts { try await compact(mine: mine) } else { try await run(command, arguments: arguments, mine: mine) }
+    }
+    /// It goes once the turn of the one before it has ended. That one goes again first, where a card asks about it.
+    func waitsBehind(_ one: ChatQueuedMessage) {
+        // The one before it was taken back meanwhile: then it is the next itself, and stands in the conversation.
+        if proceeds, way == nil, held == nil, queued.allSatisfy(\.kept) { stand(one, fresh: runningEngine == nil) }
+        queued.append(one)
+        if way?.failed != nil { sendResting(all: false) }
     }
     /// Sends a message that waited, or does what it says where it is a command.
     func carryOut(_ message: ChatQueuedMessage) async throws {
@@ -39,7 +48,7 @@ extension ChatSessionController {
     /// know the question gets the command.
     func tellUsage(_ command: ChatCommand, arguments: String) async throws {
         if arguments.isEmpty, let engine = runningEngine, let words = try? await engine.cost(), !words.isEmpty { return tell(words) }
-        if commandsWait { queued.append(ChatQueuedMessage(text: command.line(arguments))) } else { try await run(command, arguments: arguments) }
+        if commandsWait { waitsBehind(ChatQueuedMessage(text: command.line(arguments), command: command)) } else { try await run(command, arguments: arguments) }
     }
     /// /model with a name.
     func chooseModel(_ name: String) async throws {

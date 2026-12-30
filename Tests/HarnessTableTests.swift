@@ -615,6 +615,7 @@ extension Tests {
         "KeepPromptSheet.swift": "whose built-in commands a kept prompt may not be named after, for the three that the app keeps a list of its own for: Claude Code, Codex and Pi",
         "LocalServices.swift": "whose own service on this Mac is not shut for its chats: OpenClaw's and Hermes Agent's, and which gets a port of the app's",
         "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
+        "PickerState+ExactContext.swift": "whose context says more than its total: Claude Code's own count, Codex's rollout, and where the app has Mistral Vibe compact",
     ]
 
     private static func tablesNobodyWalks(_ walk: inout HarnessWalk) {

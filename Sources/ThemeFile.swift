@@ -17,8 +17,8 @@ struct ThemeFile: Sendable {
     /// Whether anything in it is a theme's at all.
     var known: Bool
 
-    /// Larger than any theme: one with everything in it has 4 KB.
-    static let most = 128 << 10
+    /// Larger than any theme: one with everything in it has 5 KB.
+    static let most = 32 << 10
     static let version = 1
     static let schema = "https://raw.githubusercontent.com/Scorpio3310/shellstar/main/docs/theme.schema.json"
     /// The names of a group in a file. American ones are taken too.
@@ -27,6 +27,9 @@ struct ThemeFile: Sendable {
 
     /// Words for a line of the window: without breaks and signs that turn or hide what is around them.
     static func clean(_ text: String, most: Int = 60) -> String {
+        // Marks on a letter are fine, but not a tower of them.
+        var marks = 0
+        let text = String(String.UnicodeScalarView(text.unicodeScalars.filter { marks = $0.properties.generalCategory == .nonspacingMark ? marks + 1 : 0; return marks <= 3 }))
         let plain = String(String.UnicodeScalarView(text.unicodeScalars.map { [.control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned].contains($0.properties.generalCategory) ? " " : $0 }))
         let words = plain.split(separator: " ").joined(separator: " ")
         return words.count > most ? words.prefix(most - 1).trimmingCharacters(in: .whitespaces) + "…" : words
@@ -40,11 +43,12 @@ struct ThemeFile: Sendable {
         func note(_ line: Int, _ words: String) { notes.append(Note(line: line, words: words)) }
         /// Those that count: the last of two with one name.
         func counted(_ members: [ThemeJSON.Member], _ same: (String) -> String = { $0 }) -> [ThemeJSON.Member] {
-            members.enumerated().filter { at, member in
-                let again = members[(at + 1)...].contains { same($0.key) == same(member.key) }
-                if again { note(member.line, "“\(Self.clean(member.key, most: 30))” is there twice. The last one counts.") }
-                return !again
-            }.map(\.element)
+            var seen: Set<String> = []
+            return Array(members.reversed().filter { member in
+                if seen.insert(same(member.key)).inserted { return true }
+                note(member.line, "“\(Self.clean(member.key, most: 30))” is there twice. The last one counts.")
+                return false
+            }.reversed())
         }
         func named(_ key: String) -> String { Self.aliases.first { $0.value.contains(key) }?.key ?? key }
         for member in counted(json.members, named) {
@@ -96,6 +100,11 @@ struct ThemeFile: Sendable {
         self.notes = notes.enumerated().sorted { ($0.element.line, $0.offset) < ($1.element.line, $1.offset) }.map(\.element)
     }
 
+    /// The name that a theme says it has.
+    static func name(_ json: ThemeJSON) -> String? {
+        guard case .text(let said) = json.members.last(where: { $0.key == "name" })?.item.value, case let own = clean(said), !own.isEmpty else { return nil }
+        return own
+    }
     /// The pairs with one half, and which is missing.
     private static func halves(_ json: ThemeJSON) -> [(ChatThemePart, Bool)] {
         json.members.flatMap { group -> [(ChatThemePart, Bool)] in
@@ -112,12 +121,18 @@ struct ThemeFile: Sendable {
     private static func faint(_ values: ChatThemeValues, _ theme: ChatTheme, _ ready: ChatTheme) -> [(part: ChatThemePart, words: String)] {
         let rows = ChatInks.Part.allCases.map(\.named)
         guard case .pair(let output) = theme.written(.output) else { return [] }
-        return ChatThemePart.allCases.compactMap { part in
-            guard !rows.contains(part), part.isInk || part.group == "syntax", case .pair(let ink) = values.given[part], values.given[part] != ready.written(part) else { return nil }
-            let ground = part.isInk ? theme.page : output
+        func weak(_ ink: ChatInks.Pair, on ground: ChatInks.Pair) -> String? {
             let weak = [false, true].filter { !ChatInks.reads(ink[dark: $0], dark: $0, on: ground) }
-            guard !weak.isEmpty else { return nil }
-            return (part, "“\(part.name)” is hard to read in " + (weak.count == 2 ? "light and in dark" : weak[0] ? "dark" : "light") + " windows.")
+            return weak.isEmpty ? nil : (weak.count == 2 ? "light and in dark" : weak[0] ? "dark" : "light") + " windows."
+        }
+        func own(_ part: ChatThemePart) -> Bool { values.given[part].map { $0 != ready.written(part) } ?? false }
+        let grounded = [(ChatThemePart.code, ChatThemePart.codeGround), (.bold, .boldGround)].compactMap { part, under -> (part: ChatThemePart, words: String)? in
+            guard own(part) || own(under), case .pair(let ink) = theme.written(part), case .pair(let ground) = theme.written(under), let places = weak(ink, on: ground) else { return nil }
+            return (own(part) ? part : under, "“\(part.name)” is hard to read on “\(under.name)” in " + places)
+        }
+        return grounded + ChatThemePart.allCases.compactMap { part in
+            guard !rows.contains(part), part.isInk || part.group == "syntax", case .pair(let ink) = values.given[part], values.given[part] != ready.written(part) else { return nil }
+            return weak(ink, on: part.isInk ? theme.page : output).map { (part, "“\(part.name)” is hard to read in " + $0) }
         }
     }
 
@@ -132,7 +147,7 @@ struct ThemeFile: Sendable {
         switch part.kind {
         case .font:
             guard let word, case let shown = clean(word, most: 40), !shown.isEmpty else { return (nil, "“\(part.name)” needs the name of a font in quotation marks.") }
-            if let face = ChatFace(word) { return (.face(face), nil) }
+            if let face = ChatFace(word) { return face.lettered ? (.face(face), nil) : (nil, "The font “\(shown)” has signs in place of letters. The style’s own is used.") }
             return (nil, "The font “\(shown)” isn’t installed here. The style’s own is used.")
         case .weight:
             guard let weight = word.flatMap({ ChatWeight(rawValue: $0.lowercased()) }) else { return (nil, "“\(part.name)” needs one of: \(ChatWeight.allCases.map(\.rawValue).joined(separator: ", ")).") }
@@ -184,7 +199,7 @@ struct ThemeFile: Sendable {
     }
     private static func unknown(_ key: String, among names: [String]) -> String {
         let near = names.map { ($0, far(Array($0.lowercased()), Array(key.lowercased().prefix(40)))) }.min { $0.1 < $1.1 }
-        return "“\(clean(key, most: 30))” isn’t a name that counts here." + (near.map { $0.1 <= max(1, $0.0.count / 3) ? " “\($0.0)” is one." : "" } ?? "")
+        return "“\(clean(key, most: 30))” isn’t a name that counts here." + (near.map { $0.1 <= max(1, $0.0.count / 3) ? " Did you mean “\($0.0)”?" : "" } ?? "")
     }
     /// How many letters are otherwise.
     private static func far(_ one: [Character], _ other: [Character]) -> Int {

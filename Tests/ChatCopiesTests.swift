@@ -254,7 +254,7 @@ extension Tests {
 }
 
 /// An engine that hands on what it is sent.
-private actor GivenEngine: ChatEngine {
+actor GivenEngine: ChatEngine {
     nonisolated let harness = "claude"
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation

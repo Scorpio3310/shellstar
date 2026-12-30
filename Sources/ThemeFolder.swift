@@ -18,7 +18,12 @@ struct ThemeFolder: Sendable {
     /// What tells a file from the one that was there before: editors put another in its place.
     struct Mark: Equatable, Sendable {
         var changed: Int, nanoseconds: Int, size: Int64, number: UInt64
-        init(_ info: stat) { (changed, nanoseconds, size, number) = (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_size, UInt64(info.st_ino)) }
+        /// When something else of it was changed, such as who may read it.
+        var touched: Int, touchedNanoseconds: Int
+        init(_ info: stat) {
+            (changed, nanoseconds, size, number) = (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_size, UInt64(info.st_ino))
+            (touched, touchedNanoseconds) = (info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec)
+        }
     }
     enum Unread: Error, Equatable { case gone, large, notText }
 
@@ -60,6 +65,28 @@ struct ThemeFolder: Sendable {
         try Data(text.utf8).write(to: place(file), options: .atomic)
     }
 
+    /// A new file under a name that is free, and never over one that is there: the app may not have seen it yet, or another copy of the app has just made
+    /// it. `known`: the themes as the app knows them. `text`: what is in it, by the name it gets.
+    func add(_ name: String, among known: [ThemeKeeper.Theme], _ text: (String) throws -> String) throws -> ThemeKeeper.Theme {
+        let manager = FileManager.default, draft = url.appendingPathComponent(".new-" + UUID().uuidString)
+        try manager.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: draft) }
+        var taken = known
+        for _ in 0 ... Self.most {
+            let theme = ThemeKeeper.Theme(file: Self.file(Self.free(name, among: taken)), name: Self.free(name, among: taken))
+            let data = Data(try text(theme.name).utf8), place = url.appendingPathComponent(theme.file)
+            try data.write(to: draft)
+            if renamex_np(draft.path, place.path, UInt32(RENAME_EXCL)) == 0 { return theme }
+            var why = errno
+            // Not every disk can rename so. A file can be made only where none is on all of them.
+            if why == ENOTSUP {
+                do { try data.write(to: place, options: .withoutOverwriting); return theme } catch CocoaError.fileWriteFileExists { why = EEXIST }
+            }
+            guard why == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: why) ?? .EIO) }
+            taken.append(theme)
+        }
+        throw POSIXError(.EEXIST)
+    }
     func rename(_ file: String, to other: String) throws {
         let (from, to) = (url.appendingPathComponent(file).path, url.appendingPathComponent(other).path)
         // Never over another one. Where only small and large letters are otherwise, the Mac takes the two for one file.
@@ -69,8 +96,10 @@ struct ThemeFolder: Sendable {
 
     /// A name for the file of a theme, and one that no other has: "My Theme", "My Theme 2".
     static func file(_ name: String) -> String {
-        let plain = String(name.map { "/:\\".contains($0) ? "-" : $0 }).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        return (plain.isEmpty ? "Theme" : String(plain.prefix(60))) + ".json"
+        var plain = String(name.map { "/:\\".contains($0) ? "-" : $0 }).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        // A file's name has room for 255 bytes, and a letter may have many.
+        while plain.utf8.count > 180 { plain.removeLast() }
+        return (plain.isEmpty ? "Theme" : plain) + ".json"
     }
     static func free(_ name: String, among taken: [ThemeKeeper.Theme]) -> String {
         let names = Set(taken.flatMap { [$0.name.lowercased(), $0.file.lowercased()] })
@@ -127,7 +156,10 @@ extension Store {
     private(set) var mistake: String?
     /// What was drawn before the mistake is still drawn.
     var stays: Bool { mistake != nil && read != nil }
-    var name: String { file.flatMap { file in all.first { $0.file == file }?.name } ?? Self.first }
+    var name: String { file.map { file in all.first { $0.file == file }?.name ?? Self.stem(file) } ?? Self.first }
+    /// The whole folder isn't there, as while it is put in place anew. What was chosen stays, and what it said.
+    private(set) var away = false
+    private static func stem(_ file: String) -> String { ThemeFile.clean(URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent) }
     /// What the theme is called that the app writes first.
     nonisolated static let first = "My Theme"
 
@@ -151,15 +183,23 @@ extension Store {
     /// Looks what is in the folder now. `sure`: what isn't right was so a moment ago too.
     func look(_ store: Store, sure: Bool) -> Look {
         let folder = store.themes, chosen = store.theme, files = folder.files()
+        let gone = chosen != nil && files.isEmpty && !FileManager.default.fileExists(atPath: folder.url.path)
+        if gone != away { away = gone }
+        guard !away else {
+            if file == nil { file = chosen }
+            if !all.isEmpty { all = [] }
+            return .done
+        }
         var kept: [String: (mark: ThemeFolder.Mark, name: String)] = [:]
-        var texts: [String: String] = [:]
+        /// The chosen one, as it was read just now for its name.
+        var found: Result<ThemeJSON, any Error>?
         for (file, mark) in files {
             if let known = names[file], known.mark == mark { kept[file] = known; continue }
-            let text = try? folder.text(file)
-            texts[file] = text
+            let text = Result { try ThemeJSON(try folder.text(file)) }
+            if file == chosen { found = text }
             // One that can't be read now keeps the name it had.
-            let own = text.flatMap { try? ThemeFile($0) }.map { $0.name ?? "" } ?? names[file]?.name ?? ""
-            kept[file] = (mark, own.isEmpty ? ThemeFile.clean(URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent) : own)
+            let own = (try? text.get()).map { ThemeFile.name($0) ?? "" } ?? names[file]?.name ?? ""
+            kept[file] = (mark, own.isEmpty ? Self.stem(file) : own)
         }
         names = kept
         // Two of one name, as after Duplicate in Finder, say their files too.
@@ -177,7 +217,7 @@ extension Store {
         }
         if file == chosen, mark == now { return .done }
         do {
-            let new = try ThemeFile(try texts[chosen] ?? folder.text(chosen))
+            let new = ThemeFile(try found?.get() ?? ThemeJSON(try folder.text(chosen)))
             (file, read, mistake, mark, inks) = (chosen, new, nil, now, new.theme.inks)
         } catch {
             guard sure else { return .unsure }

@@ -15,6 +15,8 @@ struct SplashModel: Codable, Equatable, Sendable {
     var lacks: String?
     /// The most memory that Splash is to take for it, in GB, beside what other engines hold.
     var room: Int?
+    /// It has experts, of which Splash keeps as many in memory as fit and reads the others from the disk: such a model runs with less than its size.
+    var streams: Bool?
     /// The context window that the person chose for it, and the whole one that it was made for, where that is known. Without a choice Splash gives it what
     /// the memory holds, which is little for a model whose experts it reads from the disk.
     var context: Int?, window: Int?
@@ -172,6 +174,10 @@ struct SplashEngine: Engine {
         let site = site
         return await Task.detached { SplashServer.running(site).first.map { $0.model == id && $0.base != nil && [.ready, .recovering].contains($0.phase) } ?? false }.value
     }
+    /// Whether its model has given its memory back, and would load it again with the next message.
+    func rests() async -> Bool { await status().map { $0.released && !$0.restoring } ?? false }
+    /// The memory that the app's own server was started with, in GB. Nil where that planned for the whole Mac.
+    var planned: Int? { SplashNote.read(site.folder)?.room }
     /// The app's word to its helper that it starts Splash itself, for a chat in its window.
     static let keptVariable = "SHELLSTAR_SPLASH_KEPT"
     /// For the helper, as it is about to become a harness: waits until Splash has the model, and starts it with that where nobody else does.
@@ -186,6 +192,8 @@ struct SplashEngine: Engine {
             case .draft(let draft): return "Splash writes \(id) with a small second model, \(draft), which isn’t on this Mac. This gets it: hf download \(draft)"
             case .full(let held): return SplashRoom.words(id, held)
             case .free(let room): next.room = room
+            // Nobody can be asked here, and it runs.
+            case .tight(let room, _): next.room = room
             }
             return switch await next.prepare(id) {
             case .done: nil
@@ -197,6 +205,8 @@ struct SplashEngine: Engine {
         while began.duration(to: .now) < patience {
             try? await Task.sleep(for: pause)
             if await here(id) { return nil }
+            // The app won't start it, and nobody has said that it is to all the same.
+            if let refused = SplashRefusal.read(folder), refused.model == id, refused.at.timeIntervalSince1970 > since { return refused.words }
             // The app's own server for it has ended, and said why.
             if let note = SplashNote.read(folder), note.model == id, note != before || Double(note.started) / 1_000_000 > since, case .failed(let failure)? = SplashServer.phase(note.port, of: note.pid, in: site.runtime) {
                 return failure.words(id, log: site.log)
@@ -239,7 +249,7 @@ struct SplashEngine: Engine {
     func turn() async -> EngineTurnActivity? {
         guard let server = SplashServer.current(site) else { return nil }
         guard server.phase == .ready else {
-            return server.phase.fails ? nil : EngineTurnActivity(loading: .init(seconds: server.since.map { max(0, Date().timeIntervalSince($0)) }))
+            return server.phase.fails || server.phase == .ending ? nil : EngineTurnActivity(loading: .init(seconds: server.since.map { max(0, Date().timeIntervalSince($0)) }))
         }
         return await status()?.turn
     }
@@ -438,11 +448,12 @@ actor SplashShelf {
     /// The models as they were listed last, for the panel, which doesn't wait.
     private static let listed = Mutex<[String: [SplashModel]]>([:])
     nonisolated static func model(_ id: String, _ site: SplashSite) -> SplashModel? { listed.withLock { $0[site.folder.path]?.first { $0.id == id } } }
-    /// The window that a model was made for, from its own configuration.
-    private static func window(_ folder: URL) -> Int? {
-        guard let json = (try? Data(contentsOf: folder.appendingPathComponent("config.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return nil }
-        let inner = json["text_config"] as? [String: Any], most = json["max_position_embeddings"] as? Int ?? inner?["max_position_embeddings"] as? Int
-        return most.flatMap { (4_096 ... 16 << 20).contains($0) ? $0 : nil }
+    /// The window that a model was made for, and whether it has experts, from its own configuration. Nil where that says nothing.
+    static func card(_ folder: URL) -> (window: Int?, experts: Bool?) {
+        guard let json = (try? Data(contentsOf: folder.appendingPathComponent("config.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any] else { return (nil, nil) }
+        func count(_ name: String) -> Int? { json[name] as? Int ?? (json["text_config"] as? [String: Any])?[name] as? Int }
+        let experts = ["num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts"].compactMap(count).max()
+        return (count("max_position_embeddings").flatMap { (4_096 ... 16 << 20).contains($0) ? $0 : nil }, experts.map { $0 > 1 })
     }
 
     func keep(draft path: String, for model: String, _ site: SplashSite) {
@@ -476,7 +487,10 @@ actor SplashShelf {
         }).map { model in
             var model = model
             model.context = said.contexts?[model.id]
-            model.window = Self.window(model.folder.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? site.models.appendingPathComponent(model.id, isDirectory: true))
+            let card = Self.card(model.folder.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? site.models.appendingPathComponent(model.id, isDirectory: true))
+            model.window = card.window
+            // Splash's own word on the family, else the model's on itself, else its name: "95B-A7B" has 7 of its 95 at work for a token.
+            model.streams = SplashFamily.of(model.id, among: said.families ?? [])?.experts ?? card.experts ?? (model.id.firstMatch(of: /(?i)[0-9]b-a[0-9.]+b(?![a-z0-9])/) != nil)
             return model
         }
         Self.listed.withLock { $0[site.folder.path] = all }
@@ -599,6 +613,8 @@ extension Catalog {
 struct SplashFamily: Codable, Equatable, Sendable {
     var name: String
     var drafts: [String]
+    /// Its models have experts, which Splash can read from the disk. Nil where the installed one doesn't say.
+    var experts: Bool?
 
     /// Splash's own word on it, from its `install/families.py`: a program of a moment, which asks the internet nothing. It may word that otherwise in a
     /// later version: then nothing is known.
@@ -610,7 +626,12 @@ struct SplashFamily: Codable, Equatable, Sendable {
             from huggingface_hub.constants import HF_HUB_CACHE as hub
         except ImportError:
             hub = None
-        print(json.dumps({"hub": hub, "families": [[f.name, f.draft_repo, *f.former_drafts] for f in families.FAMILIES]}))
+        try:
+            report = families.option_report(json.loads(families.models.run_engine(["families"], "family report")))
+            experts = [name for name, each in report.items() if "--expert-memory" not in each["unusable"]]
+        except Exception:
+            experts = None
+        print(json.dumps({"hub": hub, "experts": experts, "families": [[f.name, f.draft_repo, *f.former_drafts] for f in families.FAMILIES]}))
         """
     static func words(_ site: SplashSite) -> [String]? {
         guard let root = site.root, let python = site.python else { return nil }
@@ -620,7 +641,9 @@ struct SplashFamily: Codable, Equatable, Sendable {
         // A shell may print a line of its own first.
         for line in String(decoding: data.prefix(1 << 20), as: UTF8.self).split(whereSeparator: \.isNewline).reversed() where line.hasPrefix("{") {
             guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let list = json["families"] as? [[String]] else { continue }
-            return (list.filter { $0.count > 1 && $0.dropFirst().allSatisfy(SplashServer.named) }.map { SplashFamily(name: $0[0], drafts: Array($0.dropFirst())) }, json["hub"] as? String)
+            let experts = json["experts"] as? [String]
+            return (list.filter { $0.count > 1 && $0.dropFirst().allSatisfy(SplashServer.named) }
+                .map { family in SplashFamily(name: family[0], drafts: Array(family.dropFirst()), experts: experts?.contains(family[0])) }, json["hub"] as? String)
         }
         return nil
     }
@@ -655,6 +678,8 @@ struct SplashFamily: Codable, Equatable, Sendable {
 enum SplashRoom: Equatable {
     /// It can start, with this much memory at the most, in GB. Nil: as much as it likes.
     case free(Int?)
+    /// It can start with this much, in GB, but only as it reads some of its experts from the disk, which is slower.
+    case tight(Int, [Held])
     /// The other engines' models have to go first.
     case full([Held])
     /// Its draft is missing.
@@ -663,13 +688,20 @@ enum SplashRoom: Equatable {
     /// A model in another engine's memory.
     struct Held: Equatable, Sendable { var kind: EngineKind, model: String, bytes: Int? }
 
-    static func of(_ model: SplashModel, beside held: [Held], mac: UInt64 = OllamaEngine.graphicsMemory) -> SplashRoom {
+    /// The most that models may take: what Metal recommends, and never more than nine tenths of the Mac's memory, which Splash keeps to by itself.
+    /// A limit that it is told goes before that, so the app keeps to it, also where the person has raised Metal's.
+    static let most = min(OllamaEngine.graphicsMemory, ProcessInfo.processInfo.physicalMemory / 10 * 9)
+
+    static func of(_ model: SplashModel, beside held: [Held], mac: UInt64 = most) -> SplashRoom {
         if let draft = model.lacks { return .draft(draft) }
         guard !held.isEmpty else { return .free(nil) }
         let left = Int(clamping: mac) - held.compactMap(\.bytes).reduce(0, +), gigabyte = 1 << 30
         // Its weights, and room to read and to write. Of one whose size nobody knows Splash says itself whether it fits.
         let needs = model.bytes.map { $0 + $0 / 10 + gigabyte } ?? 8 * gigabyte
-        return left >= needs ? .free(left / gigabyte) : .full(held)
+        if left >= needs { return .free(left / gigabyte) }
+        // How little is enough Splash says only as it starts, and then in its own words. A quarter of the files, and 8 GB, is where asking makes sense.
+        if model.streams == true, let bytes = model.bytes, left >= max(8 * gigabyte, bytes / 4) { return .tight(left / gigabyte, held) }
+        return .full(held)
     }
     static func words(_ id: String, _ held: [Held]) -> String { "There isn’t enough memory for \(id) beside what other engines hold. " + freeing(held) }
     /// "Unloading Big-30B in oMLX frees 19.5 GB."
@@ -684,4 +716,14 @@ enum SplashRoom: Equatable {
         for kind in [EngineKind.omlx, .ollama] { found += held(kind, await Engines.make(kind, store: store).catalog(for: Harness.standard)) }
         return found
     }
+}
+
+/// The app's word to a harness that waits in a terminal for its model: it won't come, and why.
+struct SplashRefusal: Codable, Equatable {
+    var model: String, words: String, at: Date
+
+    private static func file(_ folder: URL) -> URL { folder.appendingPathComponent("splash-refused.json") }
+    static func read(_ folder: URL) -> SplashRefusal? { (try? Data(contentsOf: file(folder))).flatMap { try? JSONDecoder().decode(SplashRefusal.self, from: $0) } }
+    static func clear(_ folder: URL) { try? fm.removeItem(at: file(folder)) }
+    func write(_ folder: URL) { if let data = try? JSONEncoder().encode(self) { try? data.write(to: Self.file(folder), options: .atomic) } }
 }

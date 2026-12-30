@@ -77,8 +77,8 @@ enum ChatThemePart: String, CaseIterable, Sendable {
         case .paragraph: .number(0 ... 60, whole: true)
         case .beforeHeading: .number(0 ... 80, whole: true)
         case .afterHeading, .listItem, .nestedItem: .number(0 ... 40, whole: true)
-        case .listIndent: .number(12 ... 60, whole: true)
-        case .quoteIndent: .number(8 ... 60, whole: true)
+        case .listIndent: .number(12 ... 40, whole: true)
+        case .quoteIndent: .number(8 ... 40, whole: true)
         case .columnWidth: .number(480 ... 1600, whole: true)
         case .boldGround, .codeGround, .codeFrame, .linkLine: .colour(none: true)
         default: .colour(none: false)
@@ -90,7 +90,7 @@ enum ChatThemePart: String, CaseIterable, Sendable {
         case .wordsFont: "The letters of the model's words"
         case .titleFont: "The letters of a title, which is a heading of the first level"
         case .headingsFont: "The letters of the other headings"
-        case .codeFont: "The letters of code, in the words and in blocks"
+        case .codeFont: "The letters of code: in the words, in blocks, in diffs and output"
         case .wordsSize: "The model's words, so many times Text Size"
         case .titleSize: "A title, so many times the words"
         case .headingSizes: "The other headings, so many times the words: one number for each level from the second on, and the last for all after it"

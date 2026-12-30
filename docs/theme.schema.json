@@ -15,7 +15,7 @@
         "words": { "description": "The letters of the model's words.", "type": "string", "examples": ["system","serif","rounded","mono"] },
         "title": { "description": "The letters of a title, which is a heading of the first level.", "type": "string", "examples": ["system","serif","rounded","mono"] },
         "headings": { "description": "The letters of the other headings.", "type": "string", "examples": ["system","serif","rounded","mono"] },
-        "code": { "description": "The letters of code, in the words and in blocks.", "type": "string", "examples": ["system","serif","rounded","mono"] }
+        "code": { "description": "The letters of code: in the words, in blocks, in diffs and output.", "type": "string", "examples": ["system","serif","rounded","mono"] }
       }
     },
     "sizes": {
@@ -56,8 +56,8 @@
         "afterHeading": { "description": "Under a heading.", "type": "integer", "minimum": 0, "maximum": 40 },
         "listItem": { "description": "Between two items of a list.", "type": "integer", "minimum": 0, "maximum": 40 },
         "nestedItem": { "description": "Between two items of a list in another.", "type": "integer", "minimum": 0, "maximum": 40 },
-        "listIndent": { "description": "How far the words of an item stand in.", "type": "integer", "minimum": 12, "maximum": 60 },
-        "quoteIndent": { "description": "How far quoted words stand in.", "type": "integer", "minimum": 8, "maximum": 60 },
+        "listIndent": { "description": "How far the words of an item stand in.", "type": "integer", "minimum": 12, "maximum": 40 },
+        "quoteIndent": { "description": "How far quoted words stand in.", "type": "integer", "minimum": 8, "maximum": 40 },
         "columnWidth": { "description": "How wide the chat's column is at most, in points of the screen.", "type": "integer", "minimum": 480, "maximum": 1600 }
       }
     },

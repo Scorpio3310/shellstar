@@ -97,8 +97,12 @@ struct ChatType: Equatable, Sendable {
     var said: CGFloat { theme.words == 1 ? words : (words * theme.words * 2).rounded() / 2 }
     /// A step, a card's text, a message that waits.
     var step: CGFloat { max(10, words - 2) }
-    /// Blocks of code, diffs and output.
-    var code: CGFloat { theme.blocks == 1 ? max(10, words - 2) : max(7, (max(10, words - 2) * theme.blocks * 2).rounded() / 2) }
+    /// A command, an address, a path, and whatever else of code the app itself says or asks with. Never a theme's: what an agent asks for has to be
+    /// read, in every view, also in one that is still to be written.
+    var code: CGFloat { max(10, words - 2) }
+    /// Blocks of code in a reply, and a step's diff and output, as a theme has them. Only the views of these ask for it (`blockFont` too), and in a
+    /// card that asks it is the app's own (`ChatTheme.asked`).
+    var block: CGFloat { theme.blocks == 1 ? code : max(7, (code * theme.blocks * 2).rounded() / 2) }
     /// Figures, times and hints.
     var meta: CGFloat { max(9, words - 3) }
 
@@ -122,10 +126,11 @@ extension ChatType {
     /// A card's own words, a step under what is said: its question and its buttons.
     var cardFont: Font { .system(size: words - 1) }
     var stepFont: Font { .system(size: step) }
-    var codeFont: Font { coded(code) }
-    /// Output and diffs, of which there is much: half a point smaller than code in a reply.
-    var outputFont: Font { coded(code - 0.5) }
-    private func coded(_ size: CGFloat) -> Font { theme.syntax.face == .mono ? .system(size: size, design: .monospaced) : Font(theme.syntax.face.font(size)) }
+    var codeFont: Font { .system(size: code, design: .monospaced) }
+    /// Commands in a line, and the change that a card asks about: half a point smaller than code in a reply.
+    var outputFont: Font { .system(size: code - 0.5, design: .monospaced) }
+    /// Output and diffs, of which there is much: as small, and in a theme's letters.
+    var blockFont: Font { theme.syntax.face == .mono ? .system(size: block - 0.5, design: .monospaced) : Font(theme.syntax.face.font(block - 0.5)) }
     var metaFont: Font { .system(size: meta) }
 }
 

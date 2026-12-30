@@ -9,7 +9,7 @@ extension Tests {
         let root = temp.appendingPathComponent("splash", isDirectory: true)
         // One part alone, by its name.
         if let part = ProcessInfo.processInfo.environment["SHELLSTAR_SPLASH_PART"] {
-            let parts: [String: @MainActor (URL) async throws -> Void] = ["early": splashEarly, "quit": splashQuit, "wakes": splashWakes, "outside": splashOutside, "back": splashBack, "told": splashTold]
+            let parts: [String: @MainActor (URL) async throws -> Void] = ["early": splashEarly, "quit": splashQuit, "wakes": splashWakes, "outside": splashOutside, "back": splashBack, "answers": splashAnswers, "told": splashTold]
             return try await parts[part]!(root)
         }
         try splashPlaces(root)
@@ -18,7 +18,7 @@ extension Tests {
         splashReal()
         splashSays()
         try await splashDrafts(root)
-        splashRooms()
+        try splashRooms(root)
         try await splashStarts(root)
         try await splashFails(root)
         try await splashForeign(root)
@@ -36,6 +36,7 @@ extension Tests {
         try await splashWakes(root)
         try await splashOutside(root)
         try await splashBack(root)
+        try await splashAnswers(root)
         try await splashTold(root)
     }
 
@@ -238,6 +239,7 @@ extension Tests {
         let found = await SplashShelf.shared.models(rig.site, folders: [omlx])
         check(found.map(\.id) == [qwen, next4] && found.allSatisfy { $0.folder == omlx.appendingPathComponent($0.id).path }, "Models of oMLX's folder that Splash suggests are there to choose: \(found)")
         check(found[0].lacks == "incoai/Qwen3.8-27B-DFlash2" && found[1].lacks == nil && found[1].draft == old, "of one the draft is missing, of the other it is in oMLX's folder too: \(found.map { $0.lacks ?? $0.draft ?? "-" })")
+        check(found.map(\.streams) == [false, true], "Which has experts to read from the disk the installed Splash says: \(found.map(\.streams))")
         check(SplashRoom.of(found[0], beside: []) == .draft("incoai/Qwen3.8-27B-DFlash2") && !rig.calls.contains { $0.hasPrefix("serve") }, "That is known before anything starts")
         check(await SplashServer.bring(found[1], rig.site) == .done && rig.calls.last?.contains("--model-dir \(omlx.appendingPathComponent(next4).path) --draft-model \(old) --port") == true, "The other starts with both folders: \(rig.calls.last ?? "-")")
         _ = await SplashStarts.shared.stop(rig.site)
@@ -251,6 +253,9 @@ extension Tests {
         try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/engines/splash-models-stand-in.py"), to: install.appendingPathComponent("models.py"))
         try """
             from types import SimpleNamespace as Family
+            import json
+            models = Family(run_engine=lambda words, what: json.dumps({}))
+            option_report = lambda facts: {"Qwen3.8-27B": {"unusable": ["--expert-memory", "--kv-disk"]}, "Qwen4-35B-A3B": {"unusable": []}}
             FAMILIES = (Family(name="Qwen3.8-27B", draft_repo="incoai/Qwen3.8-27B-DFlash2", former_drafts=()),
                         Family(name="Qwen4-35B-A3B", draft_repo="incoai/Qwen4-35B-A3B-DFlash2", former_drafts=("RadixArk/Qwen4-35B-A3B-Dflash2",)))
             """.write(to: install.appendingPathComponent("families.py"), atomically: true, encoding: .utf8)
@@ -260,13 +265,28 @@ extension Tests {
     }
 
     /// The memory for a start beside what other engines hold, on a Mac that can give 72 GB to models.
-    private static func splashRooms() {
+    private static func splashRooms(_ root: URL) throws {
         let gigabyte = 1 << 30, mac = UInt64(72 * gigabyte), held = [SplashRoom.Held(kind: .omlx, model: "Big-30B", bytes: 39 * gigabyte / 2)]
         func room(_ gigabytes: Int?, _ held: [SplashRoom.Held]) -> SplashRoom { SplashRoom.of(SplashModel(id: qwen, bytes: gigabytes.map { $0 * 1_000_000_000 }), beside: held, mac: mac) }
         check(room(58, []) == .free(nil), "Alone Splash takes what it plans for itself")
         check(room(20, held) == .free(52), "Beside another engine's model it gets what is left, as it plans for the whole Mac otherwise: \(room(20, held))")
         check(room(58, held) == .full(held), "Where both don't fit, that one has to go first: nothing starts")
         check(room(nil, held) == .free(52), "Of a model whose size nobody knows Splash says itself whether it fits")
+        // As on the owner's Mac: Mistral 5 Nano beside a small one, and beside so much that nothing is left for it.
+        func streamed(_ gigabytes: Int, beside: Int) -> SplashRoom {
+            SplashRoom.of(SplashModel(id: "mlx-community/NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp", bytes: gigabytes * 1_000_000_000, streams: true), beside: [.init(kind: .omlx, model: "Big-30B", bytes: beside * gigabyte)], mac: mac)
+        }
+        check(streamed(58, beside: 20) == .tight(52, [.init(kind: .omlx, model: "Big-30B", bytes: 20 * gigabyte)]), "One with experts starts with what is left, and reads the others from the disk: \(streamed(58, beside: 20))")
+        check(streamed(58, beside: 2) == .free(70), "where it fits it just starts")
+        check(streamed(58, beside: 60) == .full([.init(kind: .omlx, model: "Big-30B", bytes: 60 * gigabyte)]), "and with next to nothing left it doesn't")
+        func streams(_ id: String, _ card: String?) throws -> Bool? {
+            let folder = root.appendingPathComponent("cards/" + UUID().uuidString)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            if let card { try card.write(to: folder.appendingPathComponent("config.json"), atomically: true, encoding: .utf8) }
+            return SplashShelf.card(folder).experts
+        }
+        check(try streams("a", #"{"text_config":{"num_experts":128}}"#) == true && streams("b", #"{"n_routed_experts":64}"#) == true && streams("c", #"{"num_local_experts":1}"#) == false && streams("d", #"{"hidden_size":8}"#) == nil && streams("e", nil) == nil,
+              "A model's own card says it too, where it says anything")
         check(SplashRoom.words(qwen, held) == "There isn’t enough memory for \(qwen) beside what other engines hold. Unloading Big-30B in oMLX frees 19.5 GB.", "It is said in one sentence, with what frees how much: \(SplashRoom.words(qwen, held))")
     }
 
@@ -851,9 +871,13 @@ extension Tests {
         // oMLX has a model, and both don't fit: that is said before anything starts.
         try rig.behave([:])
         holds.set(4_000)
-        let before = rig.calls.count, lacks = await state.splash(next)?()
+        let before = rig.calls.count, waits = Task { await state.splash(next)?() }
+        check(await splashSoon { state.splashDesk.lacking != nil } && next.loads, "The message waits for the answer")
+        let asked = state.splashDesk.lacking
+        state.declineSplash(gguf)
+        let lacks = await waits.value
         check(lacks?.hasSuffix("Unloading Big-30B in oMLX frees 4000 GB.") == true && rig.calls.count == before, "Whose models hold the memory is said, nothing is started, and nothing unloaded: \(lacks ?? "-")")
-        check(state.splashDesk.lacking == .init(model: gguf, held: [.init(kind: .omlx, model: "Big-30B", bytes: 4_000 << 30)], asker: .main), "and a button offers to: \(String(describing: state.splashDesk.lacking))")
+        check(asked == .init(model: gguf, held: [.init(kind: .omlx, model: "Big-30B", bytes: 4_000 << 30)], asker: .main), "and a button offers to: \(String(describing: asked))")
         // One that leaves room enough: Splash is told how much.
         holds.set(1)
         let fits = await state.splash(next)?(), room = Int(clamping: SplashRoom.most >> 30) - 1
@@ -872,7 +896,7 @@ extension Tests {
         _ = await rig.engine.change(.unload, gguf)
         // The person takes it: oMLX's goes, and then Splash starts.
         try rig.behave([:])
-        if let lacking = state.splashDesk.lacking { state.makeRoom(lacking) }
+        if let asked { state.makeRoom(asked) }
         check(await splashSoon { rig.server()?.model == gguf && rig.server()?.phase == .ready } && big.all.contains("unload Big-30B"), "Pressed, the other goes and Splash has its model: \(big.all)")
         check(await splashSoon { state.changesElsewhere.isEmpty }, "and nothing is left on its way")
         _ = await rig.engine.change(.unload, gguf)

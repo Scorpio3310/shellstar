@@ -124,9 +124,11 @@ extension Tests {
         // oMLX has taken the memory meanwhile.
         others.set(4_000)
         await state.refresh()
-        let waits = await state.splash(chat)?()
-        check(waits?.hasSuffix("Unloading Big-30B in oMLX frees 4000 GB.") == true && state.splashDesk.lacking?.model == qwen && rig.calls.count == asked, "Where another engine took the memory it is asked about before: \(waits ?? "it went")")
-        state.splashDesk.lacking = nil
+        let held = Task { await state.splash(chat)?() }
+        check(await splashSoon { state.splashDesk.lacking?.model == qwen } && rig.calls.count == asked, "Where another engine took the memory it is asked about before")
+        state.declineSplash(qwen)
+        let waits = await held.value
+        check(waits?.hasSuffix("Unloading Big-30B in oMLX frees 4000 GB.") == true && !chat.loads, "and with a no the message comes back, though the model still rests there: \(waits ?? "it went")")
         state.start(qwen, on: rig.engine, for: "claude", asks: true, wakes: true)
         check(await splashSoon(.seconds(5)) { state.splashDesk.lacking?.model == qwen }, "Load asks the same")
         let woken = rig.dir.appendingPathComponent("woken.txt")
@@ -161,10 +163,11 @@ extension Tests {
         check(state.unloadRequest?.message == "Splash has one model at a time, and it is answering a request with \(qwen). Switching stops that reply." && state.unloadRequest?.act == "Switch", "in one sentence: \(state.unloadRequest?.message ?? "-")")
         state.cancelUnload()
         // A chat's message for the other model.
-        let chat = splashChat(state, folder, gguf, rig), words = await state.splash(chat)?()
-        check(words?.contains("it is answering a request of another program") == true && rig.server()?.pid == pid, "A message for another model doesn't end it either: \(words ?? "it went")")
-        check(state.unloadRequest?.next == gguf, "and the person may switch")
+        let chat = splashChat(state, folder, gguf, rig), held = Task { await state.splash(chat)?() }
+        check(await splashSoon(.seconds(8)) { state.unloadRequest?.next == gguf } && rig.server()?.pid == pid, "A message for another model doesn't end it either, and waits for the answer")
         state.cancelUnload()
+        let words = await held.value
+        check(words?.contains("it is answering a request of another program") == true && rig.server()?.pid == pid, "With a no it comes back: \(words ?? "it went")")
         // Another context window for the model that answers.
         state.choose(context: 131_072, for: qwen)
         check(await splashSoon(.seconds(8)) { state.unloadRequest?.next == qwen } && state.unloadRequest?.message.contains("answering a request") == true && rig.server()?.pid == pid, "nor does another context window: \(state.unloadRequest?.message ?? "-")")
@@ -210,6 +213,74 @@ extension Tests {
         _ = await SplashStarts.shared.stop(rig.site)
     }
 
+    // MARK: A question's answer
+
+    @MainActor static func splashAnswers(_ root: URL) async throws {
+        let rig = try SplashRig(root, "answers"), others = Shared(4_000)
+        try rig.list(qwen, gguf)
+        try rig.behave([:])
+        let (state, folder) = try await splashDesktop(root, "answers", rig, others: others)
+
+        // A message in the Chat view whose model has no room: it waits for the answer, and goes by itself.
+        let sent = Shared<[String]>([]), chat = OpenChat.still(folder: folder, model: qwen, tool: "claude", phase: .starting, engine: rig.engine)
+        (state.terminals.chatMode.engine, state.terminals.chatMode.trust) = ({ _, _ in GivenEngine { message in sent.update { $0.append(message.text) } } }, nil)
+        state.terminals.add(chat)
+        state.network.set(chat.id, NetSwitches())
+        chat.beginInChat()
+        guard let talk = chat.conversation else { return check(false, "It begins in the Chat view") }
+        let goes = Task { try await talk.send("Round the total once") }
+        check(await splashSoon { state.splashDesk.lacking?.model == qwen }, "It is asked about")
+        try await Task.sleep(for: .milliseconds(400))
+        check(sent.get().isEmpty && talk.refusal == nil && { if case .ended = talk.status { false } else { true } }(), "Until then the chat waits, and nothing has failed: \(talk.status)")
+        if let lacking = state.splashDesk.lacking { state.makeRoom(lacking) }
+        others.set(0)
+        try await goes.value
+        check(sent.get() == ["Round the total once"] && rig.server()?.model == qwen && talk.refusal == nil, "After Unload the message goes by itself: \(sent.get())")
+        state.terminals.close(chat)
+
+        // Another context window: the model runs, so it has to start again, also where the other engine's goes first.
+        others.set(4_000)
+        await state.refresh()
+        let pid = rig.server()?.pid
+        state.choose(context: 262_144, for: qwen)
+        check(await splashSoon { state.splashDesk.lacking?.again == true }, "A start with another window is asked about as well")
+        state.declineSplash(qwen)
+        check(await splashSoon { SplashShelf.model(qwen, rig.site)?.context == nil } && rig.server()?.pid == pid, "Cancelled, the menu says what it runs with")
+        state.choose(context: 262_144, for: qwen)
+        _ = await splashSoon { state.splashDesk.lacking?.again == true }
+        if let lacking = state.splashDesk.lacking { state.makeRoom(lacking) }
+        others.set(0)
+        check(await splashSoon { rig.server().map { $0.pid != pid && $0.phase == .ready } == true && state.changesElsewhere.isEmpty } && rig.calls.last?.contains("--max-context 262144") == true, "After Unload it starts again with the window that was chosen: \(rig.calls.last ?? "-")")
+        check(SplashShelf.model(qwen, rig.site)?.context == 262_144 && state.splashDesk.chosen == nil, "which stays its own")
+
+        // A model with experts, larger than what is left.
+        try (qwen + "  2.32 GB  0f6074d4fb75\n" + gguf + "  58.0 GB  0f6074d4fb75\n").write(to: rig.dir.appendingPathComponent("list.txt"), atomically: true, encoding: .utf8)
+        try fm.createDirectory(at: rig.dir.appendingPathComponent("models/again"), withIntermediateDirectories: true)
+        state.splashDesk.most = 72 << 30
+        others.set(20)
+        await state.refresh()
+        await state.list(rig.engine, for: "claude")
+        state.start(gguf, on: rig.engine, for: "claude", asks: true)
+        check(await splashSoon { state.splashDesk.lacking?.room == 52 }, "One that can read its experts from the disk is asked about, not refused: \(String(describing: state.splashDesk.lacking))")
+        check(state.splashDesk.lacking?.words == "Big-30B is in memory. Beside it Splash has to read part of this model from the disk, which is slower. Unloading Big-30B in oMLX frees 20 GB.", "in true words: \(state.splashDesk.lacking?.words ?? "-")")
+        if let lacking = state.splashDesk.lacking { state.startAnyway(lacking) }
+        check(await splashSoon { rig.server()?.model == gguf && rig.server()?.phase == .ready && state.changesElsewhere.isEmpty } && rig.calls.last?.contains("--max-memory 52G") == true, "Start Anyway starts it with what is left: \(rig.calls.last ?? "-")")
+        // It rests and wakes, and starts another time: nobody is asked again.
+        try says(rig, ["released": true])
+        let again = splashChat(state, folder, gguf, rig), wakes = await state.splash(again)?()
+        check(wakes == nil && state.splashDesk.lacking == nil && rig.calls.last?.contains("--max-memory 52G") == true, "It wakes without a question: \(wakes ?? "it goes")")
+        _ = await SplashStarts.shared.stop(rig.site)
+        let next = await state.splash(again)?()
+        check(next == nil && state.splashDesk.lacking == nil && rig.server()?.model == gguf, "and starts without one the next time: \(next ?? "it goes")")
+        _ = await SplashStarts.shared.stop(rig.site)
+        // Nobody is there to ask.
+        state.splashDesk.agreed = [:]
+        again.unattended = true
+        let alone = await state.splash(again)?()
+        check(alone == nil && state.splashDesk.lacking == nil && rig.calls.last?.contains("--max-memory 52G") == true, "A task of Run Later starts it so by itself: \(alone ?? "it goes")")
+        _ = await SplashStarts.shared.stop(rig.site)
+    }
+
     // MARK: What is said
 
     @MainActor static func splashTold(_ root: URL) async throws {
@@ -235,7 +306,6 @@ extension Tests {
         try rig.list(qwen)
         try rig.behave([:])
         let (state, folder) = try await splashDesktop(root, "told", rig, others: others)
-        state.splashDesk.grace = .milliseconds(600)
         let chat = splashChat(state, folder, qwen, rig), engine = rig.engine, heard = Shared<[String]>([])
         func waits() { Task { let words = await engine.arrives(qwen, kept: true, pause: .milliseconds(50), patience: .seconds(60)); heard.update { $0.append(words ?? "it is there") } } }
         waits()
@@ -243,17 +313,15 @@ extension Tests {
         check(await splashSoon { state.splashDesk.lacking?.model == qwen }, "Its start is asked about")
         try await Task.sleep(for: .seconds(1.5))
         check(heard.get().isEmpty, "While the question stands it waits: \(heard.get())")
-        state.splashDesk.lacking = nil
-        check(await splashSoon(.seconds(10)) { !heard.get().isEmpty } && heard.get()[0].hasSuffix("Unloading Big-30B in oMLX frees 4000 GB."), "Cancelled, it is told why there will be none, and not in half an hour: \(heard.get())")
+        state.declineSplash(qwen)
+        check(await splashSoon(.seconds(5)) { !heard.get().isEmpty } && heard.get()[0].hasSuffix("Unloading Big-30B in oMLX frees 4000 GB."), "Cancelled, it is told why there will be none, and not in half an hour: \(heard.get())")
         // The next one doesn't take that for its own, and a yes has the model come.
         heard.set([])
         state.bringForTerminal(chat)
         waits()
         check(await splashSoon { state.splashDesk.lacking?.model == qwen } && heard.get().isEmpty, "The next one waits again")
+        if let lacking = state.splashDesk.lacking { state.makeRoom(lacking) }
         others.set(0)
-        await state.refresh()
-        state.splashDesk.lacking = nil
-        state.start(qwen, on: engine, for: "claude", asks: true)
         check(await splashSoon { !heard.get().isEmpty } && heard.get() == ["it is there"], "and goes on once the model is there: \(heard.get())")
         _ = await SplashStarts.shared.stop(rig.site)
     }

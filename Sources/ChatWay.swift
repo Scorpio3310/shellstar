@@ -25,6 +25,10 @@ struct ChatWay: Equatable, Sendable {
     var told = false
     /// Why its harness did not start, in words. It isn't sent by itself then.
     var failed: String?
+    /// What the app says of the harness under the first message of a conversation (`AcpHarness.caveat`). The engine says it once the program
+    /// is there. It has its place from Return on, so that nothing moves for it.
+    var caveat: String?
+    var caveatRow: String { row + "-note" }
 
     /// So long a harness takes to start before the line says that this is longer than usual. How long the app waits at the most is each
     /// engine's own.
@@ -54,7 +58,30 @@ extension ChatSessionController {
     /// The message stands in the conversation from now on.
     func stand(_ one: ChatQueuedMessage, fresh: Bool, row: String? = nil, sent: Date = Date(), failed: String? = nil) {
         way = ChatWay(row: row ?? rows.next(), one: one, message: Self.outgoing(one.text, one.attachments, folder: folder), sent: sent, began: Date(),
-                      fresh: fresh, failed: failed)
+                      fresh: fresh, failed: failed, caveat: fresh && !recorded && AcpHarness.harnesses.contains(harness) ? AcpHarness.caveat(harness) : nil)
+    }
+    /// The message as a turn of its own at the column's end, with what is said under it.
+    var standing: ChatTurn? {
+        guard let way else { return nil }
+        let note = way.failed == nil ? way.caveat.map { [ChatItem(id: way.caveatRow, content: .notice(ChatNote(level: .info, text: $0)))] } : nil
+        return ChatTurn(id: way.row, items: [ChatItem(id: way.row, content: .user(underway ?? way.message))] + (note ?? []))
+    }
+    /// A note that the engine gives as the program starts, before there is a turn: it would push the message down that stands there already.
+    /// It waits until the message is in its turn, and goes under it.
+    func holds(_ event: ChatEvent) -> Bool {
+        guard case .notice = event, onItsWay, way?.fresh == true, transcript.turns.isEmpty else { return false }
+        early.append(event)
+        return true
+    }
+    /// Puts them there, or where such notes go in a chat without a message.
+    func placeEarly(under message: Bool) {
+        let notes = early
+        early = []
+        for event in notes {
+            guard case .notice(let id, let note) = event else { continue }
+            transcript.apply(event)
+            if message, note.text == way?.caveat, let way, let item = id ?? transcript.turns.last?.items.last?.id { rows.follow(way.caveatRow, as: item) }
+        }
     }
     /// What waited goes, as one message. It stands in the conversation before it leaves the queue, so that no moment is without it.
     func leaves(_ waiting: [ChatQueuedMessage], as one: ChatQueuedMessage) {
@@ -70,6 +97,7 @@ extension ChatSessionController {
     func settleWay() {
         guard let way, underway == nil, !queued.contains(where: { $0.id == way.one.id }) else { return }
         self.way = nil
+        if !early.isEmpty { placeEarly(under: false) }
     }
     /// The harness has said it, under this id: the same row, and the time it was sent at.
     func landed(as id: String) {
@@ -215,7 +243,8 @@ extension ChatPhaseLine {
         }
         if loads { return (said(.loading(left: nil), turn: nil, left: nil, elapsed: nil).now, time) }
         if let engine { return (ChatNow(symbol: "power", words: "Starting " + engine), time) }
-        guard conversation.runningEngine == nil else { return (ChatNow(symbol: "ellipsis", words: "Working"), time) }
+        // Claude Code takes messages before it has said that it runs.
+        guard conversation.runningEngine == nil || !conversation.offerSaid else { return (ChatNow(symbol: "ellipsis", words: "Working"), time) }
         switch conversation.waitsFor {
         case .fetching: return (ChatNow(symbol: "arrow.down.circle", words: name + " is fetching its plugins"), time)
         case .shell: return (ChatNow(symbol: "terminal", words: "Waiting for your shell’s startup files"), time)

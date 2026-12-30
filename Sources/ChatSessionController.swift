@@ -172,6 +172,8 @@ final class ChatSessionController {
     }
     /// The message that stands in the conversation and that the harness has not said yet, from Return on (ChatWay.swift).
     var way: ChatWay?
+    /// What the engine said of the harness before the message was in its turn (`holds`).
+    @ObservationIgnored var early: [ChatEvent] = []
     /// What the queue waits for while another chat, or the benchmark, has the engine. Nil while it does not.
     var held: ChatHeld? {
         didSet {
@@ -546,8 +548,7 @@ final class ChatSessionController {
     var openTurn: String? { transcript.openTurn == nil ? nil : turns.last?.id }
     /// The same with the message that is on its way to the harness, or waits for it to start, as a turn of its own, where it will stand.
     var said: [ChatTurn] {
-        guard let way else { return turns }
-        return turns + [ChatTurn(id: way.row, items: [ChatItem(id: way.row, content: .user(underway ?? way.message))])]
+        turns + (standing.map { [$0] } ?? [])
     }
     var items: [ChatItem] { turns.flatMap(\.items) }
     /// A new conversation: nothing was said in it, here or in its records.
@@ -1094,6 +1095,7 @@ final class ChatSessionController {
                                           effort: effort, named: recorded ? nil : session, trusted: gate != nil,
                                           ultracode: ultracodeChosen)
         startedNew = start.resume == nil
+        early = []
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
@@ -1915,6 +1917,7 @@ final class ChatSessionController {
             }
         }
         let event = named(answering(event, run: run))
+        if !replaying, holds(event) { return }
         transcript.apply(event)
         if case .user(let id, _) = event, !queued.isEmpty { read(id) }
         if case .unsaid(let id, let kept, let why) = event { unsaid(id, kept: kept, why: why) }
@@ -1929,6 +1932,7 @@ final class ChatSessionController {
         if !replaying { follow(event, run: run) }
         if !replaying { glance(after: event) }
         if !replaying { outside.hear(event, in: openTurn) { [transcript] id in if case .tool(let call)? = transcript.item(id)?.content { call } else { nil } } }
+        if !replaying, case .user = event, underway != nil, !early.isEmpty { placeEarly(under: true) }
         // Under the message whose files were copied in, once: which name each has there.
         if !replaying, case .user = event, let told = toldOf {
             toldOf = nil

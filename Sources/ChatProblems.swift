@@ -396,7 +396,7 @@ struct ChatProblemCard: View {
             return "It goes on by itself once \((chat.engine ?? state.engine).name) answers, until \(LaterClock().time(until))."
         }
         switch problem {
-        case .unstarted where cause == .server: return "The message has not gone. Try again, or change it first."
+        case .unstarted where cause == .server: return "Your message hasn’t been sent. Try again, or change it first."
         case .failed, .unstarted:
             guard newest else { return nil }
             switch cause {

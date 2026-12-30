@@ -57,6 +57,7 @@
 #
 # "first", for each, sends the first message of a new chat: it stands in the conversation in one row from Return to the end, and how long each
 # stage takes is said. Then one whose harness can't start, and one whose program is killed as it does, each sent again by Try Again.
+# With SHELLSTAR_LIVE_APP a last one goes by the app's own launcher, and with SHELLSTAR_LIVE_SERVER to a real model, as in "speed".
 #
 # "hurry", for vibe, copilot, omp and opencode (2), writes one in each of SHELLSTAR_LIVE_TURNS turns (20) of three commands, with a model that
 # answers after SHELLSTAR_LIVE_THINKS milliseconds (120): nothing reads as failed, every command has run, and each message is read once.
@@ -192,7 +193,7 @@ case "$harness" in claude) server=fake-anthropic ;; codex) server=fake-openai ;;
 [ "$steps" = files ] && export FAKE_EYES=1
 [ "$steps" = door ] && export FAKE_WINDOW=131072
 to=$project
-[ "$steps" = speed ] && server=speed-proxy to=$SHELLSTAR_LIVE_SERVER
+{ [ "$steps" = speed ] || [ "$steps ${SHELLSTAR_LIVE_SERVER:+real}" = "first real" ]; } && server=speed-proxy to=$SHELLSTAR_LIVE_SERVER
 node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$to" > "$work/out/server/errors.log" 2>&1 &
 serving=$!
 # For the steps that take the server away and bring it back.
@@ -296,7 +297,7 @@ if [ -n "${SHELLSTAR_LIVE_VARS:-}" ]; then while IFS= read -r one; do export "${
 if [ -n "${SHELLSTAR_LIVE_SETTINGS:-}" ]; then mkdir -p "$HOME/.$harness" && echo "$SHELLSTAR_LIVE_SETTINGS" > "$HOME/.$harness/settings.json"; fi
 
 key=shellstar; [ "$steps" != door ] || key=the-engines-key
-if [ "$steps" = shared ] || [ "$steps" = door ] || [ "$steps" = away ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
+if [ "$steps" = shared ] || [ "$steps" = door ] || [ "$steps" = away ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "first app" ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
   if [ -n "${SHELLSTAR_LIVE_OMLX:-}" ]; then export OMLX_BASE_PATH=$HOME/.omlx; mkdir -p "$OMLX_BASE_PATH"; fi

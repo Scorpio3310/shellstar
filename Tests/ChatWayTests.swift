@@ -37,6 +37,7 @@ extension Tests {
                 return engine
             }
             talk.recorded = false
+            talk.load(nil)
             talk.startRefusal = { [weak self] in
                 guard let self else { return nil }
                 await gate.wait()
@@ -129,6 +130,31 @@ extension Tests {
         _ = await soon { talk.turnBegan != nil }
         check(talk.turnBegan == began && talk.seen["user-1"] == way.sent, "The turn's line counts on from there, and the bubble says when it was sent")
         await talk.end()
+
+        // What the app says of Hermes Agent under a first message has its place from Return on, and a note that comes as the program starts doesn't
+        // push the message down.
+        let hermes = Starts("hermes", saysLate: true), chat = hermes.talk, caveat = AcpHarness.caveat("hermes") ?? ""
+        func column() -> [String] { ChatBlock.placed(chat.said).map { chat.rows.row(of: $0.id) } }
+        hermes.send("Which beans?")
+        let before = column()
+        hermes.gate.go()
+        _ = await soon { await hermes.last?.asked.contains("send Which beans?") == true }
+        await hermes.last?.say(.notice(id: nil, ChatNote(level: .info, text: caveat)), .notice(id: "odd", ChatNote(level: .warning, text: "Another model runs.")))
+        for _ in 0 ..< 100 { await Task.yield() }
+        let during = column()
+        await hermes.last?.says()
+        _ = await soon { chat.way == nil && chat.turns.first?.items.count == 3 }
+        check(before == ["sent-1", "sent-1-note"] && during == before && column() == before + ["odd"] && chat.turns.count == 1, "What is said as the harness starts stands under the message, each in its row: \(before), \(during), \(column())")
+        await chat.end()
+        // With no message it stands alone, as before.
+        let idle = Starts("hermes"), quiet = idle.talk
+        idle.gate.go()
+        quiet.begin()
+        _ = await soon { quiet.running }
+        await idle.last?.say(.notice(id: nil, ChatNote(level: .info, text: caveat)))
+        _ = await soon { quiet.turns.count == 1 }
+        check(quiet.turns.first?.items.count == 1 && quiet.early.isEmpty, "In a chat without a message such a note comes as it did")
+        await quiet.end()
     }
 
     /// Each way a start can fail: the message stays, once, under it stands why, and Try Again sends it once.
@@ -136,7 +162,7 @@ extension Tests {
         func ends(_ talk: ChatSessionController) -> ChatProblem? {
             if case .problem(_, let problem)? = ChatBlock.ending(ChatBlock.placed(talk.said), phase: talk.phase, setup: talk.setup, unfollowed: talk.unfollowed, stands: talk.way?.failed).last?.block { problem } else { nil }
         }
-        let refused = "Could not connect to the model server"
+        let refused = "API Error: Connection error."
         for (harness, why) in [("claude", refused), ("codex", "The model server is out of memory"), ("pi", "The program ended at once"), ("vibe", "Authentication required"), ("opencode", refused)] {
             let start = Starts(harness), talk = start.talk, name = Harness.named(harness).name
             start.why = why
@@ -326,7 +352,8 @@ extension Tests {
     private struct WayWindow: View {
         let state: PickerState
         var body: some View {
-            if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat).id(chat.id) } else { ProjectDetail(state: state) }
+            Group { if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat).id(chat.id) } else { ProjectDetail(state: state) } }
+                .background(Color(nsColor: .windowBackgroundColor))
         }
     }
     @MainActor private static func wayWindow(_ state: PickerState, dark: Bool = false) -> NSWindow {
@@ -385,7 +412,7 @@ extension Tests {
     /// The window just before Return, the first time it is drawn after it, 0.1, 2 and 12 seconds later, and at the first word; and the card
     /// of a start that failed, and a start that takes long.
     private static func wayPictures(_ root: URL) async throws {
-        guard let place = ProcessInfo.processInfo.environment["SHELLSTAR_WAY_PICTURES"] else { return }
+        guard let place = ProcessInfo.processInfo.environment["SHELLSTAR_WAY_PICTURES"], !place.isEmpty else { return }
         try fm.createDirectory(atPath: place, withIntermediateDirectories: true)
         for dark in [false, true] {
             let mac = try await PageMac(root, "way-pictures-\(dark)", projects: ["coffee-store"]), state = mac.state, gate = WayGate()
@@ -431,7 +458,7 @@ extension Tests {
             await talk.end()
 
             why = "Error: could not read the configuration file\n  unexpected token at line 12 of /Users/you/.vibe/config.toml"
-            for (step, words) in [("8-failed", why!), ("9-engine", "Could not connect to the model server"), ("a-sign-in", "Authentication required")] {
+            for (step, words) in [("8-failed", why!), ("9-engine", "API Error: Connection error."), ("a-sign-in", "Authentication required")] {
                 why = words
                 mac.open("coffee-store")
                 state.terminals.show(nil)

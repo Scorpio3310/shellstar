@@ -586,6 +586,8 @@ final class PickerState {
     var readingInks = ChatInks.standard
     private(set) var inkSaves = 0
     @ObservationIgnored private var inkRest: Task<Void, Never>?
+    /// The colours that wait to be written.
+    @ObservationIgnored private var inksWaiting: ChatInks?
     let themes = ThemeKeeper()
     @ObservationIgnored var themeSaves = 0
     /// Opens a theme's file in the person's editor, and takes one to the Trash. The checks have their own.
@@ -2058,14 +2060,22 @@ final class PickerState {
     func setReadingInks(_ next: ChatInks) {
         guard next != readingInks else { return }
         readingInks = next
+        inksWaiting = next
         inkRest?.cancel()
         inkSaves += 1
         pending += 1
         inkRest = Task { [self] in
             defer { pending -= 1; inkSaves -= 1 }
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            keepInks(next)
+            keepWaitingInks()
         }
+    }
+    /// Now, and not in a moment: before another theme is chosen, so that a colour goes into the one it was chosen for.
+    func keepWaitingInks() {
+        guard let inks = inksWaiting else { return }
+        inksWaiting = nil
+        inkRest?.cancel()
+        keepInks(inks)
     }
     private func keepInks(_ inks: ChatInks) {
         inkSaves += 1

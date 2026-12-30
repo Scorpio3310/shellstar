@@ -125,11 +125,20 @@ struct ChatToolRow: View {
                             ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking, fold: "in:" + item.id)
                         }
                     }
-                    if shows { opened.padding(.top, 2).padding(.bottom, 8) }
+                    if shows {
+                        opened.padding(.top, 2).padding(.bottom, 8)
+                            // What it waits to be allowed is read here too, in the app's own letters as on its card.
+                            .transformEnvironment(\.chatType) { if waits { $0.theme = $0.theme.asked } }
+                    }
                 }
                 .padding(.leading, ChatStep.indent)
             }
         }
+    }
+
+    /// Whether the person is asked about it now.
+    private var waits: Bool {
+        call.status == .pending || conversation.transcript.openTurn?.items.contains { if case .approval(let approval) = $0.content { approval.pending && approval.tool == id } else { false } } == true
     }
 
     /// A thought that went on for a while and has no line: "Thought for 9 s", for the row's help and for VoiceOver.
@@ -344,7 +353,7 @@ struct ChatOutputView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if tail, left > 0 { more(left) }
                     Text(Self.styled(shown.joined(separator: "\n")))
-                        .font(type.outputFont)
+                        .font(type.blockFont)
                         .lineSpacing(2).fixedSize().textSelection(.enabled)
                     if !tail, left > 0 { more(left) }
                 }
@@ -365,7 +374,7 @@ struct ChatOutputView: View {
         let (lines, count) = Self.newest(output)
         return box(count > lines.count ? count : nil) {
             Text(Self.styled(lines.joined(separator: "\n")))
-                .font(type.outputFont)
+                .font(type.blockFont)
                 .lineSpacing(2).fixedSize().textSelection(.enabled)
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -449,7 +458,7 @@ struct ChatWholeCommand: View {
                     Text("$").foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
                     Text(ChatMarks.shown(command)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
-                .font(type.outputFont).lineSpacing(2)
+                .font(type.blockFont).lineSpacing(2)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -517,14 +526,14 @@ struct ChatDiffView: View {
                 Text("A binary file changed.").font(type.stepFont).foregroundStyle(ChatInk.secondary).padding(8)
             }
             if !lines.isEmpty {
-                let content = ChatDiffText.Content(lines: lines, path: diff.path, numbered: diff.numbered, size: type.code, table: type.theme.syntax)
+                let content = ChatDiffText.Content(lines: lines, path: diff.path, numbered: diff.numbered, size: type.block, table: type.theme.syntax)
                 if let answered { ChatNotedLines(content: content, answered: answered) } else { ChatDiffText(content: content) }
             }
             if more > 0 {
                 Text(more == 1 ? "1 more line" : "\(more) more lines").font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.horizontal, 12).padding(.bottom, 8)
             }
         }
-        .font(type.outputFont)
+        .font(type.blockFont)
         .textSelection(.enabled)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .chatInset()

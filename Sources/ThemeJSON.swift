@@ -5,6 +5,8 @@ import Foundation
 struct ThemeJSON: Sendable {
     /// What makes the text unreadable, and in which line.
     struct Mistake: Error, Equatable, Sendable { var line: Int, words: String }
+    /// More names and values than any theme has, which has under a hundred. A file with more isn't gone through: it would keep the window waiting.
+    static let most = 1_000
 
     indirect enum Value: Sendable {
         case object([Member]), array([Item]), text(String), number(Double)
@@ -54,8 +56,10 @@ struct ThemeJSON: Sendable {
         if let there = members.last(where: { $0.key == key }) { return replacing(there.item.range, value) }
         let new = "\(Self.quoted(key)): \(value)"
         guard let last = members.last else {
-            let outer = margin(item.range.lowerBound)
-            return replacing(item.range, "{\n\(outer)\(step)\(new)\n\(outer)}")
+            let outer = margin(item.range.lowerBound), inside = text(Array(bytes[item.range.dropFirst().dropLast()]))
+            // What stands there without a name is somebody's note.
+            let note = inside.allSatisfy(\.isWhitespace) ? "" : String(inside.reversed().drop(while: \.isWhitespace).reversed())
+            return replacing(item.range, "{" + note + "\n\(outer)\(step)\(new)\n\(outer)}")
         }
         // On a line of its own where the last one has one.
         let lined = bytes[..<last.start].last { $0 != 0x20 && $0 != 0x09 } == 0x0A, end = last.item.range.upperBound
@@ -97,6 +101,7 @@ struct ThemeJSON: Sendable {
         var at = 0, line = 1
         /// The line that the last value or bracket ended in: a comma that is missing is missing there.
         private var ended = 1
+        private var count = 0
         /// A theme has two levels, and one for its pairs.
         private static let depth = 16
 
@@ -177,6 +182,7 @@ struct ThemeJSON: Sendable {
                 at += 1
                 ended = line
                 members.append(Member(key: key, start: start, line: first, item: try value(depth + 1)))
+                try counted()
                 try next(UInt8(ascii: "}"), after: opened)
             }
         }
@@ -190,8 +196,13 @@ struct ThemeJSON: Sendable {
                 if byte == UInt8(ascii: "]") { at += 1; return .array(items) }
                 if byte == UInt8(ascii: ",") { throw mistake("there is a comma too many") }
                 items.append(try value(depth + 1))
+                try counted()
                 try next(UInt8(ascii: "]"), after: opened)
             }
+        }
+        private mutating func counted() throws(Mistake) {
+            count += 1
+            guard count <= ThemeJSON.most else { throw mistake("it has more names than any theme, over \(ThemeJSON.most)") }
         }
         /// After a value comes a comma or the bracket that closes. That one stays for who reads on.
         private mutating func next(_ close: UInt8, after opened: Int) throws(Mistake) {

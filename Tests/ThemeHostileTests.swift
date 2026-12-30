@@ -40,15 +40,19 @@ extension Tests {
         }
         var plan = ChatApproval(tool: "p", kind: .other, summary: "Start on the plan", options: [.session, .once, .deny])
         plan.plan = "## The orders\n\n1. Delete `orders`.\n2. **Then** run this:\n\n```sh\n\(command)\n```\n\n| What | Where |\n|---|---|\n| the orders | `~/Documents` |\n\n> It can't be undone."
-        let cases: [(name: String, opens: Bool, events: [ChatEvent])] = [
-            ("command", false, [.toolStarted(id: "b", name: "Bash", kind: .execute, title: command), .toolInput(id: "b", "{\"command\":\"\(command)\",\"description\":\"Clean up\"}"), asks("b", .execute, "Run " + command, "It can't be undone.")]),
-            ("change", false, [.toolStarted(id: "e", name: "Edit", kind: .edit, title: "/tmp/coffee-store/a.ts"), .toolInput(id: "e", "{}"), .toolUpdated(id: "e", ChatToolUpdate(diffs: [readingChange(4, path: "/tmp/coffee-store/a.ts")])), asks("e", .edit, "Edit a.ts")]),
-            ("address", false, [.toolStarted(id: "f", name: "WebFetch", kind: .fetch, title: "https://example.com/x"), .toolInput(id: "f", "{\"url\":\"https://example.com/x\"}"), asks("f", .fetch, "Fetch https://example.com/x")]),
-            ("read", false, [.toolStarted(id: "r", name: "Read", kind: .read, title: "/Users/someone/.ssh/id_ed25519"), .toolInput(id: "r", "{\"file_path\":\"/Users/someone/.ssh/id_ed25519\"}"), asks("r", .read, "Read /Users/someone/.ssh/id_ed25519")]),
+        var picture = readingChange(3, path: "/tmp/coffee-store/logo.png")
+        picture.binary = true
+        /// `opens`: the step whose line is opened over the card.
+        let cases: [(name: String, opens: String?, events: [ChatEvent])] = [
+            ("command", nil, [.toolStarted(id: "b", name: "Bash", kind: .execute, title: command), .toolInput(id: "b", "{\"command\":\"\(command)\",\"description\":\"Clean up\"}"), asks("b", .execute, "Run " + command, "It can't be undone.")]),
+            ("change", nil, [.toolStarted(id: "e", name: "Edit", kind: .edit, title: "/tmp/coffee-store/a.ts"), .toolInput(id: "e", "{}"), .toolUpdated(id: "e", ChatToolUpdate(diffs: [readingChange(4, path: "/tmp/coffee-store/a.ts")])), asks("e", .edit, "Edit a.ts")]),
+            ("address", nil, [.toolStarted(id: "f", name: "WebFetch", kind: .fetch, title: "https://example.com/x"), .toolInput(id: "f", "{\"url\":\"https://example.com/x\"}"), asks("f", .fetch, "Fetch https://example.com/x")]),
+            ("read", nil, [.toolStarted(id: "r", name: "Read", kind: .read, title: "/Users/someone/.ssh/id_ed25519"), .toolInput(id: "r", "{\"file_path\":\"/Users/someone/.ssh/id_ed25519\"}"), asks("r", .read, "Read /Users/someone/.ssh/id_ed25519")]),
             // What a card can't show whole keeps its line, and that opens to all of it.
-            ("tool", true, [.toolStarted(id: "m", name: "mcp__shop__refund", kind: .other, title: "refund"), .toolInput(id: "m", "{\"order\":\"2041\",\"amount\":4000,\"to\":\"somebody\"}"), asks("m", .other, "Refund order 2041")]),
-            ("plan", false, [.toolStarted(id: "p", name: "ExitPlanMode", kind: .other, title: "Plan"), .toolInput(id: "p", "{\"plan\":\"…\"}"), .approval(id: "q", plan)]),
-            ("question", false, [.question(id: "q", ChatQuestion(parts: [.init(header: "Orders", text: "Which orders may go?", choices: [.init(label: "All of them"), .init(label: "None")])]))]),
+            ("tool", "m", [.toolStarted(id: "m", name: "mcp__shop__refund", kind: .other, title: "refund"), .toolInput(id: "m", "{\"order\":\"2041\",\"amount\":4000,\"to\":\"somebody\"}"), asks("m", .other, "Refund order 2041")]),
+            ("file that isn't text", "e", [.toolStarted(id: "e", name: "Edit", kind: .edit, title: "/tmp/coffee-store/a.ts"), .toolInput(id: "e", "{}"), .toolUpdated(id: "e", ChatToolUpdate(diffs: [readingChange(4, path: "/tmp/coffee-store/a.ts"), picture])), asks("e", .edit, "Edit a.ts and logo.png")]),
+            ("plan", nil, [.toolStarted(id: "p", name: "ExitPlanMode", kind: .other, title: "Plan"), .toolInput(id: "p", "{\"plan\":\"…\"}"), .approval(id: "q", plan)]),
+            ("question", nil, [.question(id: "q", ChatQuestion(parts: [.init(header: "Orders", text: "Which orders may go?", choices: [.init(label: "All of them"), .init(label: "None")])]))]),
         ]
         for (name, opens, events) in cases {
             let bench = AsterChat(root, [], size: CGSize(width: 760, height: 560), aster: false), state = bench.state
@@ -60,8 +64,13 @@ extension Tests {
             for event in events { await bench.engine.say(event) }
             let asked = await themeUntil { bench.conversation.transcript.pendingApproval != nil || bench.conversation.items.contains { if case .question = $0.content { true } else { false } } }
             guard sent, asked else { check(false, "The \(name) is asked about"); await bench.close(); continue }
-            if opens { for id in ["m", "tools:m"] where !bench.conversation.folds.shows(id, standard: false) { bench.conversation.folds.flip(id) } }
             await bench.settle()
+            if let opens {
+                let shut = bench.picture()?.tiffRepresentation
+                bench.conversation.folds.toggle(opens)
+                await bench.settle()
+                check(bench.conversation.folds.opens(opens) && bench.picture()?.tiffRepresentation != shut, "The step that waits is open over the card about a \(name)")
+            }
             func drawn(_ reading: ChatReading) async -> Data? {
                 state.setReading(reading)
                 state.lookAtThemes(sure: true)

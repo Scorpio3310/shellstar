@@ -449,14 +449,11 @@ extension Tests {
         }
         let (chat, program, losses) = odd(harness, .silent, patience: .milliseconds(5))
         chat.begin()
-        check(await until { chat.unfollowed?.loss == .silent }, "\(harness): one that says nothing can't be followed either")
-        if harness == "claude" {
-            check(!program.over && losses.get().isEmpty, "claude: it may only be slow, and goes on")
-            program.say(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(AcpJSON.parse(program.log[0])?["request_id"]?.string ?? "")","response":{"commands":[]}}}"#)
-            check(await until { chat.unfollowed == nil }, "claude: the card goes once it has answered")
-        }
+        let silence = ChatProblem.silence(Harness.named(harness).name)
+        check(await until { chat.phase == .ended(error: silence) && program.over }, "\(harness): one that says nothing is ended, and the card says that it didn't answer: \(chat.phase)")
+        check(chat.unfollowed == nil, "\(harness): it didn't answer in a way that the app doesn't know")
         await chat.end()
-        check(losses.get() == (harness == "claude" ? [] : [.silent]), "\(harness): the app hears of a silence that lasted: \(losses.get())")
+        check(losses.get() == [.silent], "\(harness): the app hears of the silence: \(losses.get())")
     }
 
     @MainActor private static func unfollowedTurns(_ harness: String) async throws {

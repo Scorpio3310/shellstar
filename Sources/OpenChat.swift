@@ -622,7 +622,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// the chat comes back. A quit keeps them with the chat (`KeptChat.composer`).
     @ObservationIgnored var heldComposer: KeptComposer?
     /// Whether its composer holds words, files or messages that weren't sent.
-    var holdsUnsent: Bool { (surface == .chat ? KeptComposer(conversation)?.words : heldComposer?.words) != nil }
+    var holdsUnsent: Bool { (surface == .chat ? KeptComposer(conversation, sent: false)?.words : heldComposer?.words) != nil }
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.

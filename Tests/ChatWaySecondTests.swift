@@ -57,11 +57,14 @@ extension Tests {
         }
         func give(_ command: ChatCommand, _ words: String = "") { Task.immediate { await talk.asked { try await talk.give(command, arguments: words) } } }
         var card: ChatProblem? {
-            if case .problem(_, let problem)? = ChatBlock.ending(ChatBlock.placed(talk.said), phase: talk.phase, setup: talk.setup, unfollowed: talk.unfollowed, stands: talk.way?.failed).last?.block { problem } else { nil }
+            if case .problem(_, let problem)? = ChatBlock.ending(ChatBlock.placed(talk.said), phase: talk.phase, setup: talk.setup, unfollowed: talk.unfollowed, stands: talk.way?.why).last?.block { problem } else { nil }
         }
     }
 
     static func chatSeconds(_ root: URL) async throws {
+        try await secondWhy()
+        try await secondGreeting()
+        try await secondStill()
         try await secondAfterTryAgain()
         try await secondPrompts()
         try await secondLoads()
@@ -601,6 +604,128 @@ extension Tests {
         check(await secondSent(engines.get().last) == ["send Which beans?"], "What it goes on with is the message that stands there: \(await secondSent(engines.get().last))")
         await away.end()
         await failing.talk.end()
+    }
+
+    /// A harness that goes as it starts says why in a line of its own. The card has it, and Copy Error, and what else it said stands under the message.
+    private static func secondWhy() async throws {
+        for harness in ["claude", "pi", "vibe", "codex"] {
+            for taken in [false, true] {
+                let start = SecondStart(harness, session: harness == "claude" ? "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e75" : nil), talk = start.talk, name = Harness.named(harness).name
+                let line = "fatal: the settings of this harness are broken (line 3)", ends = "\(name) stopped (exit code 3)."
+                if taken { start.gate.go() }
+                start.send("Which beans?")
+                if taken { _ = await secondSoon { talk.wordless != nil } } else { await secondRest() }
+                await start.last?.say(.notice(id: nil, ChatNote(level: .warning, text: "The settings file has an unknown key.")), .notice(id: nil, ChatNote(level: .error, text: line)), .ended(error: ends))
+                _ = await secondSoon { talk.way?.failed != nil }
+                await secondRest()
+                let when = taken ? "after it took the message" : "as it starts"
+                check(start.card?.words == line + "\n" + ends && start.card?.title(name) == "\(name) didn’t start", "\(harness): the card says why it went, \(when), in its own line: \(start.card?.words ?? "nothing")")
+                let notes = talk.said.flatMap(\.items).compactMap { if case .notice(let note) = $0.content { note.text } else { nil } }
+                check(notes == ["The settings file has an unknown key."] && talk.said.count == 1 && secondWords(talk.said) == ["Which beans?"], "\(harness): and what else it said stands under the message, \(when): \(notes)")
+                check(KeptComposer(talk)?.queued.first?.failed == line + "\n" + ends, "\(harness): a quit keeps that line too, \(when)")
+                start.gate.go()
+                talk.tryAgain()
+                check(talk.way?.lines == [] && talk.way?.notes == [], "\(harness): Try Again begins without it, \(when)")
+                _ = await secondSoon { talk.busy }
+                await talk.end()
+            }
+        }
+        let silent = ChatProblem.unstarted("fatal: no\n" + ChatProblem.silence("Pi")), only = ChatProblem.unstarted(ChatProblem.silence("Pi"))
+        check(silent.title("Pi") == "Pi didn’t answer" && silent.well("Pi") == "fatal: no" && only.well("Pi") == nil && only.reason(engine: "oMLX") == nil && ChatProblem.unstarted("Pi stopped.").title("Pi") == "Pi didn’t start",
+              "One that said nothing is told as that, with no well that says it again: \(silent.title("Pi")), \(silent.well("Pi") ?? "-"), \(only.reason(engine: "oMLX") ?? "-")")
+    }
+
+    /// Claude Code reads its pipe only once it is up. Until it has answered it isn't given the message, so that Stop and a quit have it.
+    private static func secondGreeting() async throws {
+        func answer(_ link: CommandLink) async {
+            let id = await link.request("initialize") ?? ""
+            link.play(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"commands":[],"models":[]}}}"#)
+        }
+        func prompts(_ link: CommandLink) -> [String] { link.written.filter { $0["type"]?.string == "user" }.map { $0["message"]?["content"]?.string ?? $0["message"]?["content"]?.array?.compactMap { $0["text"]?.string }.joined() ?? "?" } }
+        func talk(_ link: CommandLink, patience: Duration = .seconds(5)) -> ChatSessionController {
+            let talk = ChatSessionController(harness: "claude", folder: "/tmp", model: "m", session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e75") { _ in ClaudeStreamEngine(patience: patience, grace: .milliseconds(50)) { _, _ in link.claude } }
+            talk.recorded = false
+            talk.load(nil)
+            return talk
+        }
+        func send(_ words: String, _ talk: ChatSessionController) { talk.draft = words; Task.immediate { await talk.asked { try await talk.enter() } } }
+
+        let link = CommandLink(), first = talk(link)
+        send("Which beans?", first)
+        _ = await link.request("initialize")
+        await secondRest()
+        let way = first.way
+        check(prompts(link).isEmpty && secondWords(first.said) == ["Which beans?"] && way.map { ChatPhaseLine.before($0, first, loads: false, at: Date()).now.words } == "Starting Claude Code",
+              "Claude Code isn't given the message before it is up: \(prompts(link)), \(secondWords(first.said))")
+        check(KeptComposer(first)?.queued.map(\.text) == ["Which beans?"], "A quit in that moment keeps it: \(KeptComposer(first)?.queued.map(\.text) ?? [])")
+        await first.stop()
+        check(first.draft == "Which beans?" && !first.onItsWay && first.said.isEmpty, "Stop has it back in the field at once: “\(first.draft)”, \(secondWords(first.said))")
+        await answer(link)
+        _ = await secondSoon { first.running }
+        await secondRest()
+        check(prompts(link).isEmpty && first.way == nil, "and nothing of it goes later: \(prompts(link))")
+        send(first.draft, first)
+        _ = await secondSoon { first.busy && first.way == nil }
+        check(prompts(link).count == 1, "Return sends it, once: \(prompts(link))")
+
+        // Until the model has said a word the message is only with the harness, which may not have written it down.
+        let kept = KeptComposer(first)
+        check(kept?.queued.map(\.text) == ["Which beans?"] && kept?.queued.first?.left?.given == true && KeptComposer(first, sent: false) == nil, "A quit before a word keeps it as well: \(kept?.queued.map(\.text) ?? [])")
+        for written in [true, false] {
+            let next = ChatSessionController(harness: "claude", folder: "/tmp", model: "m", session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e75") { _ in FakeChatEngine() }
+            kept?.restore(into: next)
+            next.load(ChatHistory(turns: written ? [ChatTurn(id: "t", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Which beans?")))], stop: .cancelled, began: Date())] : []))
+            check(secondCount(next, "Which beans?") == 1 && next.queued.isEmpty == written, "After it, it is there once, whether Claude Code had written it down (\(written)) or not: \(secondWhere(next, "Which beans?"))")
+        }
+        link.play(#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"These."}]},"session_id":"s"}"#)
+        _ = await secondSoon { first.wordless == nil }
+        check(KeptComposer(first) == nil, "and with a word of an answer it is in the records: \(KeptComposer(first)?.queued.map(\.text) ?? [])")
+        await first.end()
+
+        // One that never answers.
+        let mute = CommandLink(), hangs = talk(mute, patience: .milliseconds(20))
+        send("Which beans?", hangs)
+        _ = await secondSoon { hangs.way?.failed != nil }
+        await secondRest()
+        check(hangs.way?.failed == "Claude Code didn’t answer." && !hangs.onItsWay && hangs.unfollowed == nil && !hangs.active && prompts(mute).isEmpty && secondWords(hangs.said) == ["Which beans?"],
+              "One that never answers: the line ends, and the card says so: \(hangs.way?.failed ?? "no card"), \(hangs.phase)")
+        await hangs.end()
+    }
+
+    /// What stands around the message keeps its place while the harness starts and answers: the field's mode and its level, and the bar's figures.
+    private static func secondStill() async throws {
+        let owns = ChatEffort.Owns(), engine = FakeChatEngine(harness: "claude", efforts: ["low", "high"], offeredAtStart: true), proved = Shared(false)
+        owns.keep(levels: ["low", "high"], "claude", "m", thinks: nil)
+        owns.keep("high", "claude", "m")
+        let talk = ChatSessionController(harness: "claude", folder: "/tmp", model: "m", permission: .inFolder, session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e75", owns: owns) { _ in engine }
+        talk.recorded = false
+        talk.load(nil)
+        // macOS says it as soon as it is asked, and the app's own look comes four times a second.
+        talk.keeping = ChatKeeping(on: { true }, held: { proved.get() }, look: { proved.set(true); return true }, why: { proved.get() ? nil : FenceWords.unproved })
+        var modes: [String] = [], levels: [String] = [], filled: [Bool] = []
+        func look() {
+            modes.append(talk.permissionMode.asks ?? talk.permissionMode.title)
+            levels.append(talk.effortChoices.first(where: \.on)?.id ?? "Default")
+            filled.append(talk.unfilled)
+        }
+        talk.heard = { _ in look() }
+        look()
+        talk.draft = "Which beans?"
+        Task.immediate { await talk.asked { try await talk.enter() } }
+        look()
+        for _ in 0 ..< 200 where !talk.busy { look(); await Task.yield() }
+        _ = await secondSoon { look(); return talk.busy && talk.way == nil }
+        look()
+        check(Set(modes) == ["Don’t Ask in This Folder"], "The field doesn't say for a moment that the chat isn't kept: \(Set(modes))")
+        check(Set(levels) == ["high"], "Nor another level than before the start: \(Set(levels))")
+        check(Set(filled) == [true], "and the bar has the context's little bar through the first turn: \(filled.count { $0 }) of \(filled.count)")
+        await engine.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+        _ = await secondSoon { !talk.busy }
+        talk.draft = "And water?"
+        try await talk.enter()
+        _ = await secondSoon { talk.turns.count == 2 }
+        check(!talk.unfilled, "A later turn that nothing has counted says that it isn't known")
+        await talk.end()
     }
 
     /// What ought to hold, and is expected to.

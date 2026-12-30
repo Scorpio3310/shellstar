@@ -1789,7 +1789,7 @@ final class PickerState {
         if let conversation = chat.conversation {
             let shown = shownContext(chat)
             window = shown?.window
-            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.fresh) } }
+            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.unfilled) } }
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted

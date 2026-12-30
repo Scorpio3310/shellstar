@@ -235,6 +235,24 @@ enum NetworkBlock {
     /// The sandbox is tried before the first such chat of the app's run, and again after it failed.
     @concurrent static func ready() async -> String? {
         if tried.withLock({ $0 }) == .held { return nil }
+        // One that asks while it is being tried waits for that.
+        let trial = trying.withLock { going in
+            let trial = going ?? Task.detached { await tryNow() }
+            going = trial
+            return trial
+        }
+        let said = await trial.value
+        trying.withLock { if $0 == trial { $0 = nil } }
+        return said
+    }
+    private static let trying = Mutex<Task<String?, Never>?>(nil)
+    #if TESTING
+    static let trials = Mutex(0)
+    #endif
+    private static func tryNow() async -> String? {
+        #if TESTING
+        trials.withLock { $0 += 1 }
+        #endif
         let test = await selfTest()
         // A Mac too busy to tell is not one without Block Internet: nothing is kept of it, and the next chat tries again.
         if test.unknown { return "The chat was not started, as Block Internet could not be tried. " + test.problem }

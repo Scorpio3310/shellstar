@@ -648,7 +648,7 @@ extension Tests {
         conversation.draft = "Hello"
         try? await conversation.submit()
         _ = await waitFor { if case .ended = conversation.phase { true } else { false } }
-        let ended = ChatBlock.ending(ChatBlock.placed(conversation.said), phase: conversation.phase, setup: conversation.setup, stands: conversation.way?.failed)
+        let ended = ChatBlock.ending(ChatBlock.placed(conversation.said), phase: conversation.phase, setup: conversation.setup, stands: conversation.way?.why)
         check(conversation.setup == problem && ended.last?.block == .problem(turn: ChatProblem.program, .setup(problem)) && ended.count == 2
               && conversation.draft.isEmpty && conversation.way?.failed == problem.words,
               "A start its setup refused has the card of that, under the message, which stays: \(ended.map(\.block))")

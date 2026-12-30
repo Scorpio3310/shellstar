@@ -835,7 +835,7 @@ extension Tests {
             let began = ContinuousClock.now, end = began + patience
             var rows: Set<String> = [], lines: [String] = [], times: [String] = [], (lost, idle, over) = (0, 0, 0), seen: Set<String> = [], ended = false
             let asked = run.asked
-            var places: Set<Int> = [], notes: [String] = []
+            var places: Set<Int> = [], notes: [String] = [], unkept = 0
             func once(_ stage: String, _ now: Bool) {
                 guard now, seen.insert(stage).inserted else { return }
                 times.append("\(stage) \(String(format: "%.2f", (ContinuousClock.now - began) / .seconds(1)))")
@@ -848,6 +848,8 @@ extension Tests {
                 over += chat.waitingRows.count
                 let turn = chat.turns.last { $0.items.contains { if case .user(let message) = $0.content { ChatUndo.parted(message.text).text == words } else { false } } }
                 ended = turn?.stop != nil && !chat.busy || chat.way?.failed != nil
+                // A quit at any moment before there is a word of an answer keeps it.
+                if turn.map({ $0.stop == nil && chat.bare($0) }) ?? true, KeptComposer(chat)?.queued.contains(where: { $0.text == words }) != true { unkept += 1 }
                 if !ended, !chat.onItsWay, !chat.busy { idle += 1 }
                 once("runs", chat.running)
                 once("said hello", chat.offerSaid)
@@ -858,6 +860,7 @@ extension Tests {
                 try? await Task.sleep(for: .milliseconds(2))
             }
             if places.count > 1 { lines.insert("MOVED \(places.sorted())", at: 0) }
+            if unkept > 0 { lines.insert("NOT KEPT \(unkept)", at: 0) }
             if !notes.isEmpty { times.append("said under it \(notes)") }
             return (rows, lost, idle, over, lines, times.joined(separator: ", "))
         }
@@ -876,7 +879,7 @@ extension Tests {
         let first = await goes(chat, "Say hello", by: press(chat, "Say hello"))
         run.say("from Return to the end", sound(first) && chat.turns.last?.stop == .endTurn && run.last(chat).contains("Hello") && chat.queued.isEmpty && chat.draft.isEmpty, how(first, chat))
         let again = await goes(chat, "Say hello again", by: press(chat, "Say hello again"))
-        run.say("the next one", again.lines.first?.hasPrefix("MOVED") == false && again.rows.count == 1 && again.lost == 0 && again.idle == 0 && again.over == 0 && chat.turns.last?.stop == .endTurn, how(again, chat))
+        run.say("the next one", !again.lines.contains { $0.hasPrefix("MOVED") || $0.hasPrefix("NOT KEPT") } && again.rows.count == 1 && again.lost == 0 && again.idle == 0 && again.over == 0 && chat.turns.last?.stop == .endTurn, how(again, chat))
         await chat.end()
 
         // It can't start, as with a wrong setting. Then it can.
@@ -909,6 +912,20 @@ extension Tests {
         run.say("a second one while it starts again", waited == ["Say hello second"] && answers == [true, true] && said("Say hello first")?.id != said("Say hello second")?.id && two.queued.isEmpty && two.draft.isEmpty,
                 "waited \(waited), answered \(answers), \(two.turns.map { String(describing: $0.stop) }), \(run.last(two))")
         await two.end()
+
+        // Stop while it starts: its words are in the field again at once, and Return sends them once more.
+        let stopped = run.chat(permission: ChatSessionController.standard(run.harness))
+        stopped.recorded = false
+        press(stopped, "Say hello")()
+        _ = await run.until(.seconds(5)) { stopped.phase == .starting }
+        await stopped.stop()
+        let back = stopped.draft, empty = stopped.said.isEmpty && stopped.queued.isEmpty && !stopped.onItsWay
+        _ = await run.until(patience) { stopped.running }
+        let unsent = stopped.turns.allSatisfy { !ChatSessionController.prompted($0) }
+        let sent = await goes(stopped, "Say hello", by: press(stopped, back))
+        run.say("Stop while it starts", back == "Say hello" && empty && unsent && sent.rows.count == 1 && sent.lost == 0 && stopped.turns.count { ChatSessionController.prompted($0) } == 1 && stopped.turns.last?.stop == .endTurn,
+                "back “\(back)”, empty \(empty), nothing sent \(unsent), then \(how(sent, stopped))")
+        await stopped.end()
 
         // Its program goes at once.
         let killed = run.chat(permission: ChatSessionController.standard(run.harness))

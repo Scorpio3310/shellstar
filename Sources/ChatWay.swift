@@ -27,6 +27,12 @@ struct ChatWay: Equatable, Sendable {
     var told = false
     /// Why its harness did not start, in words. It isn't sent by itself then.
     var failed: String?
+    /// What the harness itself said as it went, its error lines and its other notes. Its own line says what is wrong, where the app's only
+    /// says that it stopped.
+    var lines: [String] = []
+    var notes: [ChatNote] = []
+    /// Both, for the card and for Copy Error.
+    var why: String? { failed.map { failed in (lines.filter { $0 != failed } + [failed]).joined(separator: "\n") } }
     /// What the app says of the harness under the first message of a conversation (`AcpHarness.caveat`). The engine says it once the program
     /// is there. It has its place from Return on, so that nothing moves for it.
     var caveat: String?
@@ -38,6 +44,15 @@ struct ChatWay: Equatable, Sendable {
     static let patient = Mutex<TimeInterval>(20)
     /// The most of a program's words that are kept across a quit.
     static let longest = 2_000
+}
+
+extension ChatWay {
+    /// The notes that waited for the message's turn, now that there is none. What the app says of the harness itself is no news of this start.
+    mutating func hears(_ early: [ChatEvent]) {
+        for case .notice(_, let note) in early where note.text != caveat {
+            if note.level == .error { lines.append(note.text.trimmingCharacters(in: .whitespacesAndNewlines)) } else { notes.append(note) }
+        }
+    }
 }
 
 /// A message over the composer, and its place among all that wait.
@@ -65,14 +80,16 @@ extension ChatSessionController {
     /// The message as a turn of its own at the column's end, with what is said under it.
     var ownTurn: ChatTurn? {
         guard let way else { return nil }
-        let note = way.failed == nil ? way.caveat.map { [ChatItem(id: way.caveatRow, content: .notice(ChatNote(level: .info, text: $0)))] } : nil
-        return ChatTurn(id: way.row, items: [ChatItem(id: way.row, content: .user(underway ?? way.message))] + (note ?? []))
+        let notes = way.failed == nil ? way.caveat.map { [(way.caveatRow, ChatNote(level: .info, text: $0))] } ?? []
+            : way.notes.enumerated().map { ("\(way.row)-said-\($0.offset)", $0.element) }
+        return ChatTurn(id: way.row, items: [ChatItem(id: way.row, content: .user(underway ?? way.message))] + notes.map { ChatItem(id: $0.0, content: .notice($0.1)) })
     }
     /// A note that the engine gives as the program starts, before there is a turn: it would push the message down that stands there already.
     /// It waits until the message is in its turn, and goes under it.
     func comesEarly(_ event: ChatEvent) -> Bool {
-        guard case .notice = event, onItsWay, way?.fresh == true, transcript.turns.isEmpty else { return false }
+        guard case .notice = event, way?.fresh == true, transcript.turns.isEmpty else { return false }
         early.append(event)
+        if way?.failed != nil { way?.hears(early); early = [] }
         return true
     }
     /// Puts them there, or where such notes go in a chat without a message.
@@ -139,6 +156,8 @@ extension ChatSessionController {
         opening = false
         // That a program is gone says less than why, which is known a moment before or after.
         if way.failed == nil || words != chatWords(ChatEngineError.notRunning) { way.failed = words }
+        way.hears(early)
+        early = []
         (way.one.kept, way.handed) = (true, false)
         unanswered = nil
         self.way = nil
@@ -167,6 +186,8 @@ extension ChatSessionController {
     func revive() -> Bool {
         guard way?.failed != nil, let place = queued.firstIndex(where: { $0.id == way?.one.id }) else { return false }
         way?.failed = nil
+        way?.lines = []
+        way?.notes = []
         way?.began = Date()
         way?.told = false
         way?.one.kept = false
@@ -239,6 +260,8 @@ extension ChatSessionController {
         guard way == nil, startedNew, earlier.isEmpty, transcript.turns.count == 1, let turn = transcript.turns.first, bare(turn), let message = unanswered,
               let id = turn.items.first(where: { if case .user = $0.content { true } else { false } })?.id else { return false }
         let one = ChatQueuedMessage(text: message.text, attachments: message.attachments), row = rows.row(of: id), sent = seen[id] ?? Date()
+        // What the harness said into that turn as it went is why it did.
+        early += turn.items.compactMap { if case .notice(let note) = $0.content { .notice(id: nil, note) } else { nil } }
         unanswered = nil
         forget(from: id)
         // Nor has the next conversation what was written into that turn.

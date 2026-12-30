@@ -190,8 +190,8 @@ struct KeptComposer: Codable, Equatable, Sendable {
     /// The most parts and files kept of what was taken back.
     static let mostReverted = 2_000
 
-    /// What the conversation's composer holds, or nil when it holds nothing.
-    @MainActor init?(_ conversation: ChatSessionController?) {
+    /// What the conversation's composer holds, or nil when it holds nothing. `sent`: with the message that the harness has and hasn't said a word to.
+    @MainActor init?(_ conversation: ChatSessionController?, sent whole: Bool = true) {
         guard let conversation else { return nil }
         // A question that waits ends with the app: what the person wrote on its card goes on in the composer.
         let held = conversation.unsent, text = ([held.text] + conversation.answerWords).filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -219,12 +219,17 @@ struct KeptComposer: Codable, Equatable, Sendable {
             // One that it hasn't been given yet has surely not been read.
             sent.left = Message.Left(written: conversation.underwayAt, step: false, given: conversation.way?.handed ?? true)
             waiting.insert(sent, at: 0)
+        } else if whole, let asked = conversation.wordless {
+            // The harness has it, and nothing came of it yet: whether it wrote it down its records tell as the chat comes back (`sift`).
+            var sent = ChatQueuedMessage(text: asked.text, attachments: asked.attachments)
+            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true)
+            waiting.insert(sent, at: 0)
         }
         draft.fit(&room, others: waiting.prefix(Self.most).reduce(0) { $0 + $1.text.utf8.count + $1.attachments.compactMap(\.note).reduce(0) { $0 + $1.short.size } })
         for message in waiting.prefix(Self.most) {
             var kept = Message(message.text, message.attachments)
             kept.left = message.left ?? .init(message, in: conversation.transcript.turns.suffix(1))
-            if message.id == conversation.way?.one.id { kept.failed = conversation.way?.failed.map { String($0.prefix(ChatWay.longest)) } }
+            if message.id == conversation.way?.one.id { kept.failed = conversation.way?.why.map { String($0.prefix(ChatWay.longest)) } }
             guard kept.text.utf8.count + (kept.notes ?? []).reduce(0, { $0 + $1.short.size }) <= room else { continue }
             room -= kept.text.utf8.count
             kept.fit(&room)

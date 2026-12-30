@@ -88,7 +88,7 @@ enum ChatProblem: Equatable, Sendable {
         case .tooLarge: "The conversation no longer fits the model’s context"
         case .refused: "The model would not answer"
         case .exited: said(name) ?? "\(name) stopped"
-        case .unstarted: "\(name) didn’t start"
+        case .unstarted: silent(name) ? "\(name) didn’t answer" : "\(name) didn’t start"
         case .stopped: "\(name) stopped. The next message starts it again."
         case .setup(let problem): problem.title
         case .signIn: "\(name) needs you to sign in"
@@ -113,6 +113,17 @@ enum ChatProblem: Equatable, Sendable {
         let line = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard line.hasPrefix(name + " "), !line.contains("\n"), line.count <= 80 else { return nil }
         return line.hasSuffix(".") ? String(line.dropLast()) : line
+    }
+
+    /// What is said of a harness that was started and has said nothing for as long as the app waits. It didn't answer in a way that the app
+    /// doesn't know: it didn't answer.
+    static func silence(_ name: String) -> String { "\(name) didn’t answer." }
+    func silent(_ name: String) -> Bool { words?.hasSuffix(Self.silence(name)) == true }
+    /// The program's words for the card's well: without the line that its title says already.
+    func well(_ name: String) -> String? {
+        guard said(name) == nil, !prose, var words = words?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if case .unstarted = self, silent(name) { words = String(words.dropLast(Self.silence(name).count)).trimmingCharacters(in: .whitespacesAndNewlines) }
+        return words.isEmpty ? nil : words
     }
 
     /// The turn of the program's end, which is no turn.
@@ -181,7 +192,7 @@ extension ChatBlock {
                        unfollowed: ChatUnfollowed? = nil, stands: String? = nil) -> [Placed] {
         if let unfollowed { return placed + [Placed(block: .problem(turn: ChatProblem.program, .unread(unfollowed)), turn: ChatProblem.program)] }
         if let stands {
-            let why: ChatProblem = if let setup, stands == setup.words { .setup(setup) } else if ChatProblem.signsIn(stands) { .signIn(stands) } else { .unstarted(stands) }
+            let why: ChatProblem = if let setup, stands.hasSuffix(setup.words) { .setup(setup) } else if ChatProblem.signsIn(stands) { .signIn(stands) } else { .unstarted(stands) }
             return placed + [Placed(block: .problem(turn: ChatProblem.program, why), turn: ChatProblem.program)]
         }
         guard case .ended(let said) = phase else { return placed }
@@ -342,8 +353,7 @@ struct ChatProblemCard: View {
                     if let advice { Text(advice).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            if let words = problem.words?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty, problem.said(chat.harness.name) == nil,
-               !problem.prose {
+            if let words = problem.well(chat.harness.name) {
                 Text(words)
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(ChatInk.secondary)
                     .lineLimit(6).textSelection(.enabled)
@@ -405,7 +415,8 @@ struct ChatProblemCard: View {
             return "It goes on by itself once \((chat.engine ?? state.engine).name) answers, until \(LaterClock().time(until))."
         }
         switch problem {
-        case .unstarted where cause == .server: return "Your message hasn’t been sent. Try again, or change it first."
+        case .unstarted where cause == .server:
+            return (problem.silent(name) ? "It was started, but said nothing. " : "") + "Your message hasn’t been sent. Try again, or change it first."
         case .failed, .unstarted:
             guard newest else { return nil }
             switch cause {

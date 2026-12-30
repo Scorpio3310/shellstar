@@ -560,6 +560,8 @@ final class ChatSessionController {
     var items: [ChatItem] { turns.flatMap(\.items) }
     /// A new conversation: nothing was said in it, here or in its records.
     var fresh: Bool { !recorded && earlier.isEmpty && transcript.turns.isEmpty }
+    /// Nothing but its first message, so its context has nothing to speak of until the first reply counts it. The bar's figures stay where they are.
+    var unfilled: Bool { fresh || startedNew && earlier.isEmpty && transcript.turns.count == 1 && !compacted }
     var status: ChatSession.Status {
         switch phase {
         case .resting: .idle
@@ -662,6 +664,11 @@ final class ChatSessionController {
     }
     /// The engine, while its program runs: the panels ask it for what they show.
     var runningEngine: (any ChatEngine)? { phase == .running ? engine : nil }
+    /// The person's message of the turn that runs, while nothing came of it yet but the message itself.
+    var wordless: ChatUserMessage? {
+        guard !replaying, let turn = transcript.openTurn, bare(turn), let asked = prompt(of: turn.id), !AwayWords.isOne(asked.text), !CheckMessage.isOne(asked.text) else { return nil }
+        return asked
+    }
     /// The model's newest plan.
     var plan: [ChatTodo]? {
         for turn in turns.reversed() {
@@ -1149,8 +1156,8 @@ final class ChatSessionController {
             do {
                 if let ask = self?.startRefusal, let words = await ask() { throw ChatEngineError.refused(words) }
                 try await made.start(start)
-                // The program runs and takes messages, also where it says so only later, as Claude Code does: its
-                // first turn may be under way before then, and is stopped and told of as any other.
+                // It takes messages once it has said that it is there, and until then each can be had back.
+                try await made.greeted()
                 self?.started(run)
                 self?.reviewHooks(made, run: run)
                 // The turns said again as it went on are heard out, and what they leave out of the ones shown is put back.
@@ -1161,7 +1168,11 @@ final class ChatSessionController {
                 return true
             } catch {
                 // What a harness that was lost said before it was is in the card's details.
-                if case ChatEngineError.unread = error { await self?.settled() }
+                // And why one went as it started, which it says before that it has gone.
+                switch error as? ChatEngineError {
+                case .unread, .notRunning: await self?.settled()
+                default: break
+                }
                 self?.failed(error, run: run)
                 return false
             }
@@ -1809,6 +1820,8 @@ final class ChatSessionController {
         if said { offerSaid = true }
         efforts = engine.efforts
         var standing = engine.effortStanding
+        // Claude Code says its level a moment after the levels. Until then it is the one that it said last, as before the start.
+        if harness == "claude", standing == .init(), let own = owns.own(harness, model) { standing = .init(now: effort ?? own, own: own, returns: true) }
         if let own = standing.own { owns.keep(own, harness, model) } else if (standing.now ?? effort) != nil { standing.own = owns.own(harness, model) }
         effortStanding = standing
         if said, !efforts.isEmpty { owns.keep(levels: efforts, harness, model, thinks: thinks(model)) }
@@ -2152,6 +2165,8 @@ final class ChatSessionController {
         guard run == runs, phase == .starting else { return }
         fetched()
         everStarted = true
+        // Asked before the harness is said to run: the field said for a moment that macOS doesn't say that the chat is kept, and grew by a line.
+        if keeping.on() { keeping.proves() }
         phase = .running
         // Begun by another way than its card: that it didn't start is no longer so. The message waits over the composer, with Send beside it.
         if way?.failed != nil { way = nil }
@@ -2169,7 +2184,7 @@ final class ChatSessionController {
         cutAgain()
         repeating = false
         var error: String?
-        if case .ended(let said) = transcript.session.status { error = said }
+        if case .ended(let said) = transcript.session.status { error = said.map(named) }
         if stopping { error = nil }
         if !stopping, setup == nil, let problem = keeping.stopped() { setup = problem; error = problem.words }
         engine = nil
@@ -2214,6 +2229,10 @@ final class ChatSessionController {
         heard(.ended(error: error))
     }
 
+    /// "It didn’t answer", with the harness by its name: the engine says it only of itself.
+    private func named(_ said: String) -> String {
+        said == ChatEngineError.unread(.silent).errorDescription ? ChatProblem.silence(Harness.named(harness).name) : said
+    }
     /// What is said of a program that went without a word of its own.
     static func wentAway(_ harness: String) -> String { Harness.named(harness).name + " stopped." }
     /// The card of a start that failed is done with: the person goes on, or has the message back.
@@ -2238,15 +2257,18 @@ final class ChatSessionController {
         cutAgain()
         if case ChatEngineError.setup(let problem) = error { setup = problem }
         if case ChatEngineError.unread(let loss) = error {
-            lose(loss)
-            settleLoss()
+            // One that said nothing answered in no way at all. The app counts it all the same: after two such chats new ones begin in the terminal.
+            if loss == .silent { lost(loss) } else {
+                lose(loss)
+                settleLoss()
+            }
         }
         // The engine has said why already, as it went.
         if case .ended = phase { return }
         // What the app itself ended as it started did not fail.
         if stopping { return over(run) }
         if setup == nil, let problem = keeping.stopped() { setup = problem }
-        let words = setup?.fence != nil ? setup!.words : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let words = setup?.fence != nil ? setup!.words : named((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         let dropped = engine
         runs += 1
         engine = nil
@@ -2270,7 +2292,6 @@ final class ChatSessionController {
             case .turnStarted: if shown == .wordless || shown == .endless { settleLoss(); unfollowed = nil }
             // The turn went on after all, or ended as any other.
             case .turnEnded(let stop, _): if shown.passing, stop != .cancelled { unfollowed = nil } else { settleLoss() }
-            case .session: if shown == .silent { unfollowed = nil }
             default: if shown == .endless, !following.mayBeOver { unfollowed = nil }
             }
         }

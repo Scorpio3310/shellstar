@@ -372,7 +372,8 @@ extension ChatSessionController: ChatInLine {
     /// runs never waits.
     func mayGo(_ text: String, _ attachments: [ChatAttachment] = [], command: Bool = false) -> Bool {
         guard let line, transcript.openTurn == nil else { return true }
-        let message = ChatQueuedMessage(text: text, attachments: attachments)
+        // One that the conversation has already stays there, and its line says for whom it waits.
+        let stands = underway != nil && way?.fresh == true ? way?.one : nil, message = stands ?? ChatQueuedMessage(text: text, attachments: attachments)
         if held != nil {
             queued.append(message)
         } else if line.enter(self) {
@@ -442,17 +443,20 @@ extension ChatSessionController: ChatInLine {
                 guard !due.isEmpty else { line?.leave(); return }
                 let command = command(in: due[0])
                 waiting = command != nil || due[0].slash ? [due[0]] : Array(due.prefix { self.command(in: $0) == nil && !$0.slash })
-                queued.removeAll { one in waiting.contains { $0.id == one.id } }
+                let one = waiting.count == 1 ? waiting[0] : ChatQueuedMessage(text: waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), attachments: waiting.flatMap(\.attachments))
+                leaves(waiting, as: one)
                 if let command {
                     meter.gaveUp()
                     try await carryOut(command.command, arguments: command.arguments)
                     if !queued.allSatisfy(\.kept) { afterCommand() }
                 } else {
-                    try await send(waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), attachments: waiting.flatMap(\.attachments))
+                    try await send(one.text, attachments: one.attachments)
                 }
             } catch {
                 line?.leave()
                 meter.gaveUp()
+                // The one that stands in the conversation stays there, with a card that says why.
+                if mayStart == nil, stumbled(over: error) { return }
                 queued = waiting + queued
                 // Nobody is there to take them out of the composer: they stay where they are.
                 if mayStart != nil { keepQueue() } else { unqueue() }

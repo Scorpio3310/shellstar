@@ -116,7 +116,7 @@ enum SidebarMood: Int, Comparable {
         if chat.dormant { return .dormant }
         if chat.over { return .ended }
         if chat.phase == .starting { return .starting }
-        return chat.activity == .working ? .working : .running
+        return chat.activity == .working || chat.conversation?.onItsWay == true ? .working : .running
     }
 }
 
@@ -129,7 +129,7 @@ enum SidebarWords {
         if let own = own(chat) { return own }
         if chat.mode == .update { return chat.over ? "\(chat.harness.name) update" : "Updating \(chat.harness.name)" }
         // Its first message waits for the harness to start: it is about that already.
-        if let first = chat.conversation?.queued.first?.text, let line = OpenChat.firstLine(first) { return TerminalText.plain(line) }
+        if let first = chat.conversation?.way?.one.asked ?? chat.conversation?.queued.first?.text, let line = OpenChat.firstLine(first) { return TerminalText.plain(line) }
         // Listed again after a quit, and its harness has no title for it: which harness it is says more than that.
         return chat.dormant ? "\(chat.harness.name) chat" : chat.mode.label
     }

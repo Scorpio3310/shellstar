@@ -660,7 +660,7 @@ struct ChatPhaseLine: View {
                     .accessibilityAddTraits(.updatesFrequently)
                     .accessibilityHint(thought != nil ? (open ? "Hides the thinking" : "Shows the thinking") : open ? "Hides the output" : "Shows the output")
             } else {
-                line(thought, open: false, opens: false).accessibilityElement(children: .combine).accessibilityAddTraits(.updatesFrequently)
+                line(thought, open: false, opens: false).accessibilityElement(children: conversation.held == nil ? .combine : .contain).accessibilityAddTraits(.updatesFrequently)
             }
             if open {
                 if let thought { ChatThoughtText(thinking: thought.thinking) } else if let printed {
@@ -675,6 +675,9 @@ struct ChatPhaseLine: View {
         .onChange(of: Self.broke(turn)) { _, id in
             if let id, case .tool(let call)? = conversation.transcript.item(id)?.content { spoken.failed(call, folder: conversation.folder) }
         }
+        // Once, as the message goes to a harness that starts for it.
+        .onAppear { tell() }
+        .onChange(of: conversation.way?.row) { tell() }
         .onDisappear { spoken.hush() }
         .task(id: conversation.turnBegan) {
             // Of an engine that doesn't say what it does, the line goes by the events alone.
@@ -687,10 +690,19 @@ struct ChatPhaseLine: View {
         }
     }
 
+    /// "Sent. Starting Mistral Vibe", to VoiceOver.
+    private func tell() {
+        guard let way = conversation.way, way.fresh, !way.told, way.failed == nil, ChatSpoken.listens() else { return }
+        conversation.way?.told = true
+        ChatSpoken.says("Sent. " + Self.before(way, conversation, loads: chat.loads, at: way.began).now.text, true)
+    }
+
     private func line(_ thought: (id: String, thinking: ChatThinking)?, open: Bool, opens: Bool) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let meter = conversation.meter, turn = conversation.transcript.openTurn, phase = Self.phase(conversation, at: context.date), halted = conversation.halted
-            let said = halted.map { Self.stopping(at: $0, began: conversation.turnBegan) } ?? Self.said(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
+            // Before there is a turn: what the message waits for (ChatWay.swift).
+            let before = turn == nil ? conversation.way.map { Self.before($0, conversation, loads: chat.loads, engine: state.starting(for: chat) ? (chat.engine ?? state.engine).name : nil, at: context.date) } : nil
+            let said = before ?? halted.map { Self.stopping(at: $0, began: conversation.turnBegan) } ?? Self.said(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
                                  elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) },
                                  ran: { meter.clock.began[$0].map { context.date.timeIntervalSince($0) } }, thought: thought?.thinking, folder: conversation.folder)
             let quiet = said.now.call.flatMap { meter.clock.quiet($0, at: context.date) }
@@ -701,19 +713,28 @@ struct ChatPhaseLine: View {
                 }
                 if let time = said.time { Text("· " + time).monospacedDigit().fixedSize().padding(.leading, -4) }
                 if let quiet { Text("· " + quiet).monospacedDigit().lineLimit(1).padding(.leading, -4) }
+                if before != nil, conversation.held != nil {
+                    Button("Send Anyway") { conversation.sendAnyway() }.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                        .foregroundStyle(Color.primary).padding(.leading, 4)
+                        .help("Sends it now, beside the chat that is at work. Both are slower then.")
+                }
                 // How far the prompt is read, where the engine says.
                 if halted == nil, let share = phase.share {
                     ProgressView(value: share).progressViewStyle(.linear).controlSize(.small).frame(width: 96)
                         .accessibilityHidden(true)
                 }
             }
-            .help(halted != nil ? "\(chat.harness.name) was told to stop, and ends what it had begun." : [phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty }
+            .help(before != nil ? Self.why(conversation) : halted != nil ? "\(chat.harness.name) was told to stop, and ends what it had begun." : [phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty }
                 .joined(separator: "\n"))
         }
     }
 
     static func phase(_ conversation: ChatSessionController, at now: Date) -> ChatTurnPhase {
         let meter = conversation.meter, turn = conversation.transcript.openTurn
+        // Claude Code takes the message before it has said that it runs: until then it starts, unless the engine says more.
+        if let turn, conversation.runningEngine != nil, !conversation.offerSaid, meter.engine?.reading == nil, meter.engine?.loading == nil, conversation.bare(turn) {
+            return .other(starting(Harness.named(conversation.harness).name, for: conversation.turnBegan.map { now.timeIntervalSince($0) } ?? 0).words)
+        }
         return .of(doing: ChatProgress.doing(turn), engine: meter.engine, waiting: meter.waiting(at: now), crew: conversation.transcript.crew, framed: conversation.framed,
                    runs: ChatNow.of(turn, folder: conversation.folder) != nil)
     }

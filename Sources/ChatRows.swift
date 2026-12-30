@@ -104,6 +104,17 @@ final class ChatRowHeights: Sendable {
     var length: CGFloat { with { $0.tops[$0.ids.count] } }
     fileprivate func top(at place: Int) -> CGFloat { with { $0.tops[min(place, $0.ids.count)] } }
 
+    /// What a row measured is what it measures under its other name.
+    fileprivate func follow(_ row: String, as id: String) {
+        known.withLock { known in
+            guard let height = known.heights[row] else { return }
+            known.heights[id] = height
+            if known.measured.contains(row) { known.measured.insert(id) } else { known.measured.remove(id) }
+            // A program that started again may give an id that another row had until now.
+            if let place = known.places[id] { known.sound = min(known.sound, place) }
+        }
+    }
+
     // MARK: What the column asks
 
     /// Where a row begins, from the first row's top.
@@ -226,6 +237,21 @@ final class ChatRowHeights: Sendable {
 
     init(ended: Bool = true) { self.ended = ended }
 
+    // MARK: Rows that keep their place under another name
+
+    /// The row that an item stands in, where that isn't its own: a message has one from the moment it is sent, before its harness has given
+    /// it an id (ChatWay.swift).
+    @ObservationIgnored private var names: [String: String] = [:]
+    @ObservationIgnored private var made = 0
+    func row(of id: String) -> String { names[id] ?? id }
+    func next() -> String { made += 1; return "sent-\(made)" }
+    /// What stood in `row` is called `id` from now on. It is the same row to SwiftUI, as tall as it was, and the column doesn't move for it.
+    func follow(_ row: String, as id: String) {
+        names[id] = row
+        heights.follow(row, as: id)
+        if let anchor, anchor.id == row { self.anchor = (id, anchor.top, anchor.height) }
+    }
+
     private func changed() { told() }
     /// The rows are in another scroll view now, and stand at their end until it says otherwise.
     func begin(_ told: @escaping () -> Void) {
@@ -255,12 +281,12 @@ final class ChatRowHeights: Sendable {
         }
         self.type = type
         waiting = placed.indices.filter { placed[$0].block.waits }
-        return places(of: placed.map(\.id)) { ChatRowGuess.height(placed[$0], width: width, type: type) }.map { Row(place: $0, entry: placed[$0]) }
+        return places(of: placed.map(\.id)) { ChatRowGuess.height(placed[$0], width: width, type: type) }.map { Row(place: $0, entry: placed[$0], id: row(of: placed[$0].id)) }
     }
     struct Row: Identifiable {
         let place: Int
         let entry: ChatBlock.Placed
-        var id: String { entry.id }
+        let id: String
     }
     /// The places of the rows to build now. `guess` is asked once for each row that has not been there before.
     func places(of ids: [String], guess: (Int) -> CGFloat) -> [Int] {

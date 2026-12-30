@@ -278,6 +278,7 @@ extension Tests {
         try await chatLaunch(root)
         try await chatGate(root)
         try await chatUnderway()
+        try await chatWays(root)
         try await chatState(root)
         try await chatView(root)
     }

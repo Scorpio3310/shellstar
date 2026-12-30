@@ -159,8 +159,8 @@ extension Tests {
                 let error = await refused { try await chat.submit() }
                 var ended: String?
                 if case .ended(let words) = chat.phase { ended = words }
-                check(error != nil && chat.draft == "Fix the cart\nand its tests" && chat.queued.isEmpty,
-                      "\(tool): a message whose shell never got to the chat comes back to the composer (\(files)): \(words(error)), “\(chat.draft)”")
+                check(error != nil && chat.draft.isEmpty && chat.way?.one.text == "Fix the cart\nand its tests" && chat.way?.failed == chat.setup?.words && chat.queued.count == 1,
+                      "\(tool): a message whose shell never got to the chat stays in the conversation, with why (\(files)): \(words(error)), “\(chat.draft)”")
                 check(chat.setup?.title == "Your shell didn’t start the chat" && ended?.contains(said) == true && ended == chat.setup?.words && chat.setup?.advice.isEmpty == false,
                       "\(tool): and the chat says why, and what to do (\(files)): \(ended ?? "running")")
                 check(!fm.fileExists(atPath: home.folder.appendingPathComponent("got").path), "\(tool): no harness started (\(files))")

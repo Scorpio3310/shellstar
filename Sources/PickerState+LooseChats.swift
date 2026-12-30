@@ -248,8 +248,9 @@ extension PickerState {
         // Known before the composer shows, so that a model that can't see pictures gets their paths.
         conversation.vision = ChatAttachments.vision(of: conversation.model, in: catalog.models)
         if !words.attachments.isEmpty { conversation.add(words.attachments) }
-        Task {
-            do { try await conversation.enter() } catch { notice = chatWords(error) }
+        Task.immediate {
+            // A message that stays in the conversation has a card that says why.
+            do { try await conversation.enter() } catch { if conversation.way?.failed == nil { notice = chatWords(error) } }
         }
         return true
     }

@@ -2909,11 +2909,15 @@ final class PickerState {
         }
         return Self.mostKept(rows, worth: { $0.worth }).map { $0.chat }.filter(\.sound)
     }
+    /// Whether a chat comes back in the Chat view: its conversation has a name, or a message waits for the harness to begin it.
+    private static func staysInChat(_ chat: OpenChat) -> Bool {
+        chat.surface == .chat && (chat.session != nil || chat.conversation?.queued.contains { !$0.own } == true)
+    }
     private func row(of chat: OpenChat) -> KeptChat {
         // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
         KeptChat(folder: chat.folder, harness: chat.tool, model: chat.model, session: chat.session, engine: elsewhere(chat),
-                 surface: chat.surface == .chat && chat.session != nil ? .chat : nil,
-                 composer: chat.surface == .chat ? chat.session != nil ? KeptComposer(chat.conversation) : nil : chat.heldComposer,
+                 surface: Self.staysInChat(chat) ? .chat : nil,
+                 composer: chat.surface == .chat ? Self.staysInChat(chat) ? KeptComposer(chat.conversation) : nil : chat.heldComposer,
                  title: SidebarWords.given(chat).map { TerminalText.plain($0, limit: 300) },
                  mode: keptMode(chat)?.rawValue,
                  ultracode: chat.conversation.map(\.ultracodeChosen) ?? chat.leftChatView?.ultracode,
@@ -2975,11 +2979,12 @@ final class PickerState {
             && conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     /// A chat in the Chat view whose program never started, and whose conversation its harness never wrote down, with
-    /// nothing to bring back: without the conversation's id nothing of it is kept, its composer neither, and with one
+    /// nothing to bring back: without the conversation's id nothing of it is kept, what its field has neither, and with one
     /// only what is typed would be. It came back as an empty row (QA round 6, S7).
     static func unstarted(_ chat: OpenChat) -> Bool {
         guard chat.surface == .chat, let conversation = chat.conversation, !conversation.everStarted, !conversation.recorded else { return false }
-        guard chat.session != nil else { return true }
+        // Without the conversation's id a message that waited for the harness is, which stands in the conversation or over the field.
+        guard chat.session != nil else { return conversation.queued.allSatisfy(\.own) }
         return conversation.queued.isEmpty && conversation.attachments.isEmpty
             && conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

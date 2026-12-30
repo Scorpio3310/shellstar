@@ -960,7 +960,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // Whoever presses Stop is there.
         away?.back(stopped: true)
         if let conversation {
-            if !over, !conversation.stopRests { Task { await conversation.stop() } }
+            if !over || conversation.onItsWay, !conversation.stopRests { Task { await conversation.stop() } }
             return
         }
         guard interrupts, let presses = StuckKeys.escapes(tool) else { return }

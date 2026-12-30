@@ -108,7 +108,8 @@ struct KeptChat: Codable, Equatable, Sendable {
         folder.hasPrefix("/") && printable(folder) && Harness.valid(harness)
             && (model.isEmpty || printable(model) && !model.hasPrefix("-")) && model.count <= 300
             && (session.map(KeptChat.named) ?? true)
-            && (surface != .chat || ChatSurface.offered(harness) && session != nil)
+            // One whose harness had not begun its conversation yet is kept for the message that waited for it.
+            && (surface != .chat || ChatSurface.offered(harness) && (session != nil || composer?.queued.isEmpty == false))
             && (composer?.sound ?? true)
             && (title.map { printableTitle($0) && $0.count <= 300 } ?? true)
             && (mode.map { printable($0) && $0.count <= 200 && !$0.hasPrefix("-") } ?? true)

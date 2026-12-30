@@ -1788,12 +1788,17 @@ extension ChatSessionController {
         // goes once the program is ready: a message that left the composer and showed nowhere looked lost.
         if runningEngine == nil, editing == nil {
             let waiting = ChatQueuedMessage(text: text, attachments: files)
+            // The first of them stands in the conversation from now on (ChatWay.swift), and only the others over the composer.
+            if way == nil, held == nil, queued.isEmpty { stand(waiting, fresh: true) }
             queued.append(waiting)
             do { _ = try await ready() } catch {
-                // A program that could not start gives every message that waited for it back to the composer, in the
-                // order sent and before what is written there now: the first to hear of it lost the others (code review 2).
-                opening = false
-                unqueue()
+                // It stays there, with a card that says why. A program that could not start gives every other message that waited for
+                // it back to the composer, in the order sent and before what is written there now: the first to hear of it lost the
+                // others (code review 2).
+                if !stumbled(over: error) {
+                    opening = false
+                    unqueue()
+                }
                 throw error
             }
             // Taken out, changed or sent with Send Now meanwhile. The messages sent while it started go in the order
@@ -1802,7 +1807,8 @@ extension ChatSessionController {
             // quit had left in the queue goes before them: it kept this one from ever going.
             guard queued.contains(where: { $0.id == waiting.id }), !opening else { return }
             release(all: false)
-            let first = queued.remove(at: queued.firstIndex { !$0.kept } ?? 0)
+            let first = queued[queued.firstIndex { !$0.kept } ?? 0]
+            leaves([first], as: first)
             (text, files) = (first.text, first.attachments)
             opening = true
         }
@@ -1814,8 +1820,10 @@ extension ChatSessionController {
             }
             try await send(text, attachments: files)
         } catch {
-            // What did not go comes back first, with what still waited after it, before what is written now.
+            // What did not go comes back first, with what still waited after it, before what is written now. The one that stands in the
+            // conversation stays there.
             opening = false
+            if way?.failed != nil { throw error }
             queued.insert(ChatQueuedMessage(text: text, attachments: files), at: 0)
             unqueue()
             throw error
@@ -1834,7 +1842,7 @@ extension ChatSessionController {
                 giveBack(text, files)
                 throw error
             }
-        } else if held != nil || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
+        } else if held != nil || underway != nil || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
             // Behind what waits for the engine too: it would overtake it.
             queue(adds ? .step : .end)
         } else {
@@ -1915,7 +1923,7 @@ extension ChatSessionController {
     var sending: ChatComposerSend? {
         guard folderTrust == nil else { return nil }
         let does = ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval, question: questioned != nil, adds: adds)
-        return does == .send && held != nil ? .queue : does
+        return does == .send && (held != nil || onItsWay) ? .queue : does
     }
 
     /// What the composer's field says while it is empty: what is written there answers a card that waits, or waits
@@ -1926,7 +1934,8 @@ extension ChatSessionController {
             return waiting.approval.plan != nil && !waiting.approval.planless ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
         }
         if questioned != nil { return "Answer in your own words…" }
-        if ChatComposerAction.of(status, draft: "") == .stop { return (adds ? "Add" : "Queue") + " a message for \(name)…" }
+        // The same from Return on: what is written before there is a turn waits for its end all the same.
+        if ChatComposerAction.of(status, draft: "") == .stop || onItsWay { return (adds || onItsWay && capabilities.adding != .none ? "Add" : "Queue") + " a message for \(name)…" }
         guard loaded, said.isEmpty else { return "Reply to \(name)…" }
         return Self.opening(folder, fits)
     }

@@ -133,7 +133,9 @@ extension OpenChat {
     /// A chat from the last time the app ran that was in Chat mode: its turns show, read from the harness's records,
     /// and nothing runs until a message is sent.
     func restInChat() {
-        guard conversation == nil, ChatSurface.offered(tool), mode != .update, let id = session else { return }
+        guard conversation == nil, ChatSurface.offered(tool), mode != .update else { return }
+        // Its harness had not begun the conversation when the app quit: the message that waited for that begins it.
+        guard let id = session else { return enterChat(unwritten(), resting: true) }
         let controller = conversation(id)
         enterChat(controller, resting: true)
         let arrival = Task {

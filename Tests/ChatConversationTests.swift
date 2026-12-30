@@ -593,7 +593,8 @@ extension Tests {
               "The turn the program's end cut short says that the harness stopped")
     }
 
-    /// A message the harness never answered, because its program went, goes back into the composer.
+    /// The first message of a conversation that the harness never answered, because its program went, stays there with why (ChatWayTests.swift), and
+    /// a later one goes back into the composer.
     static func chatConversationGiveBack() async throws {
         let engine = FakeChatEngine()
         let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
@@ -602,8 +603,8 @@ extension Tests {
         _ = await waitFor { conversation.status == .working }
         check(conversation.draft.isEmpty && conversation.unanswered?.text == "Fix the total", "A sent message waits for its answer")
         await engine.say(.ended(error: "Claude Code stopped (exit code 1)."))
-        check(await waitFor { conversation.draft == "Fix the total" } && conversation.unanswered == nil,
-              "The program went before it answered: the message is back in the composer")
+        check(await waitFor { conversation.way?.failed == "Claude Code stopped (exit code 1)." } && conversation.unanswered == nil && conversation.draft.isEmpty && conversation.turns.isEmpty,
+              "The program went before it answered: the message stays in the conversation, with why")
         guard case .ended(let error)? = Optional(conversation.phase), error != nil else { return check(false, "The program's end is known") }
 
         let next = FakeChatEngine()
@@ -615,7 +616,20 @@ extension Tests {
         _ = await waitFor { answered.unanswered == nil }
         await next.say(.ended(error: "Claude Code stopped (exit code 1)."))
         _ = await waitFor { if case .ended = answered.phase { true } else { false } }
-        check(answered.draft.isEmpty, "A message that was answered stays in the conversation")
+        check(answered.draft.isEmpty && answered.way == nil && answered.turns.count == 1, "A message that was answered stays in the conversation")
+        let last = FakeChatEngine()
+        let later = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in last }
+        later.draft = "Hello"
+        try await later.submit()
+        _ = await waitFor { later.status == .working }
+        await last.say(.textDelta(id: "r", "Hi"), .turnEnded(.endTurn, usage: nil))
+        _ = await waitFor { !later.busy }
+        later.draft = "Fix the total"
+        try await later.submit()
+        _ = await waitFor { later.unanswered != nil && later.status == .working }
+        await last.say(.ended(error: "Claude Code stopped (exit code 1)."))
+        check(await waitFor { later.draft == "Fix the total" } && later.unanswered == nil, "The program went before it answered a later one: the message is back in the composer")
+        await later.end()
         await conversation.end()
         await answered.end()
     }
@@ -634,10 +648,11 @@ extension Tests {
         conversation.draft = "Hello"
         try? await conversation.submit()
         _ = await waitFor { if case .ended = conversation.phase { true } else { false } }
-        let ended = ChatBlock.ending([], phase: conversation.phase, setup: conversation.setup)
-        check(conversation.setup == problem && ended.last?.block == .problem(turn: ChatProblem.program, .setup(problem))
-              && conversation.draft == "Hello",
-              "A start its setup refused has the card of that, and the message goes back to the composer: \(ended.map(\.block))")
+        let ended = ChatBlock.ending(ChatBlock.placed(conversation.said), phase: conversation.phase, setup: conversation.setup, stands: conversation.way?.failed)
+        check(conversation.setup == problem && ended.last?.block == .problem(turn: ChatProblem.program, .setup(problem)) && ended.count == 2
+              && conversation.draft.isEmpty && conversation.way?.failed == problem.words,
+              "A start its setup refused has the card of that, under the message, which stays: \(ended.map(\.block))")
+        check(ChatBlock.ending([], phase: conversation.phase, setup: problem).last?.block == .problem(turn: ChatProblem.program, .setup(problem)), "and so has one that no message was sent for")
         let card = ChatProblem.setup(problem)
         check(card.title("OpenCode") == "OpenCode can’t start" && card.words == problem.words && card.prose && card.serious
               && card.said("OpenCode") == nil,
@@ -716,10 +731,10 @@ extension Tests {
         _ = await waitFor { started.status == .working }
         await gone.say(.ended(error: "Authentication required"))
         _ = await waitFor { if case .ended = started.phase { true } else { false } }
-        check(started.draft == "Say hello", "The message the harness could not take is back in the composer")
-        try await started.signedIn(retrying: ChatProblem.program)
-        check(await waitFor { await next.asked == ["start \(large)"] } && started.draft == "Say hello",
-              "Try Again on a program that went starts it again, with the message left in the composer to send: \(await next.asked)")
+        check(started.draft.isEmpty && started.way?.failed == "Authentication required", "The message the harness could not take stays in the conversation")
+        started.tryAgain()
+        check(await waitFor { await next.asked == ["start \(large)", "send Say hello"] } && started.draft.isEmpty,
+              "Try Again on a program that went starts it again and sends the message: \(await next.asked)")
         await started.end()
     }
 

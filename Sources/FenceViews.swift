@@ -159,7 +159,8 @@ struct FenceNotice: View {
                             .help("This once: the chat can read and change whatever you can")
                     }
                     // A conversation begun elsewhere is there the next time too.
-                    if stop != .elsewhere { Button("Try Again") { chat.conversation?.begin() }.buttonStyle(.borderedProminent) }
+                    if chat.conversation?.way?.failed != nil { Button("Edit") { chat.conversation?.changeFailed() } }
+                    if stop != .elsewhere { Button("Try Again") { chat.conversation?.startAgain() }.buttonStyle(.borderedProminent) }
                 }
                 .padding(.top, 6)
             }

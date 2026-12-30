@@ -838,21 +838,25 @@ extension Tests {
             check(went, "\(word) waited for another chat's reply and goes once that is over: \(await secondSent(start.last)); while it waited: \(waits); now on its way \(talk.onItsWay)")
             await talk.end()
         }
-        // Stop while it waits for its harness: it is in the field, and nothing of it goes.
-        let start = SecondStart("claude"), talk = start.talk, slow = Shared(false), gate = WayGate()
-        talk.beforeNext = { if slow.get() { await gate.wait() } }
+        // Stop once it has left the queue and its harness still takes a while: it is in the field, and nothing of it goes.
+        let start = SecondStart("claude"), talk = start.talk, slow = Shared(false), looks = Shared(0), gate = WayGate()
+        talk.beforeNext = {
+            guard slow.get() else { return }
+            looks.update { $0 += 1 }
+            if looks.get() == 2 { await gate.wait() }
+        }
         start.gate.go()
         start.send("Which beans?")
         _ = await secondSoon { talk.busy }
         talk.queued.append(ChatQueuedMessage(text: "/compact", command: ChatCommand(name: "compact", description: "", kind: .engine)))
-        await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
         slow.set(true)
-        _ = await secondSoon { !talk.busy }
-        await secondRest()
+        await start.last?.say(.textDelta(id: "a", "These."), .turnEnded(.endTurn, usage: nil))
+        _ = await secondSoon { looks.get() == 2 }
         await talk.stop()
         gate.go()
         await secondRest()
-        check(talk.draft == "/compact" && !talk.onItsWay && talk.queued.isEmpty, "Stop has a /compact back that hasn't gone, once: “\(talk.draft)”, on its way \(talk.onItsWay), \(await secondSent(start.last))")
+        let asked = await secondSent(start.last)
+        check(talk.draft == "/compact" && !talk.onItsWay && talk.queued.isEmpty && asked == ["send Which beans?"], "Stop has a /compact back that hasn't gone, once: “\(talk.draft)”, on its way \(talk.onItsWay), \(asked)")
         await talk.end()
     }
 

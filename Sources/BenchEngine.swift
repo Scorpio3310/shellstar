@@ -186,6 +186,8 @@ struct BenchEngine: Sendable {
     /// OpenClaw, which the benchmark starts with a config of its own (see `openclawStart`) and which needs chat
     /// completions alone. `benchmark`: through the benchmark's proxy (see `EngineRun.refusal`).
     static func refusal(_ tool: String, on engine: any Engine, benchmark: Bool = false) -> String? {
+        // It starts the server of one model after another's, and counts nothing that a run could be measured by.
+        if engine.kind == .splash { return "The benchmark does not run on Splash yet" }
         guard tool == "openclaw" else { return EngineRun.refusal(tool, on: engine, benchmark: benchmark) }
         let name = engine.target?.name ?? engine.name
         return engine.target?.wires.contains(.chat) == true ? nil

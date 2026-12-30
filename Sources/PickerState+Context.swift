@@ -10,6 +10,8 @@ extension PickerState {
     /// engine: a chat on another engine keeps the window it had from it. In the Chat view the chat keeps the window its
     /// harness said, which is no word of the engine's.
     func listedWindow(_ chat: OpenChat) -> Int? {
+        // Its server may have started again with another since: the program goes by the one it was told.
+        if let told = chat.told { return told }
         let facts = chat.conversation?.facts ?? chatFacts[chat.id]
         let sameEngine = (chat.engine ?? engine).identity == engine.identity
         return sameEngine ? StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)?.limit
@@ -24,7 +26,7 @@ extension PickerState {
     func harnessWindow(_ chat: OpenChat) -> (size: Int, said: Bool)? {
         guard let conversation = chat.conversation, !measures(chat) else { return nil }
         if let said = conversation.usage?.window, said > 0 { return (said, true) }
-        return profile(of: chat).context.map { ($0, false) }
+        return (chat.told ?? profile(of: chat).context).map { ($0, false) }
     }
 
     /// The context's popover opened over a chat, or closed. What fills the context of a chat in the terminal of a harness other than

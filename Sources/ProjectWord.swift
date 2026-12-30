@@ -168,7 +168,7 @@ struct ProjectWordView: View {
             .foregroundStyle(word.tone == .warning ? ChatInk.warning : ChatInk.secondary)
             .help(word.help)
             if word.act == .source {
-                ModelSourceButton(engine: state.engine).controlSize(.small).fixedSize()
+                ModelSourceButton(engine: state.engine, gets: state.splashDesk.knows ? { state.getSplashModels() } : nil).controlSize(.small).fixedSize()
             } else if let button = word.button {
                 Button(button) { state.act(on: word, choose: choose) }
                     .controlSize(.small).fixedSize().padding(.vertical, -3)

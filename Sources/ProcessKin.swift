@@ -514,7 +514,7 @@ final class ProcessKin: Sendable {
     static func engine(_ path: String, _ words: [String]) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()
         return ["ollama", "omlx", "omlx-cli"].contains(name) || ["/ollama.app/", "/omlx.app/"].contains(where: path.lowercased().contains)
-            || words.dropFirst().prefix(2).contains { $0 == "omlx.cli" || ($0 as NSString).lastPathComponent == "omlx" }
+            || words.dropFirst().prefix(2).contains { $0 == "omlx.cli" || ($0 as NSString).lastPathComponent == "omlx" } || EngineDoor.runsSplash(words)
     }
     /// Whether a program serves a model by its name, as a custom endpoint may be: a chat can have started it, and by now the
     /// chats' own model runs in it. It can be loading one for minutes before it listens at a port.

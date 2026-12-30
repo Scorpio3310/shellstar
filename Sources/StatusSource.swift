@@ -71,6 +71,7 @@ extension Engines {
             switch kind {
             case .omlx: [OMLXEngine(cli: "")]
             case .ollama: [OllamaEngine(base: OllamaEngine.address([:]), helper: "", folder: fm.temporaryDirectory)]
+            case .splash: [SplashEngine(folder: fm.temporaryDirectory, helper: "")]
             // A server that wasn't recognized comes last.
             case .endpoint: (EndpointPreset.allCases.filter { $0 != .generic } + [.generic])
                 .map { EndpointEngine(settings: EndpointSettings(url: "", preset: $0), key: "", helper: "", live: EndpointLive()) }

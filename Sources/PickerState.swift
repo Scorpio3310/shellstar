@@ -126,6 +126,9 @@ struct Services: Sendable {
     var sample: @Sendable () -> LoadSample = { LoadReader.sample() }
     /// What the server of an engine takes of this Mac's memory, given what its loaded models weigh. Nil where it can't be told.
     var server: @Sendable (any Engine, Int) async -> Int? = { engine, weights in
+        // Splash says it itself: its server is a program of Python's, and the one beside it that has the model takes graphics memory.
+        if let splash = engine as? SplashEngine { return await splash.status()?.held }
+        if let endpoint = engine as? EndpointEngine, endpoint.settings.preset == .splash { return await endpoint.splash()?.held }
         guard let place = engine.listens else { return nil }
         return await ServerMeter.shared.memory(port: place.port, host: place.host, weights: weights)
     }
@@ -216,9 +219,17 @@ struct UnloadRequest: Equatable {
     var chats: [String] = []
     /// The engine it is on, by its identity, where that isn't the window's.
     var elsewhere: String? = nil
+    /// The model that Splash is to have in the place of this one.
+    var next: String? = nil
     /// The window it was asked in, which asks back.
     var asker = Asker.now
+    var title: String { next.map { $0 == id ? "Start \(id) again?" : "Switch \(engine) to \($0)?" } ?? "Unload \(id)?" }
+    var act: String { next == nil ? "Unload" : next == id ? "Start Again" : "Switch" }
     var message: String {
+        if next == id { return "A model gets its context window as it starts. \(Phrase.list(chats)) \(chats.count == 1 ? "is" : "are") at work with it now, and starting it again stops that reply." }
+        if next != nil {
+            return "\(engine) has one model at a time, and \(chats.isEmpty ? "it is answering a request" : "\(Phrase.list(chats)) \(chats.count == 1 ? "is" : "are") at work") with \(id). Switching stops that reply."
+        }
         let busy = switch active {
         case nil: "\(engine) \(tells ? "did" : "does") not say whether it is answering a request."
         case 1: "\(engine) is answering a request right now."
@@ -383,7 +394,8 @@ final class PickerState {
             return switch (chat.engine ?? self.engine).kind {
             case .omlx: ("oMLX", LocalSettings.searches())
             case .ollama: ("Ollama", "ollama.com")
-            case .endpoint: nil
+            // Splash runs no search, and its chats have no tool for one.
+            case .splash, .endpoint: nil
             }
         }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
@@ -408,7 +420,11 @@ final class PickerState {
             let engine = chat.engine ?? self.engine
             return self.modelHost(self.modelNames(chat), on: engine) == nil ? engine : nil
         }
-        terminals.turns.on = { [weak self] in self?.takesTurns($0.kind) ?? true }
+        // Splash can't answer two chats at once that run on two models, whatever is set.
+        terminals.turns.on = { [weak self] engine in
+            guard let self else { return true }
+            return takesTurns(engine.kind) || engine.kind == .splash && splashModels.count > 1
+        }
         terminals.turns.ask = { [activity = services.activity] in await ChatTurns.Said(active: activity($0), places: $0.places()) }
     }
     var projects: [Project] = [] {
@@ -449,6 +465,14 @@ final class PickerState {
     private(set) var extras: [String: String] = [:]
     /// What the sheet's field holds while the options are being changed.
     var optionsDraft = ""
+    /// The models that Splash fetches and deletes for the person (SplashModels.swift).
+    @ObservationIgnored private(set) lazy var splashDesk: SplashDesk = {
+        let desk = SplashDesk(store.dir)
+        desk.given = (engines(.splash, store) as? SplashEngine)?.given
+        desk.changed = { [weak self] in self?.splashChanged() }
+        desk.arrived = { [weak self] id in if let self { start(id, on: engine(.splash), for: tool, asks: true) } }
+        return desk
+    }()
     /// What is being written on the projects' pages (see ProjectDraft.swift).
     let drafts = ProjectDrafts()
     /// The Instructions sheet's drafts, and what the project page says of each project's instructions.
@@ -720,6 +744,7 @@ final class PickerState {
     func engineTitle(_ kind: EngineKind) -> String {
         switch kind {
         case .ollama where !ollamaThere && lookingForOllama == nil: "Ollama (Not Installed)"
+        case .splash where !splashThere: "Splash (Not Installed)"
         case .endpoint where endpoint == nil: "Custom Endpoint (No Address)"
         default: kind.name
         }
@@ -1097,6 +1122,8 @@ final class PickerState {
         began = true
         // Before anything is read: what the window finds it writes down itself, and nobody would be new any more.
         beginFirstSteps()
+        // A server of Splash's that a crash left. Nothing is asked where there is none.
+        if let splash = engines(.splash, store) as? SplashEngine { Task.detached(priority: .utility) { await SplashServer.sweep(splash.site) } }
         reload()
         restoreDrafts()
         restoreChats()
@@ -1750,7 +1777,7 @@ final class PickerState {
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
-        } else if !here { window = chat.limit }
+        } else if let told = chat.told { window = told } else if !here { window = chat.limit }
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
@@ -2560,6 +2587,7 @@ final class PickerState {
                 guard path == target else { return }
                 say("")
                 adoptEngine()
+                if let id { start(id, on: engine, for: tool, asks: true) }
                 // What it listed while it was looked at stands until it is asked again.
                 if let known = lists[engine.identity], known.state == .ready { catalog = known.adapted(to: tool) }
             } catch { say(explain(error, "Could not save this engine.")) }
@@ -3279,7 +3307,7 @@ final class PickerState {
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, model: model.id, engine: kind) }
-                if engine.kind == kind { saved[target] = model.id }
+                if engine.kind == kind { saved[target] = model.id; start(model.id, on: engine, for: self.tool, asks: true) }
                 // The model is saved either way. The sheet it was chosen in closes and the launch goes on
                 // only if that sheet is still the one on screen, not another opened since.
                 guard touched == asked else { return }
@@ -3711,6 +3739,8 @@ final class PickerState {
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
                                    words: words, first: first, replacing: replacing, switches: switches, switched: switched)
                     if let first, let draft { wentToTerminal(first, from: draft, as: started) }
+                    // Its harness waits in the terminal until Splash has its model. In the Chat view the message does.
+                    if started.conversation == nil { bringForTerminal(started) }
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
                     if let chat { network.heldAs[started.id] = chat }
@@ -4027,7 +4057,7 @@ final class PickerState {
         if let remote = model.remote { return "Runs at \(remote), not on this Mac: every prompt, file and reply of a chat goes there" }
         var parts: [String] = []
         if let bytes = model.memory {
-            parts.append(catalog.weighs ? "Its weights \(model.loaded ? "take" : "need") \(Catalog.bytes(bytes)) of memory, and its context more"
+            parts.append(catalog.weighs(model) ? "Its weights \(model.loaded ? "take" : "need") \(Catalog.bytes(bytes)) of memory, and its context more"
                          : model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
         }
         if let ceiling = catalog.ceiling {
@@ -4074,7 +4104,11 @@ final class PickerState {
     func toggleLoaded(_ id: String) {
         guard let model = catalog.models.first(where: { $0.id == id }), canChange(model) else { return }
         say("")
-        guard model.loaded else { start(.load, id); return }
+        guard model.loaded else {
+            // Another chat may be at work on the model that Splash has now.
+            if engine.kind == .splash { start(id, on: engine, for: tool, asks: true, wakes: true) } else { start(.load, id) }
+            return
+        }
         // Unloading stops whatever oMLX is answering, so find out first whether anything is.
         transitions[id] = .checking
         let activity = services.activity, asked = touched, engine = engine
@@ -4110,6 +4144,11 @@ final class PickerState {
         if let there = request.elsewhere {
             guard let (target, tool) = unloadElsewhere, target.identity == there else { return }
             unloadElsewhere = nil
+            if let next = request.next {
+                // The same model again has another context window.
+                if next == request.id, let splash = target as? SplashEngine { let asker = asker; Task { await restart(next, on: splash, for: tool, asker: asker) } } else { start(next, on: target, for: tool, wakes: true) }
+                return
+            }
             if loadingAny(on: target, catalog(of: target, for: tool)) { holdElsewhere(request.id, target) } else { startElsewhere(.unload, request.id, on: target, for: tool) }
             return
         }
@@ -4123,7 +4162,7 @@ final class PickerState {
         unloadRequest = nil
         guard request.elsewhere == nil else {
             // Which engine it was about is kept: the question may close a moment before its answer comes.
-            if let target = unloadElsewhere?.engine { changesElsewhere[Self.place(request.id, target)] = nil }
+            if request.next == nil, let target = unloadElsewhere?.engine { changesElsewhere[Self.place(request.id, target)] = nil }
             return
         }
         transitions[request.id] = nil
@@ -4172,7 +4211,9 @@ final class PickerState {
         let list = catalog(of: target, for: tool), place = Self.place(id, target)
         guard let model = list.models.first(where: { $0.id == id }), canChange(model, on: target, in: list) else { return }
         say("")
-        guard model.loaded else { return startElsewhere(.load, id, on: target, for: tool) }
+        guard model.loaded else {
+            return target.kind == .splash ? start(id, on: target, for: tool, asks: true, wakes: true) : startElsewhere(.load, id, on: target, for: tool)
+        }
         changesElsewhere[place] = .checking
         let activity = services.activity, asked = touched
         let using = terminals.chats.filter { $0.running && $0.mode != .update && $0.engine?.identity == target.identity && ($0.conversation?.model ?? $0.model) == id }.map(\.harness.name)
@@ -4206,6 +4247,22 @@ final class PickerState {
         let outcome = await (change == .load ? services.load : services.unload)(target, id)
         if case .failed(let message) = outcome { say(Self.named(message, id)) }
         await overElsewhere(change, id, outcome, on: target, for: tool)
+    }
+    /// Starts Splash with a model for a chat, or for the person who has just chosen it. The panel, the field and the chats say that it loads.
+    /// What came of it is the caller's to say. `wakes`: a model that has gone to rest is loaded again, which a message does by itself.
+    /// `again`: Splash starts anew with the model that it has.
+    func bring(_ id: String, on target: any Engine, for tool: String, wakes: Bool = false, again: Bool = false) async -> Outcome {
+        let place = Self.place(id, target)
+        if changesElsewhere[place] == nil { (changesElsewhere[place], startsElsewhere[place]) = (.loading, Date()) }
+        let outcome = if again, let splash = target as? SplashEngine { await splash.again(id) } else { await wakes ? target.change(.load, id) : target.prepare(id) }
+        await overElsewhere(.load, id, outcome, on: target, for: tool)
+        return outcome
+    }
+    /// Asks before Splash goes over from a model that a chat is at work on to another.
+    func askSwitch(from id: String, to next: String, on target: any Engine, for tool: String, chats: [String]) {
+        guard unloadRequest == nil else { return }
+        unloadElsewhere = (target, tool)
+        unloadRequest = UnloadRequest(id: id, active: nil, engine: target.name, chats: chats, elsewhere: target.identity, next: next)
     }
     /// The end of a change on an engine that isn't the window's, or wasn't when it began.
     private func overElsewhere(_ change: Catalog.Change, _ id: String, _ outcome: Outcome, on target: any Engine, for tool: String) async {

@@ -89,8 +89,15 @@ struct EngineTurnActivity: Equatable, Sendable {
         return found
     }
 
-    /// What the chat's engine says now. Asks only oMLX, on this Mac, as the status bar does; nil for the others.
+    /// Whether an engine says what it does at all: oMLX, and Splash, started by the app or by the person.
+    static func says(_ engine: (any Engine)?) -> Bool {
+        guard let engine else { return false }
+        return [.omlx, .splash].contains(engine.kind) || (engine as? EndpointEngine).map { $0.settings.preset == .splash && $0.settings.loopback } ?? false
+    }
+    /// What the chat's engine says now. Asks only those that say it, on this Mac, as the status bar does; nil for the others.
     static func read(_ engine: (any Engine)?, model names: [String]) async -> EngineTurnActivity? {
+        if let splash = engine as? SplashEngine { return await splash.turn() }
+        if let endpoint = engine as? EndpointEngine { return endpoint.settings.loopback ? await endpoint.splash()?.turn : nil }
         guard let engine, engine.kind == .omlx, let settings = try? LocalSettings.load(),
               let data = await Catalog.admin("/admin/api/activity", settings: settings) else { return nil }
         return omlx(data, model: names)
@@ -670,8 +677,8 @@ struct ChatPhaseLine: View {
         }
         .onDisappear { spoken.hush() }
         .task(id: conversation.turnBegan) {
-            // Only oMLX says what it does; for the others the line goes by the events alone.
-            guard chat.engine?.kind == .omlx else { return }
+            // Of an engine that doesn't say what it does, the line goes by the events alone.
+            guard EngineTurnActivity.says(chat.engine) else { return }
             let names = names()
             while !Task.isCancelled, conversation.turnBegan != nil {
                 conversation.meter.heard(await EngineTurnActivity.read(chat.engine, model: names))

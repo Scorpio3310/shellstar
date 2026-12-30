@@ -269,7 +269,7 @@ extension Tests {
         var services = inert
         services.present = { _ in present.get() }
         services.harnesses = { _, _ in Harness.known }
-        let state = PickerState(store: Store(root.appendingPathComponent("parts-config")), handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services, engines: { kind, _ in fakes[kind]! })
+        let state = PickerState(store: Store(root.appendingPathComponent("parts-config")), handoff: { _ in }, chats: { _ in [] }, fetch: { await $0.catalog(for: $1) }, services: services, engines: { kind, _ in fakes[kind] ?? FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline, engine: kind.name) }) })
         state.projects = [Project(path: folder.path)]
         state.path = folder.path
         state.catalog = panelList([big, next, small, huge, fits])
@@ -407,7 +407,7 @@ extension Tests {
             let found = await engine.catalog(for: tool)
             if late.get(), engine.kind == .ollama { waits.update { $0 += 1 }; while late.get() { try? await Task.sleep(for: .milliseconds(3)) } }
             return found
-        }, services: services, engines: { kind, _ in fakes[kind]! })
+        }, services: services, engines: { kind, _ in fakes[kind] ?? FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline, engine: kind.name) }) })
         state.projects = [Project(path: folder.path)]
         state.path = folder.path
         await state.refresh()
@@ -514,7 +514,7 @@ extension Tests {
             while held.get() { try? await Task.sleep(for: .milliseconds(3)) }
             under.update { $0 -= 1 }
             return await engine.catalog(for: tool)
-        }, services: inert, engines: { kind, _ in fakes[kind]! })
+        }, services: inert, engines: { kind, _ in fakes[kind] ?? FakeEngine(kind: kind, answer: { _ in Catalog(state: .offline, engine: kind.name) }) })
         let ollama = fakes[.ollama]!
         let many = (0 ..< 4).map { _ in Task { await state.list(ollama, for: "claude") } }, other = Task { await state.list(ollama, for: "pi") }
         _ = await panelSoon { asked.get().count == 1 }
@@ -533,7 +533,7 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(120))
         keeping.cancel()
         await keeping.value
-        check(asked.get() == ["ollama claude"], "Open, the panel asks each of the others once and then no sooner than a chat's list is kept: \(asked.get())")
+        check(asked.get().sorted() == ["ollama claude", "splash claude"], "Open, the panel asks each of the others once and then no sooner than a chat's list is kept: \(asked.get())")
     }
 }
 

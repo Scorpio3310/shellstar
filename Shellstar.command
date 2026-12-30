@@ -241,7 +241,7 @@ init_config() {
   # The engine of new projects, as the app keeps it. No file, or a word it does not know, is oMLX.
   local engine=""
   if [ -r "$CONFIG_DIR/engine" ]; then IFS= read -r engine < "$CONFIG_DIR/engine" || :; fi
-  case $engine in omlx|ollama|endpoint) DEFAULT_ENGINE=$engine ;; esac
+  case $engine in omlx|ollama|splash|endpoint) DEFAULT_ENGINE=$engine ;; esac
   ENGINE=$DEFAULT_ENGINE; WANT_ENGINE=$DEFAULT_ENGINE
   case $ENGINE in ollama) ENGINE_NAME="Ollama" ;; endpoint) ENGINE_NAME="Custom Endpoint" ;; esac
   # The app keeps the harness chosen there for new projects in a file of its own, which goes before TOOL.
@@ -592,8 +592,8 @@ check_server() {
     case $kind in
       status) SERVER_STATE=$a; STATUS_TEXT=$b ;;
       # The engine the models are of, its name, and the engine of new projects. An older helper says none: oMLX.
-      engine) case $a in omlx|ollama|endpoint) ENGINE=$a; ENGINE_NAME=$b ;; esac
-              case $c in omlx|ollama|endpoint) DEFAULT_ENGINE=$c ;; esac ;;
+      engine) case $a in omlx|ollama|splash|endpoint) ENGINE=$a; ENGINE_NAME=$b ;; esac
+              case $c in omlx|ollama|splash|endpoint) DEFAULT_ENGINE=$c ;; esac ;;
       on) ON_PATHS+=("$a"); ON_IDS+=("$b") ;;   # a folder whose chats run on an engine of their own
       # A model: its id, what to show of it, whether it can be used, its context window in tokens (a
       # dash when unknown) and its alias. An older helper gives the alias fourth.
@@ -2534,7 +2534,7 @@ main() {
   local target=""
   if [ "${1:-}" = --native ]; then
     NATIVE_TOOL=$5
-    case ${SHELLSTAR_CHAT_ENGINE:-} in omlx|ollama|endpoint) NATIVE_ENGINE=$SHELLSTAR_CHAT_ENGINE ;; esac
+    case ${SHELLSTAR_CHAT_ENGINE:-} in omlx|ollama|splash|endpoint) NATIVE_ENGINE=$SHELLSTAR_CHAT_ENGINE ;; esac
     unset SHELLSTAR_CHAT_ENGINE
     if ! start_session "$3" "$2" "$4" "${6:-}" && [ -n "$TOAST" ]; then
       # Nothing was started and nothing said why yet. Say it before the window goes back to the app.

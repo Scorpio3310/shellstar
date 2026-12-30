@@ -223,6 +223,10 @@ enum EngineRun {
             settings.url = text
             settings.confirmed = ""
             return EndpointEngine(settings: settings, key: key, helper: endpoint.helper, live: endpoint.live)
+        case let splash as SplashEngine:
+            var copy = splash
+            copy.door = (url, key)
+            return copy
         default:
             return nil
         }
@@ -257,6 +261,7 @@ enum EngineRun {
         let own = run == nil && args.first == "launch" ? Self.doored(given, environment: environment) : nil
         let door = own == nil ? nil : environment[EngineDoor.folderVariable].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
         let known = own == nil ? nil : environment[EngineDoor.knownVariable].flatMap { $0.isEmpty ? nil : $0 }
+        let kept = environment.removeValue(forKey: SplashEngine.keptVariable) == "1"
         for name in [EngineDoor.variable, EngineDoor.folderVariable, EngineDoor.knownVariable] { environment[name] = nil }
         var engine = run ?? own ?? given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
@@ -276,6 +281,8 @@ enum EngineRun {
                 environment = guarded
                 rules = guarded[BrowserWiring.opencodeVariable]
             }
+            // Splash has one model at a time, which has to be this one before the harness is told of it.
+            if let splash = engine as? SplashEngine, !benchmark, let why = await splash.arrives(launch.model, kept: kept) { return .say(why, 1) }
             var catalog = await engine.catalog(for: launch.tool)
             guard catalog.state == .ready else { return .say(catalog.message + (keyless && catalog.state == .auth ? ". " + keylessNote : ""), 1) }
             // The engine runs outside that sandbox: a cloud model's prompts would leave the Mac all the same.
@@ -335,6 +342,7 @@ enum EngineRun {
     /// Starts the engine's server, unless it answers already, and waits for it to answer.
     static func start(_ engine: any Engine, store: Store, environment: [String: String]) async -> Step {
         if await engine.catalog(for: Harness.standard).state != .offline { return .say("", 0) }
+        if engine.kind == .splash { return .say("Splash is not installed. It is to be had at \(engine.source.absoluteString)", 1) }
         guard let ollama = engine as? OllamaEngine else { return .say("\(engine.name) is not started by \(appName).", 1) }
         guard let program = OllamaEngine.program(environment) else { return .say("Ollama is not installed.", 1) }
         var values = environment

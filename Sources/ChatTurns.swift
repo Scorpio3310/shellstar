@@ -202,6 +202,10 @@ final class ChatTurns {
         guard let line = facts.first(where: { $0.id == id })?.engine?.line else { return false }
         return benchmark()?.line == line || !holders(line, among: facts, except: id).isEmpty
     }
+    /// The other chats that are at work on the engine of this line, as far as the app knows.
+    func atWork(_ line: String, but id: UUID?) -> Set<UUID> { Set(holders(line, among: facts(), except: id).map(\.id)) }
+    /// What a chat waited for is there, and its message goes now: it keeps its turn meanwhile.
+    func keep(_ id: UUID) { places[id] = now() }
     /// Whether one of the app's chats is at work on the engine of this line.
     func working(_ line: String) -> Bool { !holders(line, among: facts(), except: nil).isEmpty }
 

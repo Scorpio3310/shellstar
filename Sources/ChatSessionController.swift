@@ -386,6 +386,9 @@ final class ChatSessionController {
     /// What is to be done before the next message goes, once no turn runs: the program starts again with switches that waited
     /// for the reply's end (see `NetworkWait`). Messages of the queue wait for it too.
     @ObservationIgnored var beforeNext: (@MainActor () async -> Void)?
+    /// Has the engine take up the chat's model where it runs another or none, as Splash may. Says why it could not. Nil on an engine that sees
+    /// to that by itself (`ChatModeHost.model`).
+    @ObservationIgnored var brings: (@MainActor () -> (@MainActor () async -> String?)?)?
     /// The conversation is being moved here from its terminal (see `arrive`). A message waits for its turns.
     @ObservationIgnored private var arriving: Task<Void, Never>?
     @ObservationIgnored private var left = false
@@ -1147,6 +1150,8 @@ final class ChatSessionController {
         }
     }
     private func go(_ text: String, attachments: [ChatAttachment]) async throws {
+        // Its engine may have to take up another model first, which would end another chat's reply: so its turn comes before that.
+        if transcript.openTurn == nil, brings?() != nil, !mayGo(text, attachments) { underway = nil; return }
         let engine = try await ready()
         // It waits in the queue, which shows it.
         guard mayGo(text, attachments) else { underway = nil; return }
@@ -1261,6 +1266,7 @@ final class ChatSessionController {
     func ready() async throws -> any ChatEngine {
         // Not for what goes into a turn that runs.
         if transcript.openTurn == nil, let beforeNext { await beforeNext() }
+        if transcript.openTurn == nil, let bring = brings?(), let why = await bring() { throw ChatEngineError.refused(why) }
         if let restarting { await restarting.value }
         if let arriving { await arriving.value }
         if engine == nil { begin() }

@@ -26,7 +26,8 @@ enum NoticeAction: String, CaseIterable, Sendable {
         switch engine {
         case .omlx: .startOMLX
         case .ollama: .startOllama
-        case .endpoint: nil
+        // Splash starts with a model, which the next message has it do.
+        case .splash, .endpoint: nil
         }
     }
     var engine: EngineKind { self == .startOllama ? .ollama : .omlx }
@@ -142,8 +143,10 @@ final class OpenChats {
                     }
                 }
             }
+            // Its model is on its way for a message that goes then.
+            if chat.loads { (fact.state, fact.sign) = (.working, .now) }
             fact.terminal = chat.conversation == nil
-            fact.sign = chat.conversation.map { Date() - ($0.heardAt.duration(to: .now) / .seconds(1)) } ?? chat.spoke
+            if !chat.loads { fact.sign = chat.conversation.map { Date() - ($0.heardAt.duration(to: .now) / .seconds(1)) } ?? chat.spoke }
             fact.title = { SidebarWords.own(chat) }
             fact.later = chat.unattended
             return fact

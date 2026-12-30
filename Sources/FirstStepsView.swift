@@ -25,6 +25,7 @@ struct FirstStepsView: View {
         .ignoresSafeArea()
         .environment(\.chatType, state.chatType)
         // What was asked for here comes up here. The main window has the same of its own (see `Asker`).
+        .modifier(SplashModelsDoor(state: state, asker: .steps))
         .sheet(isPresented: Binding(get: { state.firstSteps.browser != nil }, set: { if !$0 { state.firstSteps.browser = nil } })) {
             if let browser = state.firstSteps.browser { ModelBrowser(state: state, browser: browser) }
         }
@@ -487,7 +488,7 @@ private struct FirstModelStep: View {
         FirstLine("None of these suits \(place.harness.name) on this Mac." + (other.map { " \($0.name) is here too and takes a shorter context." } ?? "")).padding(.top, 9).padding(.bottom, 7)
         HStack(spacing: 8) {
             if let other { Button("Use \(other.name)") { place.pickHarness(other.id) }.buttonStyle(.borderedProminent) }
-            ModelSourceButton(engine: place.engine)
+            ModelSourceButton(engine: place.engine, gets: state.splashDesk.knows ? { place.asks { state.getSplashModels() } } : nil)
         }
         .controlSize(.small)
     }
@@ -499,7 +500,7 @@ private struct FirstModelStep: View {
             FirstBox { row(said.title.keptGB, said.detail.keptGB) { if said.model != nil { Button("Get It…") { place.asks { state.getFirstModel() } }.buttonStyle(.borderedProminent).accessibilityLabel(said.spoken) } } }
         } else {
             let need = FirstModel.lines(place.catalog.need)
-            FirstBox { row(need.first.isEmpty ? "No model yet." : need.first, need.second) { ModelSourceButton(engine: place.engine) } }
+            FirstBox { row(need.first.isEmpty ? "No model yet." : need.first, need.second) { ModelSourceButton(engine: place.engine, gets: state.splashDesk.knows ? { place.asks { state.getSplashModels() } } : nil) } }
         }
     }
     /// The engine doesn't answer, or isn't there.

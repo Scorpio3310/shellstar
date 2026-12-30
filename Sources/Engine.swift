@@ -2,13 +2,14 @@ import Foundation
 
 /// Which program serves the models. oMLX is the one a person who never chose gets.
 enum EngineKind: String, CaseIterable, Sendable {
-    case omlx, ollama, endpoint
+    case omlx, ollama, splash, endpoint
     static let standard = EngineKind.omlx
     /// What the app calls it wherever it speaks of the program that serves the models.
     var name: String {
         switch self {
         case .omlx: "oMLX"
         case .ollama: "Ollama"
+        case .splash: "Splash"
         case .endpoint: "Custom Endpoint"
         }
     }
@@ -133,6 +134,7 @@ enum Engines {
     static func make(_ kind: EngineKind, store: Store) -> any Engine {
         switch kind {
         case .ollama: OllamaEngine.make(store: store)
+        case .splash: SplashEngine.make(store: store)
         case .endpoint: EndpointEngine.make(store: store)
         case .omlx: OMLXEngine(cli: OMLXEngine.tool(store))
         }

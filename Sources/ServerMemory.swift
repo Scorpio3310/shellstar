@@ -200,7 +200,7 @@ extension Engine {
     /// take and may take, and for a server on another computer.
     var listens: (port: Int, host: String)? {
         guard kind != .omlx, local, let port = port() else { return nil }
-        let host = (self as? OllamaEngine)?.base.host ?? (self as? EndpointEngine)?.settings.address?.host
+        let host = (self as? OllamaEngine)?.base.host ?? (self as? SplashEngine)?.base.host ?? (self as? EndpointEngine)?.settings.address?.host
         return host.map { (port, $0.lowercased()) }
     }
 }

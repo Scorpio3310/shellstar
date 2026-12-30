@@ -99,6 +99,7 @@ struct PickerView: View {
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
                                placement: .sidebar, prompt: "Search"))
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
+        .modifier(SplashModelsDoor(state: state, asker: .main))
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state, room: sheetRoom) }
         .chatNaming(state, over: .projects)

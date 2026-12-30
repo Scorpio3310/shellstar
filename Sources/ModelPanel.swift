@@ -26,6 +26,10 @@ struct ModelChoices: Equatable {
         var memory: Memory?
         /// It loads, or goes.
         var busy: Busy?
+        /// Splash has it, and can delete it.
+        var deletes = false
+        /// The context windows that Splash can be told to give it, and the one that was chosen.
+        var contexts: [Int] = [], context: Int?
         /// Two engines may have a model of the same name.
         var id: String { kind.rawValue + " " + model }
     }
@@ -76,8 +80,14 @@ struct ModelChoices: Equatable {
         var word: String?
         /// On a page, of an engine that lists no model to choose: it can be the project's all the same.
         var takes = false
+        /// Splash: models can be got here, and those that are on their way.
+        var gets = false
+        var coming: [Coming] = []
+        struct Coming: Equatable { var model: String, words: String, runs: Bool }
+        /// The place of that button, for the arrow keys.
+        var getsID: String { id + " get" }
         /// More than its own line: models, or a word under it.
-        var full: Bool { !rows.isEmpty || word != nil }
+        var full: Bool { !rows.isEmpty || word != nil || gets }
         var id: String { kind.rawValue }
     }
     var parts: [Part] = []
@@ -110,6 +120,10 @@ struct ModelChoices: Equatable {
                 var row = Self.row(model, on: target, in: catalog, for: harness, state, moves ? nil : conversation, last: moves && last[kind] == model.id)
                 row.chosen = !moves && model.id == current
                 if row.refusal == nil { row.refusal = refusal }
+                if kind == .splash, let known = SplashShelf.model(model.id, state.splashDesk.site) {
+                    row.deletes = state.splashDesk.knows && known.folder == nil && !state.splashDesk.going.contains(model.id)
+                    if !model.blocked || !model.estimated { (row.contexts, row.context) = (known.contexts, known.context) }
+                }
                 if moves, row.refusal == nil { row.about += "\n" + (starts ?? Self.takes(target.name, place.folder)) }
                 return row
             }
@@ -145,6 +159,12 @@ struct ModelChoices: Equatable {
                     : [.checking, .loading, .offline, .timeout].contains(catalog.state) || part.act == .allow ? nil : catalog.message
             } else if !part.rows.isEmpty { part.word = starts }
             part.takes = moves && chat == nil && !free && ![.checking, .loading].contains(catalog.state)
+            if kind == .splash, [.ready, .empty].contains(catalog.state) {
+                part.gets = state.splashDesk.knows
+                part.coming = state.splashDesk.loads.sorted { $0.key < $1.key }.map { .init(model: $0.key, words: $0.value.words, runs: $0.value.runs) }
+                // The button says it, where there is one.
+                if part.gets, rows.isEmpty, catalog.state == .empty { (part.word, part.act) = ("No model on this Mac yet", nil) }
+            }
             // While something is searched for only what has it is there.
             let found = part.rows.filter(hit)
             any = any || !found.isEmpty
@@ -153,7 +173,7 @@ struct ModelChoices: Equatable {
                 if found.isEmpty { continue }
             }
             // One that runs, and has all its models in memory, has nothing to say here.
-            if !part.rows.isEmpty || !part.state.isEmpty || part.word != nil || part.takes { parts.append(part) }
+            if !part.rows.isEmpty || !part.state.isEmpty || part.word != nil || part.takes || part.gets { parts.append(part) }
         }
         let shown = loaded.filter(hit)
         if !shown.isEmpty || words.isEmpty && keeps {
@@ -214,7 +234,7 @@ struct ModelChoices: Equatable {
     /// is the search field: no place.
     func moved(_ spot: ChoiceSpot?, down: Int = 0, across: Int = 0, finds: Bool = false) -> ChoiceSpot? {
         func spots(_ rows: [Row]) -> [ChoiceSpot] { rows.filter { $0.refusal == nil || $0.memory != nil }.map { ChoiceSpot(area: .model, id: $0.id) } }
-        let column = spots(held?.rows ?? []) + parts.flatMap { ($0.act == nil && !$0.takes ? [] : [ChoiceSpot(area: .engine, id: $0.id)]) + spots($0.rows) }
+        let column = spots(held?.rows ?? []) + parts.flatMap { ($0.act == nil && !$0.takes ? [] : [ChoiceSpot(area: .engine, id: $0.id)]) + spots($0.rows) + ($0.gets && missed == nil ? [ChoiceSpot(area: .engine, id: $0.getsID)] : []) }
         guard let spot, let at = column.firstIndex(where: { $0.id == spot.id }) else {
             return (finds ? nil : rows.first { $0.chosen && $0.refusal == nil }.map { ChoiceSpot(area: .model, id: $0.id) }) ?? column.first
         }
@@ -362,6 +382,22 @@ struct ModelPanel: View {
         .accessibilityElement(children: .contain).accessibilityLabel(part.kind.name)
         if let word = part.word { said(word, 11).padding(.horizontal, 12).padding(.bottom, 4) }
         rows(part.rows)
+        if panels.find.isEmpty {
+            ForEach(part.coming, id: \.model) { coming in
+                HStack(spacing: 8) {
+                    Group { if coming.runs { ProgressView().controlSize(.mini) } else { Image(systemName: "pause.circle").font(.system(size: 12)).foregroundStyle(ChatInk.secondary).accessibilityHidden(true) } }.frame(width: 14)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(coming.model).lineLimit(1).truncationMode(.middle)
+                        said(coming.words, 11.5).lineLimit(2)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 4).accessibilityElement(children: .combine)
+            }
+            if part.gets {
+                Button("Get a Model…") { state.getSplashModels() }.buttonStyle(ChoiceActStyle(marked: panels.spot == .init(area: .engine, id: part.getsID))).id(part.getsID)
+                    .help("What Splash suggests for this Mac, with the size of each").padding(.leading, 13).padding(.top, 5).padding(.bottom, 6)
+            }
+        }
     }
 
     private func rows(_ rows: [ModelChoices.Row]) -> some View {
@@ -407,6 +443,16 @@ struct ModelPanel: View {
         } pick: { state.choose(model: row, chat, conversation, panels, for: place) }
             .help([row.refusal, row.about].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             .accessibilityActions { if let memory = row.memory, !memory.off { Button(memory.title) { state.toggleLoaded(row, chat, for: place) } } }
+            .contextMenu {
+                if !row.contexts.isEmpty {
+                    Picker("Context Window", selection: Binding(get: { row.context ?? 0 }, set: { size in panels.open = nil; place.asks { state.choose(context: size > 0 ? size : nil, for: row.model) } })) {
+                        Text("Automatic").tag(0)
+                        ForEach(row.contexts + [row.context].compactMap { $0 }.filter { !row.contexts.contains($0) }, id: \.self) { Text(Catalog.size($0)).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                }
+                if row.deletes { Button("Delete…") { panels.open = nil; place.asks { state.askSplashDelete(row.model) } }.disabled(row.busy != nil || row.memory?.unloads == true) }
+            }
     }
 
     private var foot: some View {
@@ -604,8 +650,9 @@ extension PickerState {
             if target.identity == place.engine.identity { place.pickModel(row.model) } else { place.take(row.kind, model: row.model) }
             return
         }
-        guard target.identity != (chat.engine ?? engine).identity else { Task { await conversation.asked { try await conversation.setModel(row.model) } }; return }
-        Task { if let problem = await move(chat, to: row.model, on: target) { conversation.refuse(problem) } }
+        // Splash has the one model: the harness starts again with it, as it knows no other by then.
+        guard target.kind == .splash || target.identity != (chat.engine ?? engine).identity else { Task { await conversation.asked { try await conversation.setModel(row.model) } }; return }
+        Task { if let problem = await move(chat, to: row.model, on: target) { conversation.refuse(problem) } else { start(row.model, on: target, for: chat.tool, asks: true) } }
     }
     func toggleLoaded(_ row: ModelChoices.Row, _ chat: OpenChat?, for place: ChoicePlace? = nil) {
         let place = place ?? page
@@ -661,6 +708,7 @@ extension PickerState {
                 return true
             }
             switch spot.area {
+            case .engine where spot.id == ModelChoices.Part(kind: .splash).getsID: getSplashModels()
             case .engine: if let part = choices.parts.first(where: { $0.id == spot.id }) { if let act = part.act { if !part.busy { run(act, part.kind, chat, panels, for: place) } } else { take(part.kind, panels, for: place) } }
             case .memory: if let row = choices.row(spot.id), row.memory?.off == false { toggleLoaded(row, chat, for: place) }
             default: if let row = choices.row(spot.id) { choose(model: row, chat, conversation, panels, for: place) } else { panels.open = nil }

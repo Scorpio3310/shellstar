@@ -159,6 +159,7 @@ extension PickerState {
                 if engine.kind == kind { saved[target] = id }
                 firstSteps.saved[kind] = id
                 say("")
+                start(id, on: place.engine, for: place.tool, asks: true)
             } catch { say(explain(error, "Could not save this model.")) }
         }
     }

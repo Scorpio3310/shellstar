@@ -111,6 +111,7 @@ extension Catalog {
             let enough = floor.map { " \(harness.name) needs one with a context window of \($0) or more." } ?? ""
             return switch engine {
             case EngineKind.ollama.name: "Ollama lists no chat model. Download one in its app, or with “ollama pull” and its name in the Terminal app.\(enough)"
+            case EngineKind.splash.name: "Splash has no model on this Mac yet. “splash serve --model” with a model's name downloads one in the Terminal app and starts it.\(enough)"
             case EngineKind.endpoint.name: "The endpoint's server lists no chat model. Load one there, and it shows up here.\(enough)"
             default: "\(engine) lists no chat model. Download one in \(engine).\(enough)"
             }
@@ -119,6 +120,8 @@ extension Catalog {
             let most = models.compactMap(\.limit).max().map { ", and the longest here is \(Catalog.size($0))" } ?? ""
             let raise = switch engine {
             case EngineKind.ollama.name: "Download a model with more"
+            // Splash gives a model as much as this Mac's memory holds.
+            case EngineKind.splash.name: "Choose a smaller model, which leaves more memory for it"
             case EngineKind.endpoint.name: "Start the server with a longer one"
             default: "Download a model with more, raise the window in \(engine)'s settings"
             }
@@ -145,11 +148,15 @@ enum ModelSource {
     }
     /// Ollama's list of models, each with the command that downloads it.
     static let ollama = URL(string: "https://ollama.com/search")!
+    /// Splash's own, with what each needs of a Mac.
+    static let splash = URL(string: "https://github.com/incoai/splash#models")!
 }
 
 /// The way to a first model, or to one that fits.
 struct ModelSourceButton: View {
     let engine: any Engine
+    /// Opens the sheet of models for Splash, where the installed one can fetch them.
+    var gets: (() -> Void)?
     var body: some View {
         switch engine.kind {
         case .omlx:
@@ -160,6 +167,11 @@ struct ModelSourceButton: View {
         case .ollama:
             Link("Browse Models", destination: ModelSource.ollama)
                 .help("Opens Ollama's list of models in your browser, each with the command that downloads it")
+        case .splash:
+            if let gets { Button("Get a Model…", action: gets).help("What Splash suggests for this Mac, with the size of each") } else {
+            Link("How to Get One", destination: ModelSource.splash)
+                .help("Opens Splash's list of models in your browser, each with the name that its command takes")
+            }
         case .endpoint: EmptyView()
         }
     }

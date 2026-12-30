@@ -16,6 +16,7 @@ struct FakeEngine: Engine {
     var answer: @Sendable (String) -> Catalog
     var log = EngineLog()
     var target: Recipe.Target? = nil
+    var listening: @Sendable () -> Int? = { nil }
     var name: String { kind.name }
     var source: URL { URL(string: "https://example.com/engine")! }
     var identity: String { "fake-" + kind.rawValue }
@@ -32,7 +33,7 @@ struct FakeEngine: Engine {
     func pace() async -> [String: Pace]? { log.note("pace"); return nil }
     func speeds() -> [String: Speed] { [:] }
     func recent() -> [String: Speed] { [:] }
-    func port() -> Int? { nil }
+    func port() -> Int? { listening() }
 }
 
 extension Tests {

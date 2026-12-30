@@ -11,11 +11,14 @@ enum EndpointPreset: String, Codable, Sendable, CaseIterable {
     case llama
     /// LM Studio: each model's context window and size, and loading with a context window of the app's choosing.
     case lmstudio
+    /// Splash that the person started: its model's window and abilities, the replies under way, and its memory given back.
+    case splash
     var name: String {
         switch self {
         case .generic: "Custom Endpoint"
         case .llama: "llama-server"
         case .lmstudio: "LM Studio"
+        case .splash: "Splash"
         }
     }
 }
@@ -145,6 +148,7 @@ struct EndpointEngine: Engine {
         case .generic: []
         case .llama: [.details, .loadUnload, .busy, .livePace]
         case .lmstudio: [.details, .loadUnload]
+        case .splash: [.details, .loadUnload, .memory, .busy, .livePace]
         }
     }
     var source: URL { URL(string: "https://github.com/ggml-org/llama.cpp")! }
@@ -160,7 +164,7 @@ struct EndpointEngine: Engine {
     func port() -> Int? { settings.address.flatMap { $0.port ?? ($0.scheme == "https" ? 443 : 80) } }
     var target: Recipe.Target? {
         guard let base = settings.address, settings.allowed else { return nil }
-        return Recipe.Target(base: base.absoluteString, name: settings.preset.name, wires: settings.answers, key: key, silent: silent)
+        return Recipe.Target(base: base.absoluteString, name: settings.preset.name, wires: settings.answers, key: key, silent: silent, splash: settings.preset == .splash)
     }
 
     static func make(store: Store) -> EndpointEngine {
@@ -240,7 +244,9 @@ struct EndpointEngine: Engine {
             if code == 503 { return EndpointExamination(state: .loading) }
             guard code == 200, let ids = modelIDs(data) else { return EndpointExamination(state: .invalid) }
             var result = EndpointExamination(state: ids.isEmpty ? .empty : .ready, models: ids)
-            if let props = try? await link.send("/props"), let found = object(props.1),
+            if (EndpointEngine.object(data)?["data"] as? [[String: Any]] ?? []).contains(where: { $0["owned_by"] as? String == "splash" }) {
+                result.preset = .splash
+            } else if let props = try? await link.send("/props"), let found = object(props.1),
                found["default_generation_settings"] != nil || found["build_info"] != nil {
                 result.preset = .llama
             } else if let listed = try? await link.send("/api/v1/models"), listed.0 == 200, object(listed.1)?["models"] is [Any] {
@@ -330,7 +336,9 @@ struct EndpointEngine: Engine {
             // llama-server answers so while it reads its model from the disk.
             if code == 503 { return Catalog(state: .loading, engine: name) }
             guard code == 200 else { return Catalog(state: .invalid, engine: name) }
-            return EndpointEngine.read(models: data, tool: tool, preset: settings.preset)
+            var catalog = EndpointEngine.read(models: data, tool: tool, preset: settings.preset)
+            if settings.preset == .splash { catalog.tell(await SplashStatus.ask(link)) }
+            return catalog
         } catch { return Catalog(state: Catalog.failure(error), engine: name) }
     }
 
@@ -396,7 +404,7 @@ struct EndpointEngine: Engine {
                               reason: reason, blocked: blocked, estimated: limit != nil && (window == nil || shared), size: size)
             // Without a state of its own, a model the server lists is one it serves, and does not unload.
             model.served = status == nil
-            model.traits = ModelTraits.listed(entry)
+            model.traits = SplashSaid.read(entry)?.traits ?? ModelTraits.listed(entry)
             if model.traits.vision == nil { model.traits.vision = sight[id] }
             items.append(model)
         }
@@ -437,6 +445,7 @@ struct EndpointEngine: Engine {
     func holds(_ names: [String]) async -> Bool? {
         guard settings.preset != .generic, settings.loopback, let link = await link() else { return nil }
         defer { link.close() }
+        if settings.preset == .splash { return await SplashStatus.ask(link).map { !$0.released } }
         guard let (code, data) = try? await link.send(settings.preset == .lmstudio ? "/api/v1/models" : "/v1/models"), code == 200 else { return nil }
         return EndpointEngine.holds(names, in: data, preset: settings.preset)
     }
@@ -457,6 +466,9 @@ struct EndpointEngine: Engine {
             switch settings.preset {
             case .generic:
                 return .failed("\(name) does not load or unload models on request.")
+            // It has one model, which it loads again with any request.
+            case .splash:
+                return change == .load ? await SplashStatus.wake(id, link) : await SplashStatus.release(link)
             case .llama:
                 // Its router answers a load at once and loads in the background: the list then says "loading". It answers an
                 // unload at once too, unless it is asked to wait for the model to be gone.
@@ -554,13 +566,23 @@ struct EndpointEngine: Engine {
         // One started with --no-slots, or whose key doesn't open them, says nothing: that isn't "none under way".
         return result.isEmpty && !asked.isEmpty ? nil : result
     }
+    /// The way to ask it, where the endpoint is a Splash that chats may go to.
+    func asked() async -> ServerLink? { settings.preset == .splash ? await link() : nil }
+    /// What Splash says of itself, where the endpoint is one.
+    func splash() async -> SplashStatus? {
+        guard settings.preset == .splash, let link = await link(wait: 1, total: 2) else { return nil }
+        defer { link.close() }
+        return await SplashStatus.ask(link)
+    }
     func activity() async -> Int? {
+        if settings.preset == .splash { return await splash()?.requests.count }
         guard let all = await slots() else { return nil }
         return all.values.joined().filter { $0["is_processing"] as? Bool == true }.count
     }
     /// The slots of llama-server. Where its router has several models loaded, those of the one with the fewest.
     func places() async -> Int? { await slots()?.values.map(\.count).filter { $0 > 0 }.min() }
     func pace() async -> [String: Pace]? {
+        if settings.preset == .splash { return await splash()?.pace(live) }
         guard let all = await slots() else { return nil }
         var written: [String: Int] = [:], prompts: [EndpointLive.Prompt] = []
         for (id, list) in all {

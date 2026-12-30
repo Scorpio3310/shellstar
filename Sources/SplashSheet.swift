@@ -121,17 +121,18 @@ struct SplashModelsDoor: ViewModifier {
                 Button("Cancel", role: .cancel) { desk.keepIt() }
             } message: { Text(SplashDesk.question($0)) }
             .alert("\(desk.narrow.map { Catalog.size($0.asked) } ?? "It") is too much context for \(desk.narrow?.model ?? "this model")", isPresented: Binding(get: { desk.narrow?.asker == asker }, set: { if !$0 { desk.narrow = nil } }), presenting: desk.narrow) { narrow in
-                if let fits = narrow.fits { Button("Use \(Catalog.size(fits))") { Asker.$now.withValue(asker) { state.choose(context: fits, for: narrow.model) } } }
-                Button("Automatic") { Asker.$now.withValue(asker) { state.choose(context: nil, for: narrow.model) } }
-                Button("Cancel", role: .cancel) { desk.narrow = nil }
+                if let fits = narrow.fits { Button("Use \(Catalog.size(fits))") { Asker.$now.withValue(asker) { state.choose(context: fits, for: narrow.model, starts: true) } } }
+                Button("Automatic") { Asker.$now.withValue(asker) { state.choose(context: nil, for: narrow.model, starts: true) } }
+                Button("Cancel", role: .cancel) { state.declineSplash(narrow.model) }
             } message: { Text(($0.fits.map { "With the memory there is Splash can give it \(Catalog.size($0)) at the most." } ?? "There isn’t enough memory for it now.") + " Automatic gives it what fits.") }
             .alert("Get the draft of \(desk.wanting?.model ?? "this model")?", isPresented: Binding(get: { desk.wanting?.asker == asker }, set: { if !$0 { desk.wanting = nil } }), presenting: desk.wanting) { wanting in
                 Button("Download") { desk.fetch(wanting) }
-                Button("Cancel", role: .cancel) { desk.wanting = nil }
+                Button("Cancel", role: .cancel) { state.declineSplash(wanting.model) }
             } message: { Text($0.words) }
-            .alert("Not enough free memory for \(desk.lacking?.model ?? "this model")", isPresented: Binding(get: { desk.lacking?.asker == asker }, set: { if !$0 { desk.lacking = nil } }), presenting: desk.lacking) { lacking in
+            .alert(desk.lacking?.title ?? "Not enough free memory", isPresented: Binding(get: { desk.lacking?.asker == asker }, set: { if !$0 { desk.lacking = nil } }), presenting: desk.lacking) { lacking in
                 Button(lacking.held.count == 1 ? "Unload \(lacking.held[0].model)" : "Unload \(lacking.held.count) Models") { Asker.$now.withValue(asker) { state.makeRoom(lacking) } }
-                Button("Cancel", role: .cancel) { desk.lacking = nil }
-            } message: { Text("\($0.held.count == 1 ? "\($0.held[0].model) is" : "\($0.held.count) models are") in memory, and both together don’t fit. \(SplashRoom.freeing($0.held)) Splash then starts.") }
+                if lacking.room != nil { Button("Start Anyway") { Asker.$now.withValue(asker) { state.startAnyway(lacking) } } }
+                Button("Cancel", role: .cancel) { state.declineSplash(lacking.model) }
+            } message: { Text($0.words) }
     }
 }

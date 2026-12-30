@@ -27,6 +27,11 @@ struct SplashSite: Sendable {
     /// Hugging Face's files.
     var command: @Sendable ([String]) -> [String] = { $0 }
     var environment = env
+    /// Nowhere: for an engine that is asked only what Splash can say.
+    static let none: SplashSite = {
+        let nowhere = URL(fileURLWithPath: "/dev/null/splash", isDirectory: true)
+        return SplashSite(program: nil, root: nil, runtime: nowhere, models: nowhere, folder: nowhere, log: nowhere)
+    }()
     /// The process whose end is the server's end too: the app, or a harness in the Terminal app, which the helper becomes.
     var owner = getpid()
 
@@ -141,6 +146,8 @@ struct SplashFailure: Equatable, Sendable {
 struct SplashServer: Equatable, Sendable {
     enum Phase: Equatable, Sendable {
         case starting, loading, warming, ready, recovering
+        /// The app has it stop: it answers nobody any more, while its engine takes a moment to go and its record still says "ready".
+        case ending
         /// It has said why it ends, and is about to.
         case failed(SplashFailure)
         /// It loads its model, or warms it up.
@@ -155,6 +162,10 @@ struct SplashServer: Equatable, Sendable {
     var since: Date?
     /// The app started it, for itself: it may stop it.
     var own = false
+    /// The app or its helper started it, as their note says.
+    var noted = false
+    /// It has its port's lock. A start that has none yet is the person's shell, or Python on its way, and only the note knows of it.
+    var locked = true
 
     /// Whether this is a model's name as Hugging Face has them, with a GGUF's variant: no word of it can be read as an option.
     static func named(_ id: String) -> Bool { id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?/) != nil }
@@ -200,9 +211,15 @@ struct SplashServer: Equatable, Sendable {
         guard flock(descriptor, LOCK_SH | LOCK_NB) != 0 else { flock(descriptor, LOCK_UN); return false }
         return errno == EWOULDBLOCK
     }
-    /// The servers that run now, by their locks: the app's own first, then those that answer.
+    /// The servers that run now, by their locks, and the start that the app's note names: the app's own first, then those that answer.
     static func running(_ site: SplashSite) -> [SplashServer] {
-        let note = SplashNote.read(site.folder)
+        let note = SplashNote.read(site.folder), leaving = leaving.withLock { $0 }
+        func known(_ server: inout SplashServer, _ entry: ProcessEntry) {
+            server.since = Date(timeIntervalSince1970: Double(entry.started) / 1_000_000)
+            server.noted = note.map { $0.pid == entry.pid && $0.started == entry.started } ?? false
+            server.own = server.noted && note?.mine(site.owner) == true
+            if leaving.contains(Self.run(entry)) { server.phase = .ending }
+        }
         var found: [SplashServer] = []
         for name in (try? fm.contentsOfDirectory(atPath: site.runtime.path)) ?? [] where name.hasPrefix("serve-") && name.hasSuffix(".lock") {
             let file = site.runtime.appendingPathComponent(name)
@@ -211,8 +228,14 @@ struct SplashServer: Equatable, Sendable {
                   let entry = ProcessTree.entry(lock.pid), !entry.zombie, held(file) else { continue }
             var server = SplashServer(pid: lock.pid, port: lock.port, host: lock.host ?? "127.0.0.1", model: lock.model)
             server.phase = phase(lock.port, of: lock.pid, in: site.runtime) ?? .starting
-            server.since = Date(timeIntervalSince1970: Double(entry.started) / 1_000_000)
-            server.own = note.map { $0.pid == entry.pid && $0.started == entry.started && $0.mine(site.owner) } ?? false
+            known(&server, entry)
+            found.append(server)
+        }
+        if let note, !found.contains(where: { $0.pid == note.pid }), let entry = ProcessTree.entry(note.pid), !entry.zombie, entry.started == note.started {
+            var server = SplashServer(pid: note.pid, port: note.port, model: note.model, locked: false)
+            // A record of its own from this run can only say why it ends.
+            if let phase = phase(note.port, of: note.pid, in: site.runtime), phase.fails { server.phase = phase }
+            known(&server, entry)
             found.append(server)
         }
         func rank(_ server: SplashServer) -> Int { server.own ? 0 : server.phase == .ready ? 1 : 2 }
@@ -228,6 +251,9 @@ struct SplashServer: Equatable, Sendable {
         last.withLock { $0[key] = (now, servers) }
         return servers.first
     }
+    /// The servers that the app is stopping now, each by its number and when it began.
+    private static let leaving = Mutex<Set<String>>([])
+    private static func run(_ entry: ProcessEntry) -> String { "\(entry.pid) \(entry.started)" }
     static func forget(_ site: SplashSite) { last.withLock { $0[site.runtime.path] = nil } }
 
     // MARK: Its port
@@ -280,7 +306,7 @@ struct SplashServer: Equatable, Sendable {
         var open = Optional(gate)
         defer { open?.leave() }
         var servers = running(site)
-        if let there = servers.first(where: { $0.model == model.id && $0.base != nil }), !there.phase.fails {
+        if let there = servers.first(where: { $0.model == model.id && $0.base != nil && $0.phase != .ending }), !there.phase.fails {
             open?.leave(); open = nil
             return await arrival(of: there, model.id, site, pause: pause)
         }
@@ -296,11 +322,14 @@ struct SplashServer: Equatable, Sendable {
         guard let pid = EngineRun.detach(words[0], Array(words.dropFirst()), environment: site.environment, log: site.log.path), let entry = ProcessTree.entry(pid)
         else { return .failed("Splash could not be started.") }
         collect(pid)
-        SplashNote(pid: pid, started: entry.started, port: port, model: model.id, owner: site.owner, ownerStarted: ProcessTree.entry(site.owner)?.started ?? 0).write(site.folder)
+        SplashNote(pid: pid, started: entry.started, port: port, model: model.id, owner: site.owner, ownerStarted: ProcessTree.entry(site.owner)?.started ?? 0, room: model.room).write(site.folder)
         forget(site)
         // The next one that looks finds its lock, not only the note.
         let seen = ContinuousClock.now + .seconds(20)
-        while ContinuousClock.now < seen, !Task.isCancelled, ProcessTree.alive(entry), !running(site).contains(where: { $0.pid == pid }) { try? await Task.sleep(for: pause) }
+        func locked() -> Bool { running(site).contains { $0.pid == pid && $0.locked } }
+        while ContinuousClock.now < seen, !Task.isCancelled, ProcessTree.alive(entry), !locked() { try? await Task.sleep(for: pause) }
+        // Another model was chosen before it got that far. It is over before the next one starts, which writes its own note over this one's.
+        if Task.isCancelled, !locked() { _ = await end(entry, site, patience: .seconds(30)); return .pending }
         open?.leave(); open = nil
         return await arrival(of: SplashServer(pid: pid, port: port, model: model.id, own: true), model.id, site, pause: pause)
     }
@@ -335,9 +364,13 @@ struct SplashServer: Equatable, Sendable {
             try? await Task.sleep(for: pause)
         }
     }
-    /// Why another model can't take the place of a server that the app didn't start.
-    static func foreign(_ server: SplashServer) -> String {
-        "Splash runs \(server.model) already, and \(appName) didn’t start it. Splash has one model at a time: stop it where it was started, then choose this one."
+    /// Why another model can't take the place of a server that isn't whoever asks's. `helps`: the app's helper asks, for a chat in the Terminal app.
+    static func foreign(_ server: SplashServer, helps: Bool = SplashSite.helps) -> String {
+        if server.noted {
+            return helps ? "Splash runs \(server.model) already, which \(appName) or another chat started. Splash has one model at a time: choose this one in \(appName), or end that chat first."
+                : "Splash runs \(server.model) for a chat in the Terminal app. Splash has one model at a time: end that chat, then choose this one."
+        }
+        return "Splash runs \(server.model) already, and \(appName) didn’t start it. Splash has one model at a time: stop it where it was started, then choose this one."
     }
     /// Ends a server of the app's as Ctrl+C does, and waits until it is gone. It gets the time to finish that Splash asks for.
     static func stop(_ server: SplashServer, _ site: SplashSite, patience: Duration = .seconds(30)) async -> Bool {
@@ -350,12 +383,23 @@ struct SplashServer: Equatable, Sendable {
     private static func end(_ entry: ProcessEntry, _ site: SplashSite, patience: Duration) async -> Bool {
         defer { forget(site) }
         guard entry.pid > 1, entry.group == entry.pid else { return false }
-        killpg(entry.pid, SIGINT)
+        // Asked once: a second Ctrl+C would stop its engine at once, whatever that has to write down.
+        let first = leaving.withLock { $0.insert(run(entry)).inserted }
+        forget(site)
+        if first { killpg(entry.pid, SIGINT) }
         // Whoever asked may have given up meanwhile: the server ends all the same, and the next one waits for that.
         return await Task.detached {
-            let deadline = ContinuousClock.now + patience
+            defer { if first { leaving.withLock { _ = $0.remove(run(entry)) } } }
+            func locked() -> Bool { running(site).contains { $0.pid == entry.pid && $0.locked } }
+            let began = ContinuousClock.now, deadline = began + patience
+            var early = first && !locked()
             while ContinuousClock.now < deadline {
                 if !ProcessTree.alive(entry) { return true }
+                // Without a lock it was still the person's shell, which may have kept the Ctrl+C to itself. What has come out of it since is asked
+                // again, and what hasn't has nothing yet that could be lost.
+                if early, began.duration(to: .now) > .seconds(1) {
+                    if locked() { killpg(entry.pid, SIGINT); early = false } else { killpg(entry.pid, SIGKILL) }
+                }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             if ProcessTree.alive(entry) { killpg(entry.pid, SIGKILL) }
@@ -384,6 +428,8 @@ struct SplashNote: Codable, Equatable, Sendable {
     var model: String
     var owner: pid_t
     var ownerStarted: Int64
+    /// The memory that it may take, in GB. Nil: what it planned for itself, for the whole Mac.
+    var room: Int?
 
     static let file = "splash-server.json"
     static func read(_ folder: URL) -> SplashNote? {
